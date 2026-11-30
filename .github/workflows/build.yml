@@ -65,6 +65,7 @@ jobs:
       - run: chmod +x gradlew
       - run: ./gradlew :app:lintDebug :app:testDebugUnitTest :app:assembleDebug :browser:lintDebug :browser:testDebugUnitTest :browser:assembleDebug --no-daemon
       - name: Upload debug APK
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: proxy-platform-debug-apk
@@ -72,6 +73,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Upload KUN Browser debug APK
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: kun-browser-debug-apk

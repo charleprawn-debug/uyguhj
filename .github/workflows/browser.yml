@@ -44,6 +44,7 @@ jobs:
         run: bash gradlew :browser:lintDebug :browser:testDebugUnitTest :browser:assembleDebug --no-daemon
       - name: Upload browser test and lint reports
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: kun-browser-quality-reports
@@ -53,6 +54,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
       - name: Upload browser APKs
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: kun-browser-isolated-debug-apks
