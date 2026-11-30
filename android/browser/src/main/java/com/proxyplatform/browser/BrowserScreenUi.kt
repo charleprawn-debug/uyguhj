@@ -152,7 +152,7 @@ internal fun BrowserScreen(controller: BrowserController) {
                 onValueChange = { addressEditing = true; address = it },
                 onEditingChange = { addressEditing = it },
                 isHome = isHome,
-                isSecure = activeTab?.uri?.startsWith("https://") == true,
+                isSecure = activeTab?.secureConnection == true,
                 focusRequester = addressFocus,
                 onFocus = ::focusAddress,
                 onSubmit = ::submitAddress,

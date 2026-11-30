@@ -150,6 +150,7 @@ internal class BrowserTab(
     var canGoBack by mutableStateOf(false)
     var canGoForward by mutableStateOf(false)
     var crashed by mutableStateOf(false)
+    var secureConnection by mutableStateOf(false)
     var viewGeneration by mutableStateOf(0)
     var cancelPermission: (() -> Unit)? = null
 }
@@ -264,6 +265,11 @@ internal class BrowserController(private var activity: BrowserActivity) {
     }
 
     fun retryLaunchConfig() {
+        if (runtime != null) {
+            activity.startActivity(Intent(activity, BrowserHomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
+            activity.finish()
+            return
+        }
         val config = launchConfig ?: return
         configSignature = null
         applyLaunchConfig(config)
@@ -333,6 +339,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
 
             override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {
                 tab.loading = false
+                tab.secureConnection = false
                 val destinationHost = runCatching { uri?.let { Uri.parse(it).host } }.getOrNull()
                 tab.errorMessage = socks5Bridge?.failureMessageFor(destinationHost) ?: when (error.code) {
                     WebRequestError.ERROR_UNKNOWN_HOST, WebRequestError.ERROR_UNKNOWN_PROXY_HOST -> "تعذّر العثور على الموقع أو خادم البروكسي. تحقق من العنوان وإعداد الاتصال."
@@ -357,12 +364,22 @@ internal class BrowserController(private var activity: BrowserActivity) {
         session.setProgressDelegate(object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 tab.loading = true
+                tab.secureConnection = false
                 tab.uri = url
                 tab.errorMessage = null
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 tab.loading = false
+            }
+
+            override fun onSecurityChange(
+                session: GeckoSession,
+                securityInfo: GeckoSession.ProgressDelegate.SecurityInformation,
+            ) {
+                val loaded = GeckoSession.ProgressDelegate.SecurityInformation.CONTENT_LOADED
+                tab.secureConnection = securityInfo.isSecure && !securityInfo.isException &&
+                    securityInfo.mixedModeActive != loaded && securityInfo.mixedModePassive != loaded
             }
         })
         session.setPermissionDelegate(object : GeckoSession.PermissionDelegate {
@@ -513,6 +530,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
     private fun markCrashed(tab: BrowserTab) {
         tab.cancelPermission?.invoke()
         tab.crashed = true
+        tab.secureConnection = false
+        tab.viewGeneration++
         tab.loading = false
         tab.errorMessage = "توقّف محرك هذا التبويب. اضغط إعادة المحاولة لاستعادته، أو حدّث تطبيق KUN Browser إذا تكررت المشكلة."
     }

@@ -81,6 +81,7 @@ configuration and other profiles; back up only what is needed before doing so.
 - WebRTC is disabled in proxied modes to reduce non-proxy network paths.
   Direct mode remains explicitly identified as direct.
 - TLS/certificate failures are not bypassed; active mixed content is blocked.
+  The lock icon uses Gecko's verified security state, not the URL prefix alone.
 - Camera, microphone, device location, local-network and other sensitive
   permissions are denied. Storage-access/persistent-storage requests require
   an explicit site-labelled prompt. Background tabs cannot get that prompt.
