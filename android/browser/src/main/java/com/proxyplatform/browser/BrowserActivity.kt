@@ -72,6 +72,8 @@ import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebRequestError
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.ContentBlocking
 import java.io.File
 import java.util.UUID
 
@@ -147,11 +149,13 @@ internal class BrowserTab(
     var errorMessage by mutableStateOf<String?>(null)
     var canGoBack by mutableStateOf(false)
     var canGoForward by mutableStateOf(false)
+    var crashed by mutableStateOf(false)
+    var viewGeneration by mutableStateOf(0)
+    var cancelPermission: (() -> Unit)? = null
 }
 
-internal class BrowserController(private val activity: BrowserActivity) {
+internal class BrowserController(private var activity: BrowserActivity) {
     val tabs = mutableStateListOf<BrowserTab>()
-    val profiles = mutableStateListOf<Pair<String, String>>()
     var selectedTabId by mutableStateOf<String?>(null)
         private set
     var activeProfileId by mutableStateOf("profile-default")
@@ -175,21 +179,26 @@ internal class BrowserController(private val activity: BrowserActivity) {
     private var socks5Bridge: Socks5ProxyBridge? = null
     private var configSignature: String? = null
     private var launchConfig: BrowserLaunchConfig? = null
-    private val preferences = activity.getSharedPreferences("kun_browser", 0)
+    private val preferences = activity.getSharedPreferences(
+        "kun_browser_" + BrowserPolicy.profileKey(BrowserLaunchConfig.from(activity.intent).profileId), 0,
+    )
     private val mainHandler = Handler(Looper.getMainLooper())
 
     val selectedTab: BrowserTab? get() = tabs.firstOrNull { it.id == selectedTabId }
 
     init {
-        loadProfiles()
         applyLaunchConfig(BrowserLaunchConfig.from(activity.intent))
     }
 
     fun applyLaunchConfig(config: BrowserLaunchConfig) {
         if (runtime != null && config.signature() == configSignature) return
+        if (runtime != null) {
+            // Runtime proxy and locale preferences must never be reused for another profile.
+            connectionReady = false
+            configError = "افتح الملف من لوحة المتصفح لإنشاء جلسة معزولة جديدة."
+            return
+        }
         closeSessions()
-        runCatching { runtime?.shutdown() }
-        runtime = null
         socks5Bridge?.close()
         socks5Bridge = null
         connectionReady = config.connectionReady
@@ -218,9 +227,21 @@ internal class BrowserController(private val activity: BrowserActivity) {
             val configFile = writeRuntimeConfig(config, socks5BridgePort)
             val requestedLocales = BrowserEnvironment.requestedLocales(config.language)
             val settings = GeckoRuntimeSettings.Builder()
+                .arguments(arrayOf("-profile", profileDirectory(config.profileId).absolutePath))
                 .configFilePath(configFile.absolutePath)
                 .locales(requestedLocales)
                 .globalPrivacyControlEnabled(true)
+                .remoteDebuggingEnabled(false)
+                .consoleOutput(false)
+                .debugLogging(false)
+                .contentBlocking(
+                    ContentBlocking.Settings.Builder()
+                        .antiTracking(ContentBlocking.AntiTracking.DEFAULT)
+                        .safeBrowsing(ContentBlocking.SafeBrowsing.DEFAULT)
+                        .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+                        .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+                        .build(),
+                )
                 .build()
             settings.setFingerprintingProtection(true)
             settings.setFingerprintingProtectionPrivateBrowsing(true)
@@ -252,12 +273,19 @@ internal class BrowserController(private val activity: BrowserActivity) {
         createTab(privateMode, activeProfileId, "")
     }
 
-    private fun createTab(privateMode: Boolean, profileId: String, initialUri: String): BrowserTab? {
+    private fun createTab(
+        privateMode: Boolean,
+        profileId: String,
+        initialUri: String,
+        openImmediately: Boolean = true,
+    ): BrowserTab? {
         val currentRuntime = runtime ?: return null
+        if (tabs.size >= 24 || profileId != activeProfileId) return null
         val settingsBuilder = GeckoSessionSettings.Builder()
             .usePrivateMode(privateMode)
             .useTrackingProtection(true)
-        if (!privateMode) settingsBuilder.contextId(profileId)
+        // Private mode is not a substitute for a profile's storage context.
+        settingsBuilder.contextId(profileId)
         val session = GeckoSession(settingsBuilder.build())
         configureProfileEnvironment(session)
         val tab = BrowserTab(UUID.randomUUID().toString(), session, privateMode, profileId)
@@ -265,8 +293,26 @@ internal class BrowserController(private val activity: BrowserActivity) {
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 tab.title = title?.takeIf(String::isNotBlank) ?: if (tab.privateMode) "تبويب خاص" else "تبويب جديد"
             }
+
+            override fun onCloseRequest(session: GeckoSession) {
+                if (tabs.any { it.id == tab.id }) closeTab(tab.id)
+            }
+
+            override fun onCrash(session: GeckoSession) = markCrashed(tab)
+            override fun onKill(session: GeckoSession) = markCrashed(tab)
         })
         session.setNavigationDelegate(object : GeckoSession.NavigationDelegate {
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest,
+            ): GeckoResult<AllowOrDeny> {
+                if (connectionReady && BrowserPolicy.allowsNavigation(request.uri)) {
+                    return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+                }
+                tab.loading = false
+                tab.errorMessage = "لم يُفتح الرابط: نوع الرابط غير مدعوم أو الاتصال غير جاهز."
+                return GeckoResult.fromValue(AllowOrDeny.DENY)
+            }
             override fun onLocationChange(
                 session: GeckoSession,
                 url: String?,
@@ -274,7 +320,7 @@ internal class BrowserController(private val activity: BrowserActivity) {
                 hasUserGesture: Boolean,
             ) {
                 tab.uri = url.orEmpty()
-                if (!url.isNullOrBlank() && url != "about:blank") recordVisit(url, tab.privateMode)
+                if (!url.isNullOrBlank() && url != "about:blank") recordVisit(url, tab.privateMode, tab.profileId)
             }
 
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
@@ -300,8 +346,11 @@ internal class BrowserController(private val activity: BrowserActivity) {
 
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
                 if (!connectionReady) return null
-                val safeUri = uri.takeIf { it == "about:blank" || Uri.parse(it).scheme in setOf("http", "https") } ?: "about:blank"
-                val popupTab = createTab(tab.privateMode, tab.profileId, safeUri) ?: return null
+                val safeUri = uri.ifBlank { "about:blank" }
+                if (!BrowserPolicy.allowsNavigation(safeUri)) return null
+                // Gecko opens and loads this session itself. Returning an open session
+                // throws AssertionError in GeckoSession and terminates the app.
+                val popupTab = createTab(tab.privateMode, tab.profileId, safeUri, openImmediately = false) ?: return null
                 return GeckoResult.fromValue(popupTab.session)
             }
         })
@@ -316,24 +365,40 @@ internal class BrowserController(private val activity: BrowserActivity) {
                 tab.loading = false
             }
         })
-        session.open(currentRuntime)
+        session.setPermissionDelegate(object : GeckoSession.PermissionDelegate {
+            override fun onContentPermissionRequest(
+                session: GeckoSession,
+                perm: GeckoSession.PermissionDelegate.ContentPermission,
+            ): GeckoResult<Int> = requestPermission(tab, perm)
+        })
+        if (openImmediately) session.open(currentRuntime)
         tabs.add(tab)
-        selectTab(tab.id)
-        if (connectionReady && initialUri.isNotBlank() && initialUri != "about:blank") session.loadUri(initialUri)
+        if (openImmediately) {
+            selectTab(tab.id)
+            if (connectionReady && initialUri.isNotBlank() && initialUri != "about:blank") session.loadUri(initialUri)
+        } else {
+            tab.uri = initialUri
+            mainHandler.post {
+                if (tab in tabs && session.isOpen) selectTab(tab.id)
+            }
+        }
         return tab
     }
 
     fun selectTab(id: String) {
+        val next = tabs.firstOrNull { it.id == id && it.profileId == activeProfileId } ?: return
         val old = selectedTab
-        if (old?.id != id) old?.session?.setActive(false)
+        if (old?.id != id) old?.cancelPermission?.invoke()
+        if (old?.id != id && old?.session?.isOpen == true) old.session.setActive(false)
         selectedTabId = id
-        tabs.firstOrNull { it.id == id }?.session?.setActive(true)
+        if (next.session.isOpen) next.session.setActive(true)
     }
 
     fun closeTab(id: String) {
         val index = tabs.indexOfFirst { it.id == id }
         if (index < 0) return
         val closing = tabs[index]
+        closing.cancelPermission?.invoke()
         tabs.removeAt(index)
         runCatching { closing.session.close() }
         if (selectedTabId == id) {
@@ -345,17 +410,39 @@ internal class BrowserController(private val activity: BrowserActivity) {
     fun goToAddress(raw: String) {
         val tab = selectedTab ?: return
         if (!connectionReady) return
-        val target = normalizeAddress(raw) ?: return
+        val target = BrowserPolicy.webAddress(raw) ?: run {
+            tab.errorMessage = "العنوان غير صالح أو نوع الرابط غير مسموح."
+            return
+        }
+        if (!ensureSessionOpen(tab)) return
         socks5Bridge?.clearFailures()
+        tab.errorMessage = null
         tab.uri = target
         tab.session.loadUri(target)
     }
 
-    fun goBack() { selectedTab?.session?.goBack() }
-    fun goForward() { selectedTab?.session?.goForward() }
-    fun reload() { socks5Bridge?.clearFailures(); selectedTab?.session?.reload() }
-    fun stop() { selectedTab?.session?.stop() }
-    fun goHome() { selectedTab?.session?.loadUri("about:blank") }
+    fun goBack() { selectedTab?.takeIf { it.session.isOpen && it.canGoBack }?.session?.goBack() }
+    fun goForward() { selectedTab?.takeIf { it.session.isOpen && it.canGoForward }?.session?.goForward() }
+    fun reload() {
+        val tab = selectedTab ?: return
+        if (!connectionReady) return
+        socks5Bridge?.clearFailures()
+        val recovering = tab.crashed
+        if (!ensureSessionOpen(tab)) return
+        tab.errorMessage = null
+        if (recovering) {
+            if (BrowserPolicy.allowsNavigation(tab.uri)) tab.session.loadUri(tab.uri)
+        } else tab.session.reload()
+    }
+    fun stop() { selectedTab?.takeIf { it.session.isOpen }?.session?.stop() }
+    fun goHome() {
+        selectedTab?.let { tab ->
+            if (ensureSessionOpen(tab)) {
+                tab.errorMessage = null
+                tab.session.loadUri("about:blank")
+            }
+        }
+    }
 
     fun addBookmark(): Boolean {
         val uri = selectedTab?.uri?.takeIf { it.startsWith("https://") || it.startsWith("http://") } ?: return false
@@ -379,96 +466,122 @@ internal class BrowserController(private val activity: BrowserActivity) {
 
     fun clearHistory() { preferences.edit().remove(profileStorageKey("history")).apply() }
 
-    private fun recordVisit(uri: String, privateMode: Boolean) {
+    private fun recordVisit(uri: String, privateMode: Boolean, profileId: String) {
         if (privateMode || !(uri.startsWith("https://") || uri.startsWith("http://"))) return
-        val key = profileStorageKey("history")
+        val key = "history_$profileId"
         val entries = preferences.getStringSet(key, emptySet()).orEmpty().toMutableSet()
         entries.add(uri)
         while (entries.size > 150) entries.remove(entries.first())
         preferences.edit().putStringSet(key, entries).apply()
     }
 
-    fun createProfile(name: String) {
-        val clean = name.trim().take(32)
-        if (clean.isBlank()) return
-        val id = "profile-${UUID.randomUUID()}"
-        val current = profiles.toMutableList()
-        current.add(id to clean)
-        saveProfiles(current)
-        selectProfile(id)
-    }
-
-    fun selectProfile(id: String) {
-        val profile = profiles.firstOrNull { it.first == id } ?: return
-        activeProfileId = profile.first
-        activeProfileName = profile.second
-        preferences.edit().putString("active_profile", activeProfileId).apply()
-        newTab()
-    }
-
-    fun deleteProfile(id: String) {
-        if (id == "profile-default") return
-        val removedTabs = tabs.filter { it.profileId == id }
-        val selectedRemoved = removedTabs.any { it.id == selectedTabId }
-        removedTabs.forEach { runCatching { it.session.close() } }
-        tabs.removeAll(removedTabs.toSet())
-        if (selectedRemoved) {
-            selectedTabId = tabs.firstOrNull()?.id
-            selectedTab?.session?.setActive(true)
-        }
-        runCatching { runtime?.storageController?.clearDataForSessionContext(id) }
-        val updated = profiles.filterNot { it.first == id }
-        saveProfiles(updated)
-        if (activeProfileId == id) selectProfile("profile-default")
-    }
-
     fun clearBrowsingData() {
         val storage = runtime?.storageController ?: return
         closeSessions()
         val contextId = activeProfileId
-        runCatching { storage.clearDataForSessionContext(contextId) }
-        awaitStorageBarrier(storage) {
+        connectionReady = false
+        // This runtime has its own disk profile; ALL cannot touch another profile.
+        storage.clearData(StorageController.ClearFlags.ALL).accept({
             if (!activity.isFinishing && !activity.isDestroyed) {
-                preferences.edit().remove("history_$contextId").remove("bookmarks_$contextId").apply()
+                preferences.edit().remove("history_$contextId").remove("bookmarks_$contextId").commit()
+                connectionReady = launchConfig?.connectionReady == true
                 newTab()
             }
-        }
+        }, {
+            configError = "تعذّر تأكيد مسح البيانات. أغلق الملف وحاول من لوحة المتصفح."
+        })
     }
 
     private fun profileStorageKey(name: String): String = "${name}_${activeProfileId}"
 
-    fun clearProfileData(profileId: String, onComplete: () -> Unit) {
-        tabs.filter { it.profileId == profileId }.toList().forEach { tab ->
-            tabs.remove(tab)
-            runCatching { tab.session.close() }
-        }
-        selectedTabId = tabs.firstOrNull()?.id
-        preferences.edit().remove("history_$profileId").remove("bookmarks_$profileId").apply()
-        val storage = runtime?.storageController
-        if (storage == null) {
-            onComplete()
-        } else {
-            runCatching { storage.clearDataForSessionContext(profileId) }
-            awaitStorageBarrier(storage) {
-                if (!activity.isFinishing && !activity.isDestroyed) onComplete()
-            }
-        }
-    }
-
-    private fun awaitStorageBarrier(storage: StorageController, onComplete: () -> Unit) {
-        val completion = { mainHandler.postDelayed(onComplete, 600L) }
-        runCatching { storage.getAllPermissions() }
-            .onSuccess { it.accept({ completion() }, { completion() }) }
-            .onFailure { completion() }
-    }
-
     fun shutdown() {
+        mainHandler.removeCallbacksAndMessages(null)
         closeSessions()
         runCatching { runtime?.shutdown() }
         runtime = null
         socks5Bridge?.close()
         socks5Bridge = null
+        preferences.edit().commit()
     }
+
+    fun attach(activity: BrowserActivity) { this.activity = activity }
+
+    fun setActive(active: Boolean) {
+        selectedTab?.takeIf { it.session.isOpen }?.session?.setActive(active)
+    }
+
+    private fun markCrashed(tab: BrowserTab) {
+        tab.cancelPermission?.invoke()
+        tab.crashed = true
+        tab.loading = false
+        tab.errorMessage = "توقّف محرك هذا التبويب. اضغط إعادة المحاولة لاستعادته، أو حدّث تطبيق KUN Browser إذا تكررت المشكلة."
+    }
+
+    private fun ensureSessionOpen(tab: BrowserTab): Boolean = runCatching {
+        if (!tab.session.isOpen) {
+            tab.session.open(checkNotNull(runtime))
+            tab.crashed = false
+            tab.viewGeneration++
+            tab.session.setActive(tab.id == selectedTabId)
+        }
+        true
+    }.getOrElse {
+        markCrashed(tab)
+        false
+    }
+
+    @androidx.annotation.OptIn(markerClass = [org.mozilla.geckoview.ExperimentalGeckoViewApi::class])
+    private fun requestPermission(
+        tab: BrowserTab,
+        permission: GeckoSession.PermissionDelegate.ContentPermission,
+    ): GeckoResult<Int> {
+        val deny = GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+        val allow = GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+        if (permission.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE) {
+            return GeckoResult.fromValue(allow)
+        }
+        val storageRequest = permission.permission in setOf(
+            GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS,
+            GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE,
+        )
+        if (!storageRequest || tab.id != selectedTabId || activity.isFinishing || activity.isDestroyed) {
+            return GeckoResult.fromValue(deny)
+        }
+        tab.cancelPermission?.invoke()
+        val result = GeckoResult<Int>()
+        var completed = false
+        val originAtPrompt = tab.uri
+        fun complete(value: Int) {
+            if (!completed) {
+                completed = true
+                tab.cancelPermission = null
+                result.complete(value)
+            }
+        }
+        val host = Uri.parse(permission.uri).host.orEmpty().take(150)
+        val thirdPartyHost = permission.thirdPartyOrigin?.let { Uri.parse(it).host }.orEmpty().take(150)
+        val dialog = android.app.AlertDialog.Builder(activity)
+            .setTitle("السماح بالتخزين لهذا الموقع؟")
+            .setMessage(
+                if (thirdPartyHost.isNotBlank()) "$host يطلب وصول $thirdPartyHost إلى كوكيز تسجيل الدخول داخل هذا الملف فقط."
+                else "$host يطلب الاحتفاظ ببيانات الموقع داخل هذا الملف.",
+            )
+            .setPositiveButton("السماح") { _, _ ->
+                complete(if (tab.id == selectedTabId && tab.uri == originAtPrompt && connectionReady) allow else deny)
+            }
+            .setNegativeButton("رفض") { _, _ -> complete(deny) }
+            .setOnDismissListener { complete(deny) }
+            .create()
+        tab.cancelPermission = { dialog.dismiss(); complete(deny) }
+        dialog.show()
+        permission.notifyShown()
+        return result
+    }
+
+    private fun profileDirectory(profileId: String): File =
+        File(activity.noBackupFilesDir, "browser-profiles/${BrowserPolicy.profileKey(profileId)}").apply {
+            check(isDirectory || mkdirs()) { "تعذّر إنشاء تخزين الملف المعزول." }
+        }
 
     private fun configureProfileEnvironment(session: GeckoSession) {
         val currentRuntime = runtime ?: return
@@ -521,34 +634,18 @@ internal class BrowserController(private val activity: BrowserActivity) {
         )
     }
 
-    private fun loadProfiles() {
-        val stored = preferences.getString("profiles", null)
-        val parsed = stored.orEmpty().split("\n").mapNotNull { line ->
-            val split = line.split("|", limit = 2)
-            if (split.size == 2 && split[0].isNotBlank() && split[1].isNotBlank()) split[0] to split[1] else null
-        }.toMutableList()
-        if (parsed.none { it.first == "profile-default" }) parsed.add(0, "profile-default" to "الافتراضي")
-        profiles.addAll(parsed)
-        val selected = preferences.getString("active_profile", "profile-default")
-        val profile = profiles.firstOrNull { it.first == selected } ?: profiles.first()
-        activeProfileId = profile.first
-        activeProfileName = profile.second
-    }
-
-    private fun saveProfiles(value: List<Pair<String, String>>) {
-        profiles.clear()
-        profiles.addAll(value)
-        preferences.edit().putString("profiles", value.joinToString("\n") { "${it.first}|${it.second}" }).apply()
-    }
-
     private fun closeSessions() {
-        tabs.toList().forEach { runCatching { it.session.close() } }
+        tabs.toList().forEach {
+            it.cancelPermission?.invoke()
+            runCatching { it.session.close() }
+        }
         tabs.clear()
         selectedTabId = null
     }
 
     private fun writeRuntimeConfig(config: BrowserLaunchConfig, socks5BridgePort: Int): File {
-        val file = File(activity.filesDir, "gecko-runtime.yaml")
+        val directory = profileDirectory(config.profileId)
+        val file = File(directory, "gecko-runtime.yaml")
         val safeLanguage = config.language.filter { it.isLetterOrDigit() || it in "-_, " }.ifBlank { "en-US,en" }
         val proxyPrefs = if (config.mode == "direct") {
             listOf(
@@ -607,7 +704,18 @@ internal class BrowserController(private val activity: BrowserActivity) {
                 "  TZ: ${yamlString(safeTimeZone)}",
                 "prefs:",
                 "  intl.accept_languages: ${yamlString(safeLanguage)}",
-                "  privacy.firstparty.isolate: true",
+                // Modern cookie partitioning replaces legacy FPI, which breaks SSO.
+                "  privacy.firstparty.isolate: false",
+                "  browser.cache.disk.parent_directory: ${yamlString(File(directory, "cache").absolutePath)}",
+                "  network.proxy.no_proxies_on: \"\"",
+                "  network.proxy.allow_hijacking_localhost: true",
+                "  network.dns.disablePrefetch: true",
+                "  network.prefetch-next: false",
+                "  network.http.speculative-parallel-limit: 0",
+                "  network.trr.mode: 5",
+                "  media.peerconnection.enabled: ${config.mode == "direct"}",
+                "  security.mixed_content.block_active_content: true",
+                "  signon.rememberSignons: false",
             ) + proxyPrefs.map { "  $it" }
         ).joinToString("\n", postfix = "\n")
         file.writeText(yaml)
@@ -637,18 +745,6 @@ internal class BrowserController(private val activity: BrowserActivity) {
 
     private fun yamlString(value: String): String = "\"${value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ").replace("\r", " ")}\""
 
-    private fun normalizeAddress(raw: String): String? {
-        val value = raw.trim()
-        if (value.isEmpty()) return null
-        val candidate = when {
-            value.startsWith("https://", true) || value.startsWith("http://", true) -> value
-            value.contains(' ') || !value.contains('.') -> "https://www.google.com/search?q=${Uri.encode(value)}"
-            else -> "https://$value"
-        }
-        val uri = runCatching { Uri.parse(candidate) }.getOrNull() ?: return null
-        if (uri.scheme !in setOf("http", "https")) return null
-        return candidate
-    }
 }
 
 class BrowserActivity : ComponentActivity() {
@@ -656,11 +752,13 @@ class BrowserActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        controller = BrowserController(this)
         if (intent.action == ACTION_CLEAR_PROFILE) {
-            controller.clearProfileData(intent.getStringExtra(EXTRA_PROFILE_ID).orEmpty()) { finish() }
+            clearDiskProfile()
             return
         }
+        controller = (lastCustomNonConfigurationInstance as? BrowserController)?.also { it.attach(this) }
+            ?: BrowserController(this)
+        BrowserEngineService.beforeExit = { controller.shutdown() }
         setContent {
             MaterialTheme {
                 androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -674,7 +772,11 @@ class BrowserActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.action == ACTION_CLEAR_PROFILE) {
-            controller.clearProfileData(intent.getStringExtra(EXTRA_PROFILE_ID).orEmpty()) { finish() }
+            // The portal normally restarts the engine before this action.
+            if (::controller.isInitialized) {
+                controller.shutdown()
+                finish()
+            } else clearDiskProfile()
         } else {
             controller.applyLaunchConfig(BrowserLaunchConfig.from(intent))
         }
@@ -683,5 +785,39 @@ class BrowserActivity : ComponentActivity() {
     override fun onDestroy() {
         if (isFinishing && ::controller.isInitialized) controller.shutdown()
         super.onDestroy()
+        if (isFinishing) android.os.Process.killProcess(android.os.Process.myPid())
+    }
+
+    override fun onRetainCustomNonConfigurationInstance(): Any? =
+        if (::controller.isInitialized) controller else null
+
+    override fun onStart() {
+        super.onStart()
+        if (::controller.isInitialized) controller.setActive(true)
+    }
+
+    override fun onStop() {
+        if (::controller.isInitialized) controller.setActive(false)
+        super.onStop()
+    }
+
+    private fun clearDiskProfile() {
+        val id = intent.getStringExtra(EXTRA_PROFILE_ID).orEmpty()
+        Thread {
+            val result = runCatching {
+                val key = BrowserPolicy.profileKey(id)
+                val directory = File(noBackupFilesDir, "browser-profiles/$key")
+                check(!directory.exists() || directory.deleteRecursively())
+                check(getSharedPreferences("kun_browser_$key", 0).edit().clear().commit())
+            }
+            runOnUiThread {
+                android.widget.Toast.makeText(
+                    this,
+                    if (result.isSuccess) "تم مسح بيانات الملف." else "تعذّر مسح بيانات الملف بالكامل. حاول مجددًا.",
+                    android.widget.Toast.LENGTH_LONG,
+                ).show()
+                finish()
+            }
+        }.start()
     }
 }

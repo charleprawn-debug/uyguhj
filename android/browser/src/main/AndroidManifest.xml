@@ -13,11 +13,16 @@
         android:usesCleartextTraffic="false">
         <activity
             android:name=".BrowserActivity"
+            android:process=":browser_engine"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout"
             android:exported="false"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
         </activity>
+        <service
+            android:name=".BrowserEngineService"
+            android:exported="false"
+            android:process=":browser_engine" />
         <activity
             android:name=".BrowserHomeActivity"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout"

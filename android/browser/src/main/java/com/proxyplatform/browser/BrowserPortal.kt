@@ -76,7 +76,7 @@ class BrowserHomeActivity : ComponentActivity() {
                     BrowserPortalApp(
                         onOpen = { profile -> openProfile(profile) },
                         onClearProfileData = { profileId ->
-                            startActivity(Intent(this, BrowserActivity::class.java).apply {
+                            launchEngine(Intent(this, BrowserActivity::class.java).apply {
                                 action = ACTION_CLEAR_PROFILE
                                 putExtra(EXTRA_PROFILE_ID, profileId)
                             })
@@ -119,7 +119,13 @@ class BrowserHomeActivity : ComponentActivity() {
             putExtra("kun.browser.profile_name", profile.name)
             putExtra("kun.browser.profile_id", profile.id)
         }
-        startActivity(intent)
+        launchEngine(intent)
+    }
+
+    private fun launchEngine(intent: Intent) {
+        BrowserEngineLauncher.launch(this, intent) { message ->
+            android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
+        }
     }
 }
 

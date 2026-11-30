@@ -16,6 +16,60 @@ import org.junit.Test
 
 class Socks5ProxyBridgeTest {
     @Test
+    fun preservesPayloadCoalescedWithBothConnectRequestAndReply() {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val failure = AtomicReference<Throwable?>(null)
+            val worker = thread(name = "coalesced-socks-upstream") {
+                try {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 5_000
+                        val input = DataInputStream(socket.getInputStream())
+                        val output = socket.getOutputStream()
+                        assertEquals(5, input.readUnsignedByte())
+                        ByteArray(input.readUnsignedByte()).also(input::readFully)
+                        output.write(byteArrayOf(5, 0))
+                        output.flush()
+                        assertArrayEquals(byteArrayOf(5, 1, 0, 3), ByteArray(4).also(input::readFully))
+                        ByteArray(input.readUnsignedByte()).also(input::readFully)
+                        input.readUnsignedShort()
+                        output.write(byteArrayOf(5, 0, 0, 1, 127, 0, 0, 1, 0, 0) + "welcome".toByteArray())
+                        output.flush()
+                        val payload = ByteArray(5).also(input::readFully)
+                        assertEquals("hello", payload.toString(Charsets.US_ASCII))
+                        output.write(payload)
+                        output.flush()
+                    }
+                } catch (error: Throwable) { failure.set(error) }
+            }
+            val bridge = Socks5ProxyBridge("127.0.0.1", server.localPort, "", "")
+            try {
+                Socket("127.0.0.1", bridge.start()).use { client ->
+                    client.soTimeout = 5_000
+                    val input = DataInputStream(client.getInputStream())
+                    val output = client.getOutputStream()
+                    output.write(byteArrayOf(5, 1, 0))
+                    output.flush()
+                    assertArrayEquals(byteArrayOf(5, 0), ByteArray(2).also(input::readFully))
+                    val host = "example.com".toByteArray()
+                    output.write(
+                        byteArrayOf(5, 1, 0, 3, host.size.toByte()) + host +
+                            byteArrayOf(1, 0xbb.toByte()) + "hello".toByteArray(),
+                    )
+                    output.flush()
+                    assertArrayEquals(byteArrayOf(5, 0, 0, 1, 127, 0, 0, 1, 0, 0), ByteArray(10).also(input::readFully))
+                    assertEquals("welcomehello", ByteArray(12).also(input::readFully).toString(Charsets.US_ASCII))
+                }
+            } finally {
+                bridge.close()
+                server.close()
+                worker.join(6_000)
+            }
+            assertFalse(worker.isAlive)
+            assertNull(failure.get())
+        }
+    }
+
+    @Test
     fun authenticatedUpstreamReceivesCredentialsAndTunnelsTraffic() {
         val upstreamServer = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
         val serverFailure = AtomicReference<Throwable?>(null)
