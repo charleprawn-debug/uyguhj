@@ -61,6 +61,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,12 +71,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -114,12 +117,15 @@ internal fun BrowserScreen(controller: BrowserController) {
     var showHistory by remember { mutableStateOf(false) }
     var showTabs by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
+    var showClearConfirmation by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
+    var addressEditing by remember(activeTab?.id) { mutableStateOf(false) }
     val addressFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
 
-    LaunchedEffect(activeTab?.id, activeTab?.uri) {
-        address = activeTab?.uri?.takeUnless { it.isBlank() || it == "about:blank" }.orEmpty()
+    LaunchedEffect(activeTab?.id, activeTab?.uri, addressEditing) {
+        if (!addressEditing) address = activeTab?.uri?.takeUnless { it.isBlank() || it == "about:blank" }.orEmpty()
     }
     BackHandler(enabled = activeTab?.canGoBack == true) { controller.goBack() }
 
@@ -129,6 +135,8 @@ internal fun BrowserScreen(controller: BrowserController) {
             keyboard?.show()
         } else {
             controller.goToAddress(address)
+            focusManager.clearFocus()
+            addressEditing = false
             keyboard?.hide()
         }
     }
@@ -141,9 +149,10 @@ internal fun BrowserScreen(controller: BrowserController) {
         Column(Modifier.fillMaxSize()) {
             BrowserAddressBar(
                 value = address,
-                onValueChange = { address = it },
+                onValueChange = { addressEditing = true; address = it },
+                onEditingChange = { addressEditing = it },
                 isHome = isHome,
-                isSecure = activeTab?.uri?.startsWith("https://") == true,
+                isSecure = activeTab?.secureConnection == true,
                 focusRequester = addressFocus,
                 onFocus = ::focusAddress,
                 onSubmit = ::submitAddress,
@@ -161,7 +170,7 @@ internal fun BrowserScreen(controller: BrowserController) {
                 when {
                     controller.configError != null -> BrowserMessagePanel(
                         title = "تعذّر تشغيل المتصفح",
-                        message = "أغلق المتصفح وأعد فتح ملف التصفح. إذا استمرت المشكلة، حدّث التطبيق.",
+                        message = controller.configError ?: "أغلق المتصفح وأعد فتح ملف التصفح.",
                         actionLabel = "إعادة المحاولة",
                         onAction = { controller.retryLaunchConfig() },
                     )
@@ -179,10 +188,19 @@ internal fun BrowserScreen(controller: BrowserController) {
                         onBookmarks = { showBookmarks = true },
                     )
                     else -> {
-                        AndroidView(
-                            modifier = Modifier.fillMaxSize().background(Color.White),
-                            factory = { context -> GeckoView(context).apply { setSession(activeTab.session) } },
-                        )
+                        key(activeTab.id, activeTab.viewGeneration) {
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize().background(Color.White),
+                                factory = { context -> GeckoView(context) },
+                                update = { view ->
+                                    if (!activeTab.crashed && view.session !== activeTab.session) {
+                                        view.releaseSession()
+                                        view.setSession(activeTab.session)
+                                    }
+                                },
+                                onRelease = { view -> view.releaseSession() },
+                            )
+                        }
                         activeTab.errorMessage?.let { message ->
                             BrowserMessagePanel(
                                 title = "تعذّر تحميل الصفحة",
@@ -205,7 +223,7 @@ internal fun BrowserScreen(controller: BrowserController) {
             }
 
             AnimatedVisibility(
-                visible = isHome && controller.connectionReady,
+                visible = controller.connectionReady,
                 enter = fadeIn() + slideInVertically { it / 3 },
                 exit = fadeOut() + slideOutVertically { it / 3 },
             ) {
@@ -339,13 +357,32 @@ internal fun BrowserScreen(controller: BrowserController) {
                     }
                     MenuAction("المحفوظات", Icons.Filled.Star) { showBookmarks = true; showMenu = false }
                     MenuAction("سجل التصفح", Icons.Filled.DateRange) { showHistory = true; showMenu = false }
-                    MenuAction("مسح بيانات التصفح", Icons.Filled.Close) { controller.clearBrowsingData(); address = ""; showMenu = false }
+                    MenuAction("مسح بيانات التصفح", Icons.Filled.Close) {
+                        showClearConfirmation = true
+                        showMenu = false
+                    }
                     if (controller.directConnection) {
                         Text("الاتصال مباشر بلا بروكسي؛ قد يظهر عنوان اتصالك الحقيقي للمواقع.", Modifier.padding(horizontal = 8.dp, vertical = 4.dp), color = Color(0xFFFFCA91), style = MaterialTheme.typography.labelSmall)
                     }
                 }
             },
             confirmButton = { DialogAction("إغلاق", onClick = { showMenu = false }) },
+        )
+    }
+
+    if (showClearConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirmation = false },
+            title = { Text("مسح بيانات هذا الملف؟") },
+            text = { Text("سيتم إغلاق تبويبات هذا الملف ومسح جلسات الدخول والكوكيز والسجل والمحفوظات. لن تتأثر الملفات الأخرى.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearConfirmation = false
+                    controller.clearBrowsingData()
+                    address = ""
+                }) { Text("مسح البيانات") }
+            },
+            dismissButton = { TextButton(onClick = { showClearConfirmation = false }) { Text("إلغاء") } },
         )
     }
 
@@ -367,6 +404,7 @@ internal fun BrowserScreen(controller: BrowserController) {
 private fun BrowserAddressBar(
     value: String,
     onValueChange: (String) -> Unit,
+    onEditingChange: (Boolean) -> Unit,
     isHome: Boolean,
     isSecure: Boolean,
     focusRequester: FocusRequester,
@@ -400,7 +438,8 @@ private fun BrowserAddressBar(
                 BasicTextField(
                     value = value,
                     onValueChange = onValueChange,
-                    modifier = Modifier.weight(1f).padding(horizontal = 12.dp).focusRequester(focusRequester),
+                    modifier = Modifier.weight(1f).padding(horizontal = 12.dp)
+                        .focusRequester(focusRequester).onFocusChanged { onEditingChange(it.isFocused) },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color(0xFF173243), fontWeight = FontWeight.Medium, textDirection = TextDirection.ContentOrLtr),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),

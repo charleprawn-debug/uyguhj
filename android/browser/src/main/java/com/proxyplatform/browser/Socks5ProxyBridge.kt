@@ -4,6 +4,7 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.InputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -12,6 +13,7 @@ import java.net.SocketException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -30,6 +32,7 @@ internal class Socks5ProxyBridge(
     private val running = AtomicBoolean(false)
     private val lifecycle = Any()
     private val io = Executors.newCachedThreadPool()
+    private val connections = Semaphore(MAX_CONNECTIONS)
     private val sockets = ConcurrentHashMap.newKeySet<Socket>()
     private val failuresByHost = ConcurrentHashMap<String, Failure>()
     @Volatile private var server: ServerSocket? = null
@@ -66,13 +69,14 @@ internal class Socks5ProxyBridge(
             try {
                 val client = listener.accept().apply { tcpNoDelay = true }
                 synchronized(lifecycle) {
-                    if (!running.get()) {
+                    if (!running.get() || !connections.tryAcquire()) {
                         runCatching { client.close() }
                     } else {
                         sockets.add(client)
                         try {
                             io.execute { handleClient(client) }
                         } catch (_: RejectedExecutionException) {
+                            connections.release()
                             sockets.remove(client)
                             runCatching { client.close() }
                         }
@@ -186,10 +190,12 @@ internal class Socks5ProxyBridge(
             }
 
             normalizeHost(destinationHost)?.let(failuresByHost::remove)
-            client.soTimeout = 0
-            upstream.soTimeout = 0
+            client.soTimeout = IDLE_TIMEOUT_MS
+            upstream.soTimeout = IDLE_TIMEOUT_MS
             currentFailure = Failure.DESTINATION
-            relay(client, upstream)
+            // Reuse the buffered readers: CONNECT packets may contain the
+            // beginning of the TLS/application stream in the very same packet.
+            relay(client, upstream, clientIn, upstreamIn)
         } catch (_: Exception) {
             recordFailure(destinationHost, currentFailure)
             if (localNegotiated && !localReplySent) {
@@ -198,6 +204,7 @@ internal class Socks5ProxyBridge(
                 }
             }
         } finally {
+            connections.release()
             sockets.remove(client)
             runCatching { client.close() }
             upstream?.let {
@@ -251,12 +258,12 @@ internal class Socks5ProxyBridge(
 
     private fun normalizeHost(host: String?): String? = host?.trim()?.trim('[', ']')?.lowercase()?.takeIf(String::isNotBlank)
 
-    private fun relay(client: Socket, upstream: Socket) {
+    private fun relay(client: Socket, upstream: Socket, clientIn: InputStream, upstreamIn: InputStream) {
         val reverse = io.submit {
-            upstream.getInputStream().copyTo(client.getOutputStream())
+            upstreamIn.copyTo(client.getOutputStream())
             runCatching { client.shutdownOutput() }
         }
-        client.getInputStream().copyTo(upstream.getOutputStream())
+        clientIn.copyTo(upstream.getOutputStream())
         runCatching { upstream.shutdownOutput() }
         runCatching { reverse.get() }
     }
@@ -290,5 +297,7 @@ internal class Socks5ProxyBridge(
         const val COMMAND_NOT_SUPPORTED = 7
         const val CONNECT_TIMEOUT_MS = 12_000
         const val HANDSHAKE_TIMEOUT_MS = 20_000
+        const val IDLE_TIMEOUT_MS = 300_000
+        const val MAX_CONNECTIONS = 32
     }
 }
