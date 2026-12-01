@@ -1,6 +1,7 @@
 package com.proxyplatform.browser
 
 import android.content.Intent
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -18,13 +19,14 @@ class BrowserRuntimeStartupTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
         val screenshots = File(context.getExternalFilesDir(null), "ui-screenshots").apply { mkdirs() }
-        context.startActivity(Intent(context, BrowserActivity::class.java).apply {
+        val launch = Intent(context, BrowserActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             putExtra("kun.browser.proxy_mode", "direct")
             putExtra(EXTRA_PROFILE_ID, "instrumented-real-engine")
             putExtra("kun.browser.profile_name", "اختبار المحرك الحقيقي")
             putExtra("kun.browser.location_mode", "off")
-        })
+        }
+        context.startActivity(launch)
         try {
             val started = device.wait(Until.hasObject(By.text("تصفّح بطريقتك.")), 45_000)
             device.takeScreenshot(File(screenshots, "engine-startup.png"))
@@ -37,6 +39,26 @@ class BrowserRuntimeStartupTest {
             val loaded = device.wait(Until.hasObject(By.textContains("Example Domain")), 60_000)
             device.takeScreenshot(File(screenshots, "engine-https.png"))
             assertTrue("The real Gecko profile did not load the HTTPS test page", loaded)
+            device.findObject(By.desc("قائمة المتصفح")).click()
+            device.wait(Until.findObject(By.text("حفظ هذه الصفحة")), 5_000).click()
+            ActivityScenario.launch<BrowserHomeActivity>(
+                Intent(context, BrowserHomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            ).use { portal ->
+                val restartFailed = java.util.concurrent.atomic.AtomicBoolean(false)
+                portal.onActivity { activity ->
+                    BrowserEngineLauncher.launch(activity, Intent(launch), onFailure = {
+                        restartFailed.set(true)
+                    })
+                }
+                val restored = device.wait(Until.hasObject(By.textContains("Example Domain")), 60_000)
+                device.takeScreenshot(File(screenshots, "engine-restored.png"))
+                assertTrue("Reopening the existing profile did not restore its real HTTPS tab", restored)
+                assertTrue("Production engine restart failed", !restartFailed.get())
+                device.findObject(By.desc("قائمة المتصفح")).click()
+                assertTrue("Bookmark was lost during engine restart",
+                    device.wait(Until.hasObject(By.text("إزالة من المحفوظات")), 5_000))
+                device.pressBack()
+            }
         } finally {
             context.startActivity(Intent(context, BrowserHomeActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)

@@ -759,6 +759,11 @@ internal class BrowserController(private var activity: BrowserActivity) {
         })
     }
 
+    // Incoming extension messages are JSONObjects, but JNI callback replies must
+    // be GeckoBundle (or primitives). Returning JSONObject strands the JS promise.
+    private fun privacyReply(payload: org.json.JSONObject): GeckoResult<Any> =
+        GeckoResult.fromValue(org.mozilla.gecko.util.GeckoBundle.fromJSONObject(payload))
+
     private fun initializePrivacyEnvironment(config: BrowserLaunchConfig) {
         val currentRuntime = checkNotNull(runtime)
         val identity = checkNotNull(privacyIdentity)
@@ -787,7 +792,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 return when ((message as? org.json.JSONObject)?.optString("action")) {
                     "profile-environment" -> {
                         stage("registration")
-                        GeckoResult.fromValue(
+                        privacyReply(
                         org.json.JSONObject()
                             .put("version", BrowserIdentity.VERSION)
                             .put("seed", identity.seed)
@@ -810,7 +815,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
                         val source = payload.optString("stage").takeIf { it in setOf("registration", "acknowledgment") } ?: "registration"
                         val reason = payload.optString("reason").takeIf { it in setOf("Error", "TypeError", "ReferenceError", "NotSupportedError") } ?: "Error"
                         stage("$source:$reason")
-                        GeckoResult.fromValue(org.json.JSONObject().put("received", true))
+                        privacyReply(org.json.JSONObject().put("received", true))
                     }
                     "privacy-ready" -> {
                         // Background sends this only after dynamic document_start registration.
@@ -824,7 +829,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
                                 restoreOpenTabs()
                             }
                         }
-                        GeckoResult.fromValue(org.json.JSONObject().put("ready", !privacyStartupFailed))
+                        privacyReply(org.json.JSONObject().put("ready", !privacyStartupFailed))
                     }
                     else -> null
                 }

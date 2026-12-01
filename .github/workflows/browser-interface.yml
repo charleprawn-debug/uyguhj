@@ -43,8 +43,7 @@ jobs:
           profile: pixel_6
           disable-animations: true
           script: |
-            cd android && bash gradlew :browser:connectedDebugAndroidTest -PbrowserTestAbi=x86_64 -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true --no-daemon
-            adb pull /sdcard/Android/data/com.proxyplatform.browser.debug/files/ui-screenshots ui-screenshots
+            bash -c 'cd android; bash gradlew :browser:connectedDebugAndroidTest -PbrowserTestAbi=x86_64 -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true --no-daemon; test_status=$?; cd ..; adb pull /sdcard/Android/data/com.proxyplatform.browser.debug/files/ui-screenshots ui-screenshots; artifact_status=$?; if [ "$test_status" -ne 0 ]; then exit "$test_status"; fi; exit "$artifact_status"'
       - name: Upload interface evidence
         if: always()
         uses: actions/upload-artifact@v4
