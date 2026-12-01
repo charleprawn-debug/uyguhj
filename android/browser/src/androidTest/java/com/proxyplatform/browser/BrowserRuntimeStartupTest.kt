@@ -5,6 +5,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import java.io.File
@@ -15,6 +16,19 @@ import org.junit.runner.RunWith
 /** Runs the production engine process and privacy startup barrier, not a Compose fixture. */
 @RunWith(AndroidJUnit4::class)
 class BrowserRuntimeStartupTest {
+    private fun waitForBrowser(device: UiDevice, selector: BySelector, timeout: Long): Boolean {
+        val deadline = android.os.SystemClock.elapsedRealtime() + timeout
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            // Headless CI may show an unrelated launcher ANR during Gecko's first
+            // GPU initialization. Never dismiss an ANR belonging to KUN Browser.
+            if (device.hasObject(By.text("Quickstep isn't responding"))) {
+                device.findObject(By.text("Close app"))?.click()
+            }
+            if (device.wait(Until.hasObject(selector), 1_000)) return true
+        }
+        return false
+    }
+
     @Test fun realProfileStartsWithPrivacyAndLoadsHttpsPage() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
@@ -28,7 +42,7 @@ class BrowserRuntimeStartupTest {
         }
         context.startActivity(launch)
         try {
-            val started = device.wait(Until.hasObject(By.text("تصفّح بطريقتك.")), 45_000)
+            val started = waitForBrowser(device, By.text("تصفّح بطريقتك."), 45_000)
             device.takeScreenshot(File(screenshots, "engine-startup.png"))
             val details = device.findObjects(By.textContains("تعذّر")).joinToString(" | ") { it.text.orEmpty() }
             assertTrue("Production profile did not become ready: $details", started)
@@ -36,7 +50,7 @@ class BrowserRuntimeStartupTest {
             address.click()
             address.text = "https://example.com/"
             device.wait(Until.findObject(By.desc("فتح العنوان أو البحث")), 5_000).click()
-            val loaded = device.wait(Until.hasObject(By.textContains("Example Domain")), 60_000)
+            val loaded = waitForBrowser(device, By.textContains("Example Domain"), 60_000)
             device.takeScreenshot(File(screenshots, "engine-https.png"))
             assertTrue("The real Gecko profile did not load the HTTPS test page", loaded)
             device.findObject(By.desc("قائمة المتصفح")).click()
@@ -50,7 +64,7 @@ class BrowserRuntimeStartupTest {
                         restartFailed.set(true)
                     })
                 }
-                val restored = device.wait(Until.hasObject(By.textContains("Example Domain")), 60_000)
+                val restored = waitForBrowser(device, By.textContains("Example Domain"), 60_000)
                 device.takeScreenshot(File(screenshots, "engine-restored.png"))
                 assertTrue("Reopening the existing profile did not restore its real HTTPS tab", restored)
                 assertTrue("Production engine restart failed", !restartFailed.get())
