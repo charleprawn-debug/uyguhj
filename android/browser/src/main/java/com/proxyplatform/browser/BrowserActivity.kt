@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.LocaleList
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
@@ -76,6 +77,8 @@ import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 private const val EXTRA_PROXY_MODE = "kun.browser.proxy_mode"
 private const val EXTRA_LOCAL_PORT = "kun.browser.local_port"
@@ -153,6 +156,7 @@ internal class BrowserTab(
     var secureConnection by mutableStateOf(false)
     var viewGeneration by mutableStateOf(0)
     var cancelPermission: (() -> Unit)? = null
+    var restorePending = false
 }
 
 internal class BrowserController(private var activity: BrowserActivity) {
@@ -175,6 +179,14 @@ internal class BrowserController(private var activity: BrowserActivity) {
         private set
     var configError by mutableStateOf<String?>(null)
         private set
+    var library by mutableStateOf(BrowserLibrary())
+        private set
+    var storageError by mutableStateOf<String?>(null)
+        private set
+    private var libraryStore: BrowserLibraryStore? = null
+    private val storageWriter = Executors.newSingleThreadExecutor()
+    private var persistTask: Runnable? = null
+    private var suppressPersistence = false
 
     private var runtime: GeckoRuntime? = null
     private var socks5Bridge: Socks5ProxyBridge? = null
@@ -225,6 +237,13 @@ internal class BrowserController(private var activity: BrowserActivity) {
         configSignature = config.signature()
         try {
             privacyIdentity = BrowserIdentity.load(profileDirectory(config.profileId), config.profileId)
+            libraryStore = BrowserLibraryStore(profileDirectory(config.profileId), config.profileId)
+            library = libraryStore?.load() ?: BrowserLibrary(
+                bookmarks = preferences.getStringSet("bookmarks_${config.profileId}", emptySet()).orEmpty()
+                    .filter(BrowserLibrary::safePage).map { BrowserPage(it) },
+                history = preferences.getStringSet("history_${config.profileId}", emptySet()).orEmpty()
+                    .filter(BrowserLibrary::safePage).map { BrowserPage(it) },
+            )
             // No page, including popups, may navigate before document_start scripts are registered.
             connectionReady = false
             val socks5BridgePort = if (config.connectionReady && config.mode == "profile" && config.proxyProtocol == "socks5") {
@@ -282,8 +301,10 @@ internal class BrowserController(private var activity: BrowserActivity) {
         applyLaunchConfig(config)
     }
 
-    fun newTab(privateMode: Boolean = false) {
-        createTab(privateMode, activeProfileId, "")
+    fun newTab(privateMode: Boolean = false): Boolean {
+        val created = createTab(privateMode, activeProfileId, "") != null
+        if (created) persistLibrary()
+        return created
     }
 
     private fun createTab(
@@ -291,6 +312,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
         profileId: String,
         initialUri: String,
         openImmediately: Boolean = true,
+        selectImmediately: Boolean = true,
+        restoreLazily: Boolean = false,
     ): BrowserTab? {
         val currentRuntime = runtime ?: return null
         if (!privacyReady || tabs.size >= 24 || profileId != activeProfileId) return null
@@ -303,9 +326,17 @@ internal class BrowserController(private var activity: BrowserActivity) {
         val session = GeckoSession(settingsBuilder.build())
         configureProfileEnvironment(session)
         val tab = BrowserTab(UUID.randomUUID().toString(), session, privateMode, profileId)
+        tab.uri = initialUri
+        tab.restorePending = restoreLazily && initialUri.isNotBlank() && initialUri != "about:blank"
         session.setContentDelegate(object : GeckoSession.ContentDelegate {
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 tab.title = title?.takeIf(String::isNotBlank) ?: if (tab.privateMode) "تبويب خاص" else "تبويب جديد"
+                if (!tab.privateMode) {
+                    library = library.copy(
+                        history = library.history.map { if (it.url == tab.uri) it.copy(title = tab.title.take(300)) else it },
+                    )
+                    persistLibrary()
+                }
             }
 
             override fun onCloseRequest(session: GeckoSession) {
@@ -334,7 +365,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 hasUserGesture: Boolean,
             ) {
                 tab.uri = url.orEmpty()
-                if (!url.isNullOrBlank() && url != "about:blank") recordVisit(url, tab.privateMode, tab.profileId)
+                persistLibrary()
             }
 
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
@@ -379,6 +410,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 tab.loading = false
+                if (success) recordVisit(tab.uri, tab.title, tab.privateMode, tab.profileId)
             }
 
             override fun onSecurityChange(
@@ -399,8 +431,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
         if (openImmediately) session.open(currentRuntime)
         tabs.add(tab)
         if (openImmediately) {
-            selectTab(tab.id)
-            if (connectionReady && initialUri.isNotBlank() && initialUri != "about:blank") session.loadUri(initialUri)
+            if (selectImmediately) selectTab(tab.id) else session.setActive(false)
+            if (!restoreLazily && connectionReady && initialUri.isNotBlank() && initialUri != "about:blank") session.loadUri(initialUri)
         } else {
             tab.uri = initialUri
             mainHandler.post {
@@ -417,6 +449,11 @@ internal class BrowserController(private var activity: BrowserActivity) {
         if (old?.id != id && old?.session?.isOpen == true) old.session.setActive(false)
         selectedTabId = id
         if (next.session.isOpen) next.session.setActive(true)
+        if (next.restorePending && connectionReady) {
+            next.restorePending = false
+            next.session.loadUri(next.uri)
+        }
+        persistLibrary()
     }
 
     fun closeTab(id: String) {
@@ -430,12 +467,13 @@ internal class BrowserController(private var activity: BrowserActivity) {
             val next = tabs.getOrNull((index - 1).coerceAtLeast(0)) ?: tabs.firstOrNull()
             if (next == null) newTab() else selectTab(next.id)
         }
+        persistLibrary()
     }
 
     fun goToAddress(raw: String) {
         val tab = selectedTab ?: return
         if (!connectionReady) return
-        val target = BrowserPolicy.webAddress(raw) ?: run {
+        val target = library.address(raw) ?: run {
             tab.errorMessage = "العنوان غير صالح أو نوع الرابط غير مسموح."
             return
         }
@@ -443,6 +481,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
         socks5Bridge?.clearFailures()
         tab.errorMessage = null
         tab.uri = target
+        tab.restorePending = false
         tab.session.loadUri(target)
     }
 
@@ -470,38 +509,110 @@ internal class BrowserController(private var activity: BrowserActivity) {
     }
 
     fun addBookmark(): Boolean {
-        val uri = selectedTab?.uri?.takeIf { it.startsWith("https://") || it.startsWith("http://") } ?: return false
-        val key = profileStorageKey("bookmarks")
-        val old = preferences.getStringSet(key, emptySet()).orEmpty().toMutableSet()
-        old.add(uri)
-        preferences.edit().putStringSet(key, old).apply()
+        val tab = selectedTab ?: return false
+        if (!BrowserLibrary.safePage(tab.uri)) return false
+        if (library.bookmarks.size >= BrowserLibrary.BOOKMARK_LIMIT && library.bookmarks.none { it.url == tab.uri }) {
+            storageError = "وصلت إلى حد 500 صفحة محفوظة. احذف صفحة قبل إضافة المزيد."
+            return false
+        }
+        // Explicit saving is allowed from private tabs; automatic private history/session is not.
+        library = library.bookmark(tab.uri, tab.title, System.currentTimeMillis())
+        persistLibrary(immediate = true)
         return true
     }
 
-    fun bookmarks(): List<String> = preferences.getStringSet(profileStorageKey("bookmarks"), emptySet()).orEmpty().sorted()
+    fun bookmarks(): List<String> = library.bookmarks.map { it.url }
 
     fun removeBookmark(uri: String) {
-        val key = profileStorageKey("bookmarks")
-        val old = preferences.getStringSet(key, emptySet()).orEmpty().toMutableSet()
-        old.remove(uri)
-        preferences.edit().putStringSet(key, old).apply()
+        library = library.copy(bookmarks = library.bookmarks.filterNot { it.url == uri })
+        persistLibrary(immediate = true)
     }
 
-    fun history(): List<String> = preferences.getStringSet(profileStorageKey("history"), emptySet()).orEmpty().toList().sortedDescending()
+    fun history(): List<String> = library.history.map { it.url }
 
-    fun clearHistory() { preferences.edit().remove(profileStorageKey("history")).apply() }
-
-    private fun recordVisit(uri: String, privateMode: Boolean, profileId: String) {
-        if (privateMode || !(uri.startsWith("https://") || uri.startsWith("http://"))) return
-        val key = "history_$profileId"
-        val entries = preferences.getStringSet(key, emptySet()).orEmpty().toMutableSet()
-        entries.add(uri)
-        while (entries.size > 150) entries.remove(entries.first())
-        preferences.edit().putStringSet(key, entries).apply()
+    fun clearHistory() {
+        library = library.copy(history = emptyList())
+        persistLibrary(immediate = true)
     }
 
-    fun clearBrowsingData() {
+    fun removeHistory(uri: String) {
+        library = library.copy(history = library.history.filterNot { it.url == uri })
+        persistLibrary(immediate = true)
+    }
+
+    private fun recordVisit(uri: String, title: String, privateMode: Boolean, profileId: String) {
+        if (privateMode || profileId != activeProfileId) return
+        library = library.visit(uri, title, System.currentTimeMillis())
+        persistLibrary()
+    }
+
+    fun updatePreferences(theme: String = library.theme, engine: String = library.searchEngine,
+                          restore: Boolean = library.restoreTabs, history: Boolean = library.rememberHistory) {
+        library = library.copy(
+            theme = theme.takeIf { it in BrowserLibrary.themes } ?: library.theme,
+            searchEngine = engine.takeIf { it in BrowserLibrary.engines } ?: library.searchEngine,
+            restoreTabs = restore, rememberHistory = history,
+        )
+        persistLibrary(immediate = true)
+    }
+
+    fun dismissStorageError() { storageError = null }
+
+    fun restoreLibraryPage(page: BrowserPage, bookmark: Boolean) {
+        library = if (bookmark) library.copy(bookmarks =
+            (library.bookmarks.filterNot { it.url == page.url } + page).sortedByDescending { it.time }.take(BrowserLibrary.BOOKMARK_LIMIT))
+        else library.copy(history =
+            (library.history.filterNot { it.url == page.url } + page).sortedByDescending { it.time }.take(BrowserLibrary.HISTORY_LIMIT))
+        persistLibrary(immediate = true)
+    }
+
+    fun openProfileManager() {
+        persistLibrary(immediate = true)
+        activity.startActivity(Intent(activity, BrowserHomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        activity.finish()
+    }
+
+    private fun restoreOpenTabs() {
+        val saved = library
+        suppressPersistence = true
+        try {
+            if (saved.restoreTabs) saved.tabs.forEach { entry ->
+                createTab(false, activeProfileId, entry.url, selectImmediately = false, restoreLazily = true)
+                    ?.let { it.title = entry.title.ifBlank { "تبويب جديد" } }
+            }
+            if (tabs.isEmpty()) newTab()
+            else selectTab(tabs[saved.selectedTab.coerceIn(0, tabs.lastIndex)].id)
+        } finally { suppressPersistence = false }
+        persistLibrary()
+    }
+
+    private fun persistLibrary(immediate: Boolean = false) {
+        if (!privacyReady || suppressPersistence || storageWriter.isShutdown) return
+        val store = libraryStore ?: return
+        persistTask?.let { mainHandler.removeCallbacks(it) }
+        val save = Runnable {
+            val snapshot = library.captureSession(tabs.map {
+                BrowserLiveTab(it.id, it.uri, it.title, it.privateMode)
+            }, selectedTabId)
+            library = snapshot
+            storageWriter.execute {
+                runCatching {
+                    store.save(snapshot)
+                    // Legacy data is removed only after a successful atomic migration/save.
+                    preferences.edit().remove("history_$activeProfileId").remove("bookmarks_$activeProfileId").commit()
+                }.onFailure {
+                    mainHandler.post { storageError = "تعذّر حفظ آخر التغييرات على الجهاز. تحقق من المساحة المتاحة؛ لم نؤكد حفظها." }
+                }
+            }
+        }
+        persistTask = save
+        if (immediate) save.run() else mainHandler.postDelayed(save, 350L)
+    }
+
+    fun clearBrowsingData(includeBookmarks: Boolean = false) {
         val storage = runtime?.storageController ?: return
+        persistTask?.let { mainHandler.removeCallbacks(it) }
+        suppressPersistence = true
         closeSessions()
         val contextId = activeProfileId
         connectionReady = false
@@ -509,8 +620,12 @@ internal class BrowserController(private var activity: BrowserActivity) {
         storage.clearData(StorageController.ClearFlags.ALL).accept({
             if (!activity.isFinishing && !activity.isDestroyed) {
                 preferences.edit().remove("history_$contextId").remove("bookmarks_$contextId").commit()
+                library = library.copy(history = emptyList(), tabs = emptyList(),
+                    bookmarks = if (includeBookmarks) emptyList() else library.bookmarks)
+                suppressPersistence = false
                 connectionReady = launchConfig?.connectionReady == true
                 newTab()
+                persistLibrary(immediate = true)
             }
         }, {
             configError = "تعذّر تأكيد مسح البيانات. أغلق الملف وحاول من لوحة المتصفح."
@@ -520,6 +635,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
     private fun profileStorageKey(name: String): String = "${name}_${activeProfileId}"
 
     fun shutdown() {
+        persistLibrary(immediate = true)
+        suppressPersistence = true
         mainHandler.removeCallbacksAndMessages(null)
         privacyReady = false
         privacyStartupFailed = true
@@ -528,6 +645,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
         runtime = null
         socks5Bridge?.close()
         socks5Bridge = null
+        storageWriter.shutdown()
+        runCatching { storageWriter.awaitTermination(2, TimeUnit.SECONDS) }
         preferences.edit().commit()
     }
 
@@ -535,6 +654,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
 
     fun setActive(active: Boolean) {
         selectedTab?.takeIf { it.session.isOpen }?.session?.setActive(active)
+        if (!active) persistLibrary(immediate = true)
     }
 
     private fun markCrashed(tab: BrowserTab) {
@@ -680,7 +800,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
                                 privacyReady = true
                                 connectionReady = config.connectionReady
                                 configError = null
-                                newTab(privateMode = false)
+                                restoreOpenTabs()
                             }
                         }
                         GeckoResult.fromValue(org.json.JSONObject().put("ready", !privacyStartupFailed))
@@ -835,6 +955,7 @@ class BrowserActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         if (intent.action == ACTION_CLEAR_PROFILE) {
             clearDiskProfile()
             return
@@ -843,7 +964,7 @@ class BrowserActivity : ComponentActivity() {
             ?: BrowserController(this)
         BrowserEngineService.beforeExit = { controller.shutdown() }
         setContent {
-            MaterialTheme {
+            BrowserTheme(controller.library.theme) {
                 androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     BrowserScreen(controller)
                 }
@@ -899,6 +1020,7 @@ class BrowserActivity : ComponentActivity() {
                     if (result.isSuccess) "تم مسح بيانات الملف." else "تعذّر مسح بيانات الملف بالكامل. حاول مجددًا.",
                     android.widget.Toast.LENGTH_LONG,
                 ).show()
+                setResult(if (result.isSuccess) RESULT_OK else RESULT_CANCELED)
                 finish()
             }
         }.start()

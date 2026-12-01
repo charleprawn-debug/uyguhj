@@ -1,27 +1,17 @@
 package com.proxyplatform.browser
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,42 +20,11 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.ArrowForward
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material.icons.filled.Face
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Phone
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Send
-import androidx.compose.material.icons.filled.ShoppingCart
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.key
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,388 +33,352 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.launch
 import org.mozilla.geckoview.GeckoView
+import java.text.DateFormat
+import java.util.Date
 
-private val BrowserNight = Color(0xFF111A2A)
-private val BrowserPanel = Color(0xFF1C2A40)
-private val BrowserPanelSoft = Color(0xFF25364D)
-private val BrowserCyan = Color(0xFFBDECEF)
-private val BrowserWhite = Color(0xFFF5F8FC)
-private val BrowserMuted = Color(0xFFA9B6C7)
-private val BrowserDialog = Color(0xFF1B293D)
+private fun domain(url: String): String = runCatching {
+    Uri.parse(url).host?.removePrefix("www.") ?: url
+}.getOrDefault(url)
 
-private data class BrowserShortcut(
-    val title: String,
-    val icon: androidx.compose.ui.graphics.vector.ImageVector,
-    val container: Color,
-    val tint: Color,
-    val url: String? = null,
-    val action: String = "",
-)
-
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BrowserScreen(controller: BrowserController) {
-    val activeTab = controller.selectedTab
-    val isHome = activeTab == null || activeTab.uri.isBlank() || activeTab.uri == "about:blank"
-    var address by remember(activeTab?.id) {
-        mutableStateOf(activeTab?.uri?.takeUnless { it.isBlank() || it == "about:blank" }.orEmpty())
-    }
-    var showBookmarks by remember { mutableStateOf(false) }
-    var showHistory by remember { mutableStateOf(false) }
-    var showTabs by remember { mutableStateOf(false) }
-    var showMenu by remember { mutableStateOf(false) }
-    var showClearConfirmation by remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    val tab = controller.selectedTab
+    val home = tab == null || tab.uri.isBlank() || tab.uri == "about:blank"
+    var address by remember(tab?.id) { mutableStateOf(if (home) "" else tab?.uri.orEmpty()) }
+    var editing by remember(tab?.id) { mutableStateOf(false) }
+    var panel by remember { mutableStateOf<String?>(null) }
+    var query by remember(panel) { mutableStateOf("") }
+    var confirmation by remember { mutableStateOf<String?>(null) }
+    var clearBookmarks by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
-    var addressEditing by remember(activeTab?.id) { mutableStateOf(false) }
-    val addressFocus = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val sheetHeight = (LocalConfiguration.current.screenHeightDp * .88f).dp
 
-    LaunchedEffect(activeTab?.id, activeTab?.uri, addressEditing) {
-        if (!addressEditing) address = activeTab?.uri?.takeUnless { it.isBlank() || it == "about:blank" }.orEmpty()
+    LaunchedEffect(tab?.uri, editing) {
+        if (!editing) address = if (home) "" else tab?.uri.orEmpty()
     }
-    BackHandler(enabled = activeTab?.canGoBack == true) { controller.goBack() }
-
-    fun submitAddress() {
-        if (address.isBlank()) {
-            addressFocus.requestFocus()
-            keyboard?.show()
-        } else {
-            controller.goToAddress(address)
-            focusManager.clearFocus()
-            addressEditing = false
-            keyboard?.hide()
+    LaunchedEffect(feedback) {
+        feedback?.let { snackbar.showSnackbar(it); feedback = null }
+    }
+    BackHandler(enabled = tab?.canGoBack == true) { controller.goBack() }
+    BackHandler(enabled = editing) { focusManager.clearFocus(); keyboard?.hide() }
+    fun focusAddress() { focus.requestFocus(); keyboard?.show() }
+    fun navigate(raw: String) {
+        controller.goToAddress(raw)
+        focusManager.clearFocus()
+        keyboard?.hide()
+        panel = null
+    }
+    fun addTab(privateMode: Boolean) {
+        if (controller.newTab(privateMode)) { panel = null; focusManager.clearFocus() }
+        else feedback = "الحد الأقصى 24 تبويبًا. أغلق تبويبًا ثم حاول مجددًا."
+    }
+    fun removePage(page: BrowserPage, bookmark: Boolean) {
+        if (bookmark) controller.removeBookmark(page.url) else controller.removeHistory(page.url)
+        scope.launch {
+            val result = snackbar.showSnackbar("تمت إزالة الصفحة", actionLabel = "تراجع", withDismissAction = true)
+            if (result == SnackbarResult.ActionPerformed) controller.restoreLibraryPage(page, bookmark)
         }
     }
-    fun focusAddress() {
-        addressFocus.requestFocus()
-        keyboard?.show()
-    }
 
-    Surface(Modifier.fillMaxSize(), color = BrowserNight) {
-        Column(Modifier.fillMaxSize()) {
-            BrowserAddressBar(
-                value = address,
-                onValueChange = { addressEditing = true; address = it },
-                onEditingChange = { addressEditing = it },
-                isHome = isHome,
-                isSecure = activeTab?.secureConnection == true,
-                focusRequester = addressFocus,
-                onFocus = ::focusAddress,
-                onSubmit = ::submitAddress,
-                onMenu = { showMenu = true },
-            )
-            if (activeTab?.loading == true && !isHome) {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().height(2.dp),
-                    color = Color(0xFF8BDDE2),
-                    trackColor = Color.Transparent,
+    Surface(Modifier.fillMaxSize(), color = colors.background) {
+        Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+            Column(Modifier.fillMaxSize()) {
+                AddressBar(
+                    address, { address = it }, { editing = it }, editing, home,
+                    tab?.secureConnection == true, tab?.loading == true, focus,
+                    onSubmit = { if (address.isNotBlank()) navigate(address) },
+                    onRefresh = { if (tab?.loading == true) controller.stop() else controller.reload() },
+                    onSecurity = { panel = "connection" },
                 )
-            }
-
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                when {
-                    controller.configError != null -> BrowserMessagePanel(
-                        title = "تعذّر تشغيل المتصفح",
-                        message = controller.configError ?: "أغلق المتصفح وأعد فتح ملف التصفح.",
-                        actionLabel = "إعادة المحاولة",
-                        onAction = { controller.retryLaunchConfig() },
-                    )
-                    !controller.connectionReady -> BrowserMessagePanel(
-                        title = "اختر ملف تصفح",
-                        message = "افتح ملفًا من لوحة KUN Browser لبدء التصفح.",
-                        actionLabel = "بحث أو كتابة عنوان",
-                        onAction = ::focusAddress,
-                    )
-                    isHome -> BrowserStartPage(
-                        profileName = controller.activeProfileName,
-                        directConnection = controller.directConnection,
-                        onOpenUrl = { controller.goToAddress(it) },
-                        onHistory = { showHistory = true },
-                        onBookmarks = { showBookmarks = true },
-                    )
-                    else -> {
-                        key(activeTab.id, activeTab.viewGeneration) {
-                            AndroidView(
-                                modifier = Modifier.fillMaxSize().background(Color.White),
-                                factory = { context -> GeckoView(context) },
-                                update = { view ->
-                                    if (!activeTab.crashed && view.session !== activeTab.session) {
-                                        view.releaseSession()
-                                        view.setSession(activeTab.session)
-                                    }
-                                },
-                                onRelease = { view -> view.releaseSession() },
-                            )
-                        }
-                        activeTab.errorMessage?.let { message ->
-                            BrowserMessagePanel(
-                                title = "تعذّر تحميل الصفحة",
-                                message = message,
-                                actionLabel = "إعادة المحاولة",
-                                onAction = { controller.reload() },
-                                secondaryLabel = "العودة للبداية",
-                                onSecondary = { controller.goHome() },
-                            )
-                        }
-                        if (activeTab.loading) {
-                            CircularProgressIndicator(
-                                Modifier.align(Alignment.Center).size(30.dp),
-                                color = Color(0xFF8BDDE2),
-                                strokeWidth = 2.5.dp,
-                            )
+                if (tab?.privateMode == true) {
+                    Text("تبويب خاص · لا يُحفظ في السجل أو جلسة الاستعادة",
+                        Modifier.fillMaxWidth().background(colors.primaryContainer).padding(10.dp),
+                        color = colors.onPrimaryContainer, style = MaterialTheme.typography.labelSmall)
+                }
+                if (tab?.loading == true && !home) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp),
+                        color = colors.primary, trackColor = colors.surfaceVariant)
+                }
+                controller.storageError?.let { message ->
+                    Row(Modifier.fillMaxWidth().background(colors.errorContainer).padding(start = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(message, Modifier.weight(1f), color = colors.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall)
+                        IconButton(onClick = controller::dismissStorageError) {
+                            Icon(Icons.Default.Close, "إخفاء تنبيه الحفظ", tint = colors.onErrorContainer)
                         }
                     }
                 }
-            }
-
-            AnimatedVisibility(
-                visible = controller.connectionReady,
-                enter = fadeIn() + slideInVertically { it / 3 },
-                exit = fadeOut() + slideOutVertically { it / 3 },
-            ) {
-                BrowserBottomBar(
-                    canGoBack = activeTab?.canGoBack == true,
-                    canGoForward = activeTab?.canGoForward == true,
-                    tabCount = controller.tabs.size,
-                    onBack = { controller.goBack() },
-                    onForward = { controller.goForward() },
-                    onHome = { controller.goHome(); address = "" },
-                    onTabs = { showTabs = true },
-                    onMenu = { showMenu = true },
-                )
-            }
-        }
-    }
-
-    if (showTabs) {
-        AlertDialog(
-            onDismissRequest = { showTabs = false },
-            shape = RoundedCornerShape(30.dp),
-            containerColor = BrowserDialog,
-            titleContentColor = BrowserWhite,
-            textContentColor = BrowserMuted,
-            title = {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("التبويبات", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text("${controller.tabs.size} مفتوحة", color = BrowserMuted, style = MaterialTheme.typography.labelMedium)
-                }
-            },
-            text = {
-                if (controller.tabs.isEmpty()) Text("لا توجد تبويبات مفتوحة.")
-                else Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    controller.tabs.forEach { tab ->
-                        Surface(
-                            Modifier.fillMaxWidth().clickable { controller.selectTab(tab.id); showTabs = false },
-                            shape = RoundedCornerShape(22.dp),
-                            color = if (tab.id == controller.selectedTabId) Color(0xFF2E435B) else BrowserPanel,
-                        ) {
-                            Row(Modifier.padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(38.dp).clip(CircleShape).background(if (tab.privateMode) Color(0xFF463C5D) else Color(0xFF29485A)), contentAlignment = Alignment.Center) {
-                                    Icon(if (tab.privateMode) Icons.Filled.Warning else Icons.AutoMirrored.Filled.List, contentDescription = null, tint = if (tab.privateMode) Color(0xFFE0C7FF) else BrowserCyan, modifier = Modifier.size(19.dp))
-                                }
-                                Column(Modifier.weight(1f).padding(horizontal = 11.dp)) {
-                                    Text((if (tab.privateMode) "خاص · " else "") + tab.title, color = BrowserWhite, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                    Text(tab.uri.takeUnless { it.isBlank() || it == "about:blank" } ?: "صفحة بداية جديدة", color = BrowserMuted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                                }
-                                Box(Modifier.size(38.dp).clip(CircleShape).clickable { controller.closeTab(tab.id) }, contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Filled.Close, contentDescription = "إغلاق التبويب", tint = BrowserMuted, modifier = Modifier.size(19.dp))
-                                }
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    when {
+                        controller.configError != null -> BrowserEmptyState(
+                            Icons.Default.Warning, "تعذّر فتح مساحتك", controller.configError.orEmpty(),
+                            "إعادة المحاولة", controller::retryLaunchConfig,
+                        )
+                        !controller.connectionReady -> BrowserEmptyState(
+                            Icons.Default.Lock, "نجهّز مساحتك",
+                            "ننتظر تهيئة الاتصال وحماية الملف قبل السماح بالتصفح.",
+                            "إدارة ملفات التصفح", controller::openProfileManager,
+                        )
+                        home -> StartPage(controller, ::focusAddress, ::navigate, { panel = it })
+                        else -> {
+                            if (tab != null) key(tab.id, tab.viewGeneration) {
+                                AndroidView(
+                                    modifier = Modifier.fillMaxSize().background(Color.White),
+                                    factory = { GeckoView(it) },
+                                    update = { view ->
+                                        if (!tab.crashed && view.session !== tab.session) {
+                                            view.releaseSession()
+                                            view.setSession(tab.session)
+                                        }
+                                    },
+                                    onRelease = { it.releaseSession() },
+                                )
+                            }
+                            tab?.errorMessage?.let {
+                                BrowserEmptyState(Icons.Default.Warning, "لم نتمكن من تحميل الصفحة", it,
+                                    "إعادة المحاولة", controller::reload, "العودة للرئيسية", controller::goHome)
                             }
                         }
                     }
                 }
-            },
-            confirmButton = {
-                DialogAction("تبويب جديد", onClick = { controller.newTab(); showTabs = false }, icon = Icons.Filled.Search)
-            },
-            dismissButton = { DialogAction("تم", onClick = { showTabs = false }) },
-        )
+                NavigationDock(
+                    home, tab?.canGoBack == true, tab?.canGoForward == true, controller.tabs.size,
+                    controller.connectionReady, controller::goBack, controller::goForward,
+                    controller::goHome, { panel = "tabs" }, { panel = "menu" },
+                )
+            }
+            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp, start = 16.dp, end = 16.dp))
+        }
     }
 
-    if (showBookmarks) {
-        AlertDialog(
-            onDismissRequest = { showBookmarks = false },
-            shape = RoundedCornerShape(30.dp),
-            containerColor = BrowserDialog,
-            titleContentColor = BrowserWhite,
-            textContentColor = BrowserMuted,
-            title = { Text("المحفوظات", fontWeight = FontWeight.Bold) },
-            text = {
-                val bookmarks = controller.bookmarks()
-                if (bookmarks.isEmpty()) Text("لا توجد صفحات محفوظة بعد.")
-                else Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    bookmarks.forEach { url -> DialogListRow(url, Icons.Filled.Star) { controller.goToAddress(url); address = url; showBookmarks = false } }
-                }
-            },
-            confirmButton = { DialogAction("تم", onClick = { showBookmarks = false }) },
-        )
-    }
-
-    if (showHistory) {
-        AlertDialog(
-            onDismissRequest = { showHistory = false },
-            shape = RoundedCornerShape(30.dp),
-            containerColor = BrowserDialog,
-            titleContentColor = BrowserWhite,
-            textContentColor = BrowserMuted,
-            title = { Text("سجل التصفح", fontWeight = FontWeight.Bold) },
-            text = {
-                val history = controller.history()
-                if (history.isEmpty()) Text("لا يوجد سجل محفوظ.")
-                else Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    history.forEach { url -> DialogListRow(url, Icons.Filled.DateRange) { controller.goToAddress(url); address = url; showHistory = false } }
-                }
-            },
-            confirmButton = { DialogAction("مسح السجل", onClick = { controller.clearHistory(); showHistory = false }) },
-            dismissButton = { DialogAction("إغلاق", onClick = { showHistory = false }) },
-        )
-    }
-
-    if (showMenu) {
-        AlertDialog(
-            onDismissRequest = { showMenu = false },
-            shape = RoundedCornerShape(30.dp),
-            containerColor = BrowserDialog,
-            titleContentColor = BrowserWhite,
-            textContentColor = BrowserMuted,
-            title = { Text("القائمة", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Surface(shape = RoundedCornerShape(22.dp), color = BrowserPanelSoft) {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(controller.activeProfileName, color = BrowserWhite, fontWeight = FontWeight.SemiBold)
-                            Text(controller.connectionLabel, color = if (controller.directConnection) Color(0xFFFFCA91) else Color(0xFF9DE3CC), style = MaterialTheme.typography.labelSmall)
-                            Text("${controller.languageLabel} · ${controller.timeZoneLabel}", color = BrowserMuted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+    if (panel != null) ModalBottomSheet(
+        onDismissRequest = { panel = null },
+        containerColor = colors.surface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(Modifier.fillMaxWidth().heightIn(max = sheetHeight).navigationBarsPadding().imePadding().padding(bottom = 18.dp)) {
+            when (panel) {
+                "tabs" -> {
+                    SheetHeading("تبويباتك", "${controller.tabs.size} من ${BrowserLibrary.TAB_LIMIT} تبويب")
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = { addTab(false) }, modifier = Modifier.weight(1f),
+                            enabled = controller.connectionReady && controller.tabs.size < 24) {
+                            Icon(Icons.Default.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("جديد")
+                        }
+                        OutlinedButton(onClick = { addTab(true) }, modifier = Modifier.weight(1f),
+                            enabled = controller.connectionReady && controller.tabs.size < 24) { Text("تبويب خاص") }
+                    }
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(150.dp),
+                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 510.dp),
+                        contentPadding = PaddingValues(20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(controller.tabs, key = { it.id }) { item ->
+                            TabCard(item, item.id == controller.selectedTabId,
+                                { controller.selectTab(item.id); panel = null }, { controller.closeTab(item.id) })
                         }
                     }
-                    if (!isHome) {
-                        MenuAction("رجوع", Icons.Filled.ArrowBack, activeTab?.canGoBack == true) { controller.goBack(); showMenu = false }
-                        MenuAction("التالي", Icons.Filled.ArrowForward, activeTab?.canGoForward == true) { controller.goForward(); showMenu = false }
-                        MenuAction("الصفحة الرئيسية", Icons.Filled.Home) { controller.goHome(); address = ""; showMenu = false }
-                        MenuAction("إعادة تحميل الصفحة", Icons.Filled.Refresh) { controller.reload(); showMenu = false }
+                }
+                "bookmarks", "history" -> {
+                    val bookmarks = panel == "bookmarks"
+                    val pages = if (bookmarks) controller.library.bookmarks else controller.library.history
+                    val filtered = pages.filter { it.title.contains(query, true) || it.url.contains(query, true) }
+                    SheetHeading(if (bookmarks) "المحفوظات" else "سجل التصفح",
+                        if (bookmarks) "${pages.size} صفحة في هذا الملف" else "الأحدث أولًا · خاص بهذا الملف")
+                    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                        placeholder = { Text("ابحث بالعنوان أو الرابط") },
+                        leadingIcon = { Icon(Icons.Default.Search, null) },
+                        singleLine = true, shape = RoundedCornerShape(18.dp))
+                    if (!bookmarks && pages.isNotEmpty()) TextButton(
+                        onClick = { confirmation = "history"; panel = null },
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    ) { Text("مسح سجل هذا الملف", color = colors.error) }
+                    if (filtered.isEmpty()) CompactEmpty(
+                        if (bookmarks) Icons.Default.Star else Icons.Default.DateRange,
+                        if (query.isBlank()) "لا توجد صفحات بعد" else "لا توجد نتائج مطابقة",
+                        if (bookmarks) "احفظ صفحة من القائمة لتجدها هنا." else "زيارات التبويبات الخاصة لا تظهر هنا.",
+                    ) else LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 470.dp), contentPadding = PaddingValues(horizontal = 16.dp)) {
+                        items(filtered, key = { it.url }) { page ->
+                            PageRow(page, showTime = !bookmarks, onClick = { navigate(page.url) },
+                                onDelete = { removePage(page, bookmarks) })
+                        }
                     }
-                    MenuAction("تبويب جديد", Icons.Filled.Search) { controller.newTab(); showMenu = false }
-                    MenuAction("تبويب خاص جديد", Icons.Filled.Warning) { controller.newTab(privateMode = true); showMenu = false }
-                    MenuAction("التبويبات المفتوحة · ${controller.tabs.size}", Icons.AutoMirrored.Filled.List) { showTabs = true; showMenu = false }
-                    MenuAction("حفظ الصفحة الحالية", Icons.Filled.Star, !isHome) {
-                        feedback = if (controller.addBookmark()) "تم حفظ الصفحة في المحفوظات." else "افتح صفحة ويب أولًا ثم احفظها."
-                        showMenu = false
+                }
+                "settings" -> Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    Text("على ذوقك", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text("إعدادات محفوظة لهذا الملف فقط", color = colors.onSurfaceVariant)
+                    SettingLabel("المظهر")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("system" to "النظام", "dark" to "داكن", "light" to "فاتح").forEach { (value, label) ->
+                            FilterChip(controller.library.theme == value, { controller.updatePreferences(theme = value) }, label = { Text(label) })
+                        }
                     }
-                    MenuAction("المحفوظات", Icons.Filled.Star) { showBookmarks = true; showMenu = false }
-                    MenuAction("سجل التصفح", Icons.Filled.DateRange) { showHistory = true; showMenu = false }
-                    MenuAction("مسح بيانات التصفح", Icons.Filled.Close) {
-                        showClearConfirmation = true
-                        showMenu = false
+                    SettingLabel("محرك البحث")
+                    Column {
+                        listOf("duckduckgo" to "DuckDuckGo", "google" to "Google", "brave" to "Brave Search").forEach { (value, label) ->
+                            Row(Modifier.fillMaxWidth().clickable { controller.updatePreferences(engine = value) }.heightIn(min = 48.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                RadioButton(controller.library.searchEngine == value, { controller.updatePreferences(engine = value) })
+                                Text(label)
+                            }
+                        }
                     }
-                    if (controller.directConnection) {
-                        Text("الاتصال مباشر بلا بروكسي؛ قد يظهر عنوان اتصالك الحقيقي للمواقع.", Modifier.padding(horizontal = 8.dp, vertical = 4.dp), color = Color(0xFFFFCA91), style = MaterialTheme.typography.labelSmall)
+                    HorizontalDivider(color = colors.outlineVariant)
+                    SettingSwitch("استعادة التبويبات", "العادية فقط؛ تُحمَّل الصفحة عند اختيارها",
+                        controller.library.restoreTabs) { controller.updatePreferences(restore = it) }
+                    SettingSwitch("حفظ سجل التصفح", "إيقافه لا يمسح الزيارات المحفوظة سابقًا",
+                        controller.library.rememberHistory) { controller.updatePreferences(history = it) }
+                    MenuRow(Icons.Default.Delete, "إدارة ومسح بيانات الملف", "اختر ما تريد حذفه دون التأثير على بقية الملفات") {
+                        panel = null; confirmation = "data"
+                    }
+                    Text("البيانات على هذا الجهاز وليست مزامنة سحابية. كلمات مرور البروكسي تبقى في التخزين المشفّر.",
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
+                "connection" -> {
+                    SheetHeading("اتصال هذا التبويب", controller.activeProfileName)
+                    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        StatusCard(
+                            if (tab?.secureConnection == true) "اتصال HTTPS متحقق منه" else if (home) "لم تُفتح صفحة ويب بعد" else "لم يُثبت اتصال HTTPS آمن",
+                            if (home) "ستظهر حالة الاتصال عند فتح موقع." else domain(tab?.uri.orEmpty()),
+                            if (tab?.secureConnection == true) Icons.Default.Lock else Icons.Default.Info,
+                        )
+                        Text(controller.connectionLabel, fontWeight = FontWeight.SemiBold)
+                        Text("${controller.languageLabel} · ${controller.timeZoneLabel}", color = colors.onSurfaceVariant)
+                        Text(if (controller.directConnection)
+                            "هذا اتصال مباشر بلا بروكسي؛ قد يظهر عنوان اتصالك العام للمواقع."
+                        else "إعدادات البروكسي معزولة لهذا الملف. هذه الواجهة لا تعني إجراء تدقيق لتسريبات الشبكة.",
+                            color = if (controller.directConnection) colors.error else colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                else -> {
+                    SheetHeading("مساحتك، تحت السيطرة", controller.activeProfileName)
+                    Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        MenuRow(Icons.Default.Add, "تبويب جديد", enabled = controller.connectionReady) { addTab(false) }
+                        MenuRow(Icons.Default.Lock, "تبويب خاص", "لا يُحفظ السجل أو التبويب", controller.connectionReady) { addTab(true) }
+                        val saved = controller.library.bookmarks.any { it.url == tab?.uri }
+                        MenuRow(Icons.Default.Star, if (saved) "إزالة من المحفوظات" else "حفظ هذه الصفحة",
+                            enabled = !home && controller.connectionReady) {
+                            if (saved) {
+                                tab?.let { controller.removeBookmark(it.uri) }
+                                feedback = "أُزيلت الصفحة من المحفوظات"
+                            } else if (controller.addBookmark()) feedback = "أُضيفت الصفحة إلى المحفوظات"
+                            panel = null
+                        }
+                        MenuRow(Icons.Default.Star, "المحفوظات", "${controller.library.bookmarks.size} صفحة") { panel = "bookmarks" }
+                        MenuRow(Icons.Default.DateRange, "سجل التصفح") { panel = "history" }
+                        MenuRow(Icons.Default.Share, "مشاركة الرابط", enabled = !home) {
+                            runCatching {
+                                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"; putExtra(Intent.EXTRA_TEXT, tab?.uri)
+                                }, "مشاركة الرابط"))
+                            }.onFailure { feedback = "لا يوجد تطبيق متاح للمشاركة." }
+                            panel = null
+                        }
+                        HorizontalDivider(Modifier.padding(vertical = 8.dp), color = colors.outlineVariant)
+                        MenuRow(Icons.Default.Settings, "المظهر والإعدادات") { panel = "settings" }
+                        MenuRow(Icons.Default.Info, "الاتصال والخصوصية") { panel = "connection" }
+                        MenuRow(Icons.Default.AccountCircle, "إدارة ملفات التصفح", "تغيير الملف أو إعداد الاتصال") {
+                            panel = null; controller.openProfileManager()
+                        }
+                    }
+                }
+            }
+        }
+    }
+    confirmation?.let { kind ->
+        AlertDialog(
+            onDismissRequest = { confirmation = null },
+            icon = { Icon(Icons.Default.Delete, null) },
+            title = { Text(if (kind == "history") "مسح سجل هذا الملف؟" else "مسح بيانات التصفح؟") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(if (kind == "history") "ستُحذف الزيارات فقط. المحفوظات والكوكيز والتبويبات لن تتغير."
+                    else "ستُغلق التبويبات وتُمسح الكوكيز وجلسات تسجيل الدخول والسجل لهذا الملف فقط. هوية الخصوصية وبقية الملفات لن تتغير.")
+                    if (kind == "data") Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(clearBookmarks, { clearBookmarks = it })
+                        Text("حذف المحفوظات أيضًا")
                     }
                 }
             },
-            confirmButton = { DialogAction("إغلاق", onClick = { showMenu = false }) },
-        )
-    }
-
-    if (showClearConfirmation) {
-        AlertDialog(
-            onDismissRequest = { showClearConfirmation = false },
-            title = { Text("مسح بيانات هذا الملف؟") },
-            text = { Text("سيتم إغلاق تبويبات هذا الملف ومسح جلسات الدخول والكوكيز والسجل والمحفوظات. لن تتأثر الملفات الأخرى.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    showClearConfirmation = false
-                    controller.clearBrowsingData()
-                    address = ""
-                }) { Text("مسح البيانات") }
-            },
-            dismissButton = { TextButton(onClick = { showClearConfirmation = false }) { Text("إلغاء") } },
-        )
-    }
-
-    feedback?.let { message ->
-        AlertDialog(
-            onDismissRequest = { feedback = null },
-            shape = RoundedCornerShape(30.dp),
-            containerColor = BrowserDialog,
-            titleContentColor = BrowserWhite,
-            textContentColor = BrowserMuted,
-            title = { Text("KUN Browser") },
-            text = { Text(message) },
-            confirmButton = { DialogAction("حسنًا", onClick = { feedback = null }) },
+            confirmButton = { TextButton(onClick = {
+                if (kind == "history") controller.clearHistory() else controller.clearBrowsingData(clearBookmarks)
+                confirmation = null; clearBookmarks = false
+            }) { Text("مسح البيانات", color = colors.error) } },
+            dismissButton = { TextButton(onClick = { confirmation = null }) { Text("إلغاء") } },
         )
     }
 }
 
 @Composable
-private fun BrowserAddressBar(
-    value: String,
-    onValueChange: (String) -> Unit,
-    onEditingChange: (Boolean) -> Unit,
-    isHome: Boolean,
-    isSecure: Boolean,
-    focusRequester: FocusRequester,
-    onFocus: () -> Unit,
-    onSubmit: () -> Unit,
-    onMenu: () -> Unit,
-) {
-    Surface(
-        Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 9.dp).height(58.dp),
-        shape = CircleShape,
-        color = Color(0xFFDFF2F4),
-        shadowElevation = 4.dp,
-        tonalElevation = 0.dp,
-    ) {
-        androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            Row(Modifier.fillMaxSize().padding(horizontal = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    Modifier.size(43.dp).clickable { if (value.isBlank()) onFocus() else onSubmit() },
-                    shape = CircleShape,
-                    color = Color.White.copy(alpha = .78f),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            if (isSecure) Icons.Filled.Lock else Icons.Filled.Search,
-                            contentDescription = if (isSecure) "اتصال مشفر" else "بحث",
-                            tint = Color(0xFF31596A),
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
+private fun AddressBar(value: String, onValue: (String) -> Unit, onEditing: (Boolean) -> Unit,
+                       editing: Boolean, home: Boolean, secure: Boolean, loading: Boolean,
+                       focus: FocusRequester, onSubmit: () -> Unit, onRefresh: () -> Unit, onSecurity: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            color = colors.surfaceVariant, shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.dp, if (editing) colors.primary else colors.outlineVariant)) {
+            Row(Modifier.heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onSecurity) {
+                    Icon(if (secure) Icons.Default.Lock else if (home) Icons.Default.Search else Icons.Default.Info,
+                        if (secure) "عرض تفاصيل الاتصال المشفّر" else "عرض تفاصيل الاتصال",
+                        tint = if (secure) colors.secondary else colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
                 }
                 BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    modifier = Modifier.weight(1f).padding(horizontal = 12.dp)
-                        .focusRequester(focusRequester).onFocusChanged { onEditingChange(it.isFocused) },
+                    value, onValue,
+                    Modifier.weight(1f).heightIn(min = 48.dp).wrapContentHeight()
+                        .focusRequester(focus).onFocusChanged { onEditing(it.isFocused) },
                     singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color(0xFF173243), fontWeight = FontWeight.Medium, textDirection = TextDirection.ContentOrLtr),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface, textDirection = TextDirection.ContentOrLtr),
+                    cursorBrush = SolidColor(colors.primary),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                     keyboardActions = KeyboardActions(onGo = { onSubmit() }),
-                    decorationBox = { innerTextField ->
+                    decorationBox = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
-                            if (value.isBlank()) Text("ابحث أو اكتب عنوان موقع", color = Color(0xFF66808C), style = MaterialTheme.typography.bodyMedium)
-                            innerTextField()
+                            if (value.isEmpty()) Text("ابحث أو أدخل عنوانًا", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                            inner()
                         }
                     },
                 )
-                Box(
-                    Modifier.size(43.dp).clip(CircleShape).background(Color.White.copy(alpha = .42f)).clickable(onClick = onMenu),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = "القائمة", tint = Color(0xFF31596A), modifier = Modifier.size(21.dp))
+                IconButton(onClick = if (editing) onSubmit else onRefresh, enabled = editing || !home) {
+                    Icon(if (editing) Icons.AutoMirrored.Filled.ArrowForward else if (loading) Icons.Default.Close else Icons.Default.Refresh,
+                        if (editing) "فتح العنوان أو البحث" else if (loading) "إيقاف التحميل" else "تحديث الصفحة",
+                        tint = colors.primary, modifier = Modifier.size(21.dp))
                 }
             }
         }
@@ -463,245 +386,226 @@ private fun BrowserAddressBar(
 }
 
 @Composable
-private fun BrowserStartPage(
-    profileName: String,
-    directConnection: Boolean,
-    onOpenUrl: (String) -> Unit,
-    onHistory: () -> Unit,
-    onBookmarks: () -> Unit,
-) {
-    val shortcuts = listOf(
-        BrowserShortcut("بحث Google", Icons.Filled.Search, Color(0xFFF6FAFC), Color(0xFF4285F4), "https://www.google.com/"),
-        BrowserShortcut("YouTube", Icons.Filled.PlayArrow, Color(0xFFFF3B45), Color.White, "https://m.youtube.com/"),
-        BrowserShortcut("Telegram", Icons.Filled.Send, Color(0xFF229ED9), Color.White, "https://web.telegram.org/"),
-        BrowserShortcut("Facebook", Icons.Filled.Face, Color(0xFF1877F2), Color.White, "https://m.facebook.com/"),
-        BrowserShortcut("سجل التصفح", Icons.Filled.DateRange, Color(0xFF293B53), Color(0xFFBFEAF0), action = "history"),
-        BrowserShortcut("Amazon", Icons.Filled.ShoppingCart, Color(0xFFF6FAFC), Color(0xFF25384B), "https://www.amazon.com/"),
-        BrowserShortcut("Apple", Icons.Filled.Phone, Color(0xFF35475E), Color.White, "https://www.apple.com/"),
-        BrowserShortcut("المحفوظات", Icons.Filled.Star, Color(0xFF293B53), Color(0xFFFFD27D), action = "bookmarks"),
-    )
-    Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF111A2A), Color(0xFF182B40), Color(0xFF10202F))))) {
-        Box(Modifier.align(Alignment.TopEnd).offset(x = 105.dp, y = (-75).dp).size(250.dp).background(Brush.radialGradient(listOf(Color(0xFF70DCE0).copy(alpha = .30f), Color.Transparent)), CircleShape))
-        Box(Modifier.align(Alignment.BottomStart).offset(x = (-110).dp, y = 100.dp).size(270.dp).background(Brush.radialGradient(listOf(Color(0xFF45799B).copy(alpha = .25f), Color.Transparent)), CircleShape))
-        Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 22.dp),
-            verticalArrangement = Arrangement.spacedBy(26.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(profileName.take(26), color = BrowserWhite, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    Text("ملف التصفح الحالي", color = BrowserMuted, style = MaterialTheme.typography.labelSmall)
-                }
-                Surface(shape = CircleShape, color = if (directConnection) Color(0xFF59412E) else Color(0xFF1F514A)) {
-                    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Box(Modifier.size(7.dp).background(if (directConnection) Color(0xFFFFC078) else Color(0xFF7BE0C2), CircleShape))
-                        Text(if (directConnection) "مباشر" else "عبر البروكسي", color = if (directConnection) Color(0xFFFFD4A7) else Color(0xFFBEF5E4), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
-                    }
-                }
+private fun StartPage(controller: BrowserController, onSearch: () -> Unit, onNavigate: (String) -> Unit, onPanel: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(24.dp)) {
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Surface(shape = RoundedCornerShape(14.dp), color = colors.primaryContainer) {
+                Text("K", Modifier.padding(horizontal = 17.dp, vertical = 11.dp),
+                    color = colors.primary, fontSize = 24.sp, fontWeight = FontWeight.Black)
             }
-
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(23.dp)) {
-                    shortcuts.chunked(4).forEach { rowItems ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.Top) {
-                            rowItems.forEach { shortcut ->
-                                HomeShortcut(
-                                    modifier = Modifier.weight(1f),
-                                    shortcut = shortcut,
-                                    onClick = {
-                                        when (shortcut.action) {
-                                            "history" -> onHistory()
-                                            "bookmarks" -> onBookmarks()
-                                            else -> shortcut.url?.let(onOpenUrl)
-                                        }
-                                    },
-                                )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("KUN", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black, letterSpacing = 4.sp)
+                Text("مساحة تصفح مستقلة", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+            }
+            IconButton(onClick = { onPanel("settings") }) { Icon(Icons.Default.Settings, "الإعدادات", tint = colors.onSurfaceVariant) }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("تصفّح بطريقتك.", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+            Text("صفحة جديدة، وتركيز على ما يهمك.", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        }
+        Surface(onClick = onSearch, shape = RoundedCornerShape(24.dp),
+            color = colors.surface, border = BorderStroke(1.dp, colors.outlineVariant)) {
+            Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Search, null, tint = colors.primary)
+                Text("إلى أين اليوم؟", Modifier.weight(1f).padding(horizontal = 12.dp), color = colors.onSurfaceVariant)
+                Icon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = colors.primary, modifier = Modifier.size(20.dp))
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            SettingLabel("اختصارات سريعة")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                listOf("بحث" to "https://duckduckgo.com/", "Wikipedia" to "https://ar.wikipedia.org/",
+                    "YouTube" to "https://m.youtube.com/", "GitHub" to "https://github.com/").forEach { (label, url) ->
+                    Column(Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).clickable { onNavigate(url) }.padding(vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        Surface(Modifier.size(52.dp), shape = RoundedCornerShape(18.dp), color = colors.surfaceVariant) {
+                            Box(contentAlignment = Alignment.Center) {
+                                if (label == "بحث") Icon(Icons.Default.Search, null, tint = colors.primary)
+                                else Text(label.take(1), color = colors.primary, fontWeight = FontWeight.Bold, fontSize = 21.sp)
                             }
                         }
+                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
-
-            if (directConnection) {
-                Surface(shape = RoundedCornerShape(22.dp), color = Color(0xFF4B3929).copy(alpha = .80f)) {
-                    Text(
-                        "الاتصال مباشر بلا بروكسي؛ قد يظهر عنوان اتصالك الحقيقي للمواقع.",
-                        Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 11.dp),
-                        color = Color(0xFFFFD4A7),
-                        style = MaterialTheme.typography.labelSmall,
-                        textAlign = TextAlign.Center,
-                    )
+        }
+        Surface(shape = RoundedCornerShape(24.dp), color = colors.primaryContainer) {
+            Column(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(colors.primaryContainer, colors.surfaceVariant)))
+                .padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.AccountCircle, null, tint = colors.primary)
+                    Text(controller.activeProfileName, Modifier.weight(1f).padding(horizontal = 10.dp), fontWeight = FontWeight.Bold)
+                    TextButton(onClick = { onPanel("connection") }) { Text("التفاصيل") }
+                }
+                Text(if (controller.directConnection) "اتصال مباشر · بدون بروكسي" else "إعدادات بروكسي مستقلة لهذا الملف",
+                    color = colors.onPrimaryContainer, style = MaterialTheme.typography.bodySmall)
+                if (controller.directConnection) Text("قد يظهر عنوان اتصالك الحقيقي للمواقع.", color = colors.error,
+                    style = MaterialTheme.typography.labelSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AssistChip(onClick = { onPanel("bookmarks") }, label = { Text("${controller.library.bookmarks.size} محفوظة") },
+                        leadingIcon = { Icon(Icons.Default.Star, null, Modifier.size(16.dp)) })
+                    AssistChip(onClick = { onPanel("history") }, label = { Text("السجل") },
+                        leadingIcon = { Icon(Icons.Default.DateRange, null, Modifier.size(16.dp)) })
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun HomeShortcut(modifier: Modifier, shortcut: BrowserShortcut, onClick: () -> Unit) {
-    Column(modifier.clickable(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        Surface(
-            Modifier.size(58.dp),
-            shape = CircleShape,
-            color = shortcut.container,
-            shadowElevation = 3.dp,
-            tonalElevation = 1.dp,
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(shortcut.icon, contentDescription = null, tint = shortcut.tint, modifier = Modifier.size(26.dp))
+        val recent = controller.library.bookmarks.take(3).ifEmpty { controller.library.history.take(3) }
+        if (recent.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (controller.library.bookmarks.isNotEmpty()) "قريبة منك" else "تابع من حيث توقفت",
+                    Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                TextButton(onClick = { onPanel(if (controller.library.bookmarks.isNotEmpty()) "bookmarks" else "history") }) { Text("عرض الكل") }
             }
+            recent.forEach { page -> PageRow(page, onClick = { onNavigate(page.url) }) }
         }
-        Text(shortcut.title, color = BrowserWhite.copy(alpha = .93f), style = MaterialTheme.typography.labelSmall, maxLines = 1, textAlign = TextAlign.Center)
+        Text("البيانات محفوظة محليًا داخل هذا الملف فقط.", color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(bottom = 12.dp))
     }
 }
 
 @Composable
-private fun BrowserBottomBar(
-    canGoBack: Boolean,
-    canGoForward: Boolean,
-    tabCount: Int,
-    onBack: () -> Unit,
-    onForward: () -> Unit,
-    onHome: () -> Unit,
-    onTabs: () -> Unit,
-    onMenu: () -> Unit,
-) {
-    Surface(
-        Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 9.dp).height(66.dp),
-        shape = CircleShape,
-        color = BrowserPanel.copy(alpha = .97f),
-        shadowElevation = 7.dp,
-        tonalElevation = 0.dp,
-    ) {
-        androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            Row(Modifier.fillMaxSize().padding(horizontal = 7.dp, vertical = 7.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                BrowserNavButton(Icons.Filled.ArrowBack, "رجوع", canGoBack, onBack)
-                BrowserNavButton(Icons.Filled.ArrowForward, "التالي", canGoForward, onForward)
-                BrowserNavButton(Icons.Filled.Home, "الرئيسية", true, onHome, selected = true)
-                TabSwitcherButton(tabCount, onTabs)
-                BrowserNavButton(Icons.Filled.Menu, "القائمة", true, onMenu)
+private fun NavigationDock(home: Boolean, back: Boolean, forward: Boolean, count: Int, ready: Boolean,
+                           onBack: () -> Unit, onForward: () -> Unit, onHome: () -> Unit, onTabs: () -> Unit, onMenu: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(color = colors.surface, border = BorderStroke(1.dp, colors.outlineVariant),
+        shape = RoundedCornerShape(26.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 7.dp, horizontal = 5.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onBack, enabled = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "رجوع") }
+                IconButton(onForward, enabled = forward) { Icon(Icons.AutoMirrored.Filled.ArrowForward, "التالي") }
+                FilledTonalIconButton(onHome, enabled = ready) {
+                    Icon(Icons.Default.Home, "الرئيسية", tint = if (home) colors.primary else colors.onSurfaceVariant)
+                }
+                IconButton(onTabs, enabled = ready, modifier = Modifier.semantics { contentDescription = "التبويبات المفتوحة: $count" }) {
+                    Surface(Modifier.size(25.dp), shape = RoundedCornerShape(7.dp), color = Color.Transparent,
+                        border = BorderStroke(1.8.dp, colors.onSurface)) {
+                        Box(contentAlignment = Alignment.Center) { Text(count.toString(), fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    }
+                }
+                IconButton(onMenu) { Icon(Icons.Default.Menu, "قائمة المتصفح") }
             }
         }
     }
 }
 
 @Composable
-private fun BrowserNavButton(icon: ImageVector, description: String, enabled: Boolean, onClick: () -> Unit, selected: Boolean = false) {
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.size(50.dp),
-        enabled = enabled,
-        shape = RoundedCornerShape(19.dp),
-        color = if (selected) BrowserCyan else Color.Transparent,
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = description, tint = when { selected -> Color(0xFF173B4B); enabled -> BrowserWhite; else -> Color(0xFF66778B) }, modifier = Modifier.size(22.dp))
+private fun TabCard(tab: BrowserTab, selected: Boolean, onSelect: () -> Unit, onClose: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(onClick = onSelect, shape = RoundedCornerShape(22.dp), color = if (selected) colors.primaryContainer else colors.surfaceVariant,
+        border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) colors.primary else colors.outlineVariant)) {
+        Column(Modifier.fillMaxWidth().heightIn(min = 170.dp).padding(start = 14.dp, end = 4.dp, bottom = 16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(if (tab.privateMode) Icons.Default.Lock else Icons.Default.Search, null, Modifier.size(19.dp), tint = colors.primary)
+                Text(if (tab.privateMode) "خاص" else if (selected) "الحالي" else "تبويب", Modifier.weight(1f).padding(start = 6.dp),
+                    style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                IconButton(onClose) { Icon(Icons.Default.Close, "إغلاق ${tab.title}", Modifier.size(19.dp)) }
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(tab.title, Modifier.padding(end = 10.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Text(if (tab.uri.isBlank() || tab.uri == "about:blank") "صفحة بداية" else domain(tab.uri),
+                Modifier.padding(end = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
         }
     }
 }
 
 @Composable
-private fun TabSwitcherButton(tabCount: Int, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.size(50.dp),
-        shape = RoundedCornerShape(19.dp),
-        color = Color.Transparent,
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            TabStackGlyph(Modifier.size(24.dp), BrowserWhite)
-            Box(
-                Modifier.align(Alignment.TopEnd).offset(x = (-3).dp, y = 3.dp).defaultMinSize(minWidth = 17.dp, minHeight = 17.dp).clip(CircleShape).background(BrowserCyan).padding(horizontal = 4.dp, vertical = 1.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(if (tabCount > 9) "9+" else tabCount.toString(), color = Color(0xFF173B4B), fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+private fun PageRow(page: BrowserPage, showTime: Boolean = false, onClick: () -> Unit, onDelete: (() -> Unit)? = null) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick).padding(vertical = 8.dp, horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Surface(Modifier.size(44.dp), shape = RoundedCornerShape(14.dp), color = colors.surfaceVariant) {
+            Box(contentAlignment = Alignment.Center) { Text(domain(page.url).take(1).uppercase(),
+                fontWeight = FontWeight.Bold, color = colors.primary, fontSize = 18.sp) }
+        }
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(page.title.ifBlank { domain(page.url) }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(domain(page.url), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+            if (showTime && page.time > 0) Text(DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(page.time)),
+                color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+        }
+        if (onDelete != null) IconButton(onDelete) {
+            Icon(Icons.Default.Delete, "إزالة ${page.title.ifBlank { domain(page.url) }}", tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun SheetHeading(title: String, subtitle: String) {
+    Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun SettingLabel(text: String) { Text(text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold) }
+
+@Composable
+private fun MenuRow(icon: ImageVector, title: String, description: String? = null, enabled: Boolean = true, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).clickable(enabled = enabled, onClick = onClick).padding(14.dp).heightIn(min = 28.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Icon(icon, null, Modifier.size(23.dp), tint = if (enabled) colors.primary else colors.onSurface.copy(alpha = .38f))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, color = colors.onSurface.copy(alpha = if (enabled) 1f else .38f), style = MaterialTheme.typography.bodyMedium)
+            if (description != null) Text(description, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitch(title: String, description: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(title, fontWeight = FontWeight.SemiBold)
+            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked, onChecked, modifier = Modifier.semantics { contentDescription = title })
+    }
+}
+
+@Composable
+private fun StatusCard(title: String, description: String, icon: ImageVector) {
+    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+        Row(Modifier.fillMaxWidth().padding(18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(title, fontWeight = FontWeight.SemiBold)
+                Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
 }
 
 @Composable
-private fun TabStackGlyph(modifier: Modifier, tint: Color) {
-    Canvas(modifier) {
-        val strokeWidth = 1.8.dp.toPx()
-        val corner = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx(), 4.dp.toPx())
-        drawRoundRect(
-            color = tint,
-            topLeft = androidx.compose.ui.geometry.Offset(size.width * .22f, size.height * .12f),
-            size = androidx.compose.ui.geometry.Size(size.width * .66f, size.height * .68f),
-            cornerRadius = corner,
-            style = Stroke(width = strokeWidth),
-        )
-        drawRoundRect(
-            color = tint,
-            topLeft = androidx.compose.ui.geometry.Offset(size.width * .12f, size.height * .22f),
-            size = androidx.compose.ui.geometry.Size(size.width * .66f, size.height * .68f),
-            cornerRadius = corner,
-            style = Stroke(width = strokeWidth),
-        )
+private fun CompactEmpty(icon: ImageVector, title: String, subtitle: String) {
+    Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Icon(icon, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
+        Text(title, fontWeight = FontWeight.SemiBold)
+        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
-private fun MenuAction(label: String, icon: ImageVector, enabled: Boolean = true, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        enabled = enabled,
-        shape = RoundedCornerShape(20.dp),
-        color = if (enabled) BrowserPanel else BrowserPanel.copy(alpha = .45f),
-    ) {
-        Row(Modifier.padding(horizontal = 15.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Icon(icon, contentDescription = null, tint = if (enabled) BrowserCyan else BrowserMuted.copy(alpha = .5f), modifier = Modifier.size(19.dp))
-            Text(label, color = if (enabled) BrowserWhite else BrowserMuted.copy(alpha = .5f), style = MaterialTheme.typography.bodyMedium)
-        }
-    }
-}
-
-@Composable
-private fun DialogListRow(label: String, icon: ImageVector, onClick: () -> Unit) {
-    Surface(onClick = onClick, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = BrowserPanel) {
-        Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(icon, contentDescription = null, tint = BrowserCyan, modifier = Modifier.size(18.dp))
-            Text(label, color = BrowserWhite, style = MaterialTheme.typography.bodySmall, maxLines = 1)
-        }
-    }
-}
-
-@Composable
-private fun DialogAction(label: String, onClick: () -> Unit, icon: ImageVector? = null) {
-    TextButton(onClick = onClick, colors = ButtonDefaults.textButtonColors(contentColor = BrowserCyan), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
-        if (icon != null) Icon(icon, contentDescription = null, modifier = Modifier.padding(end = 6.dp).size(18.dp))
-        Text(label, fontWeight = FontWeight.SemiBold)
-    }
-}
-
-@Composable
-private fun BrowserMessagePanel(
-    title: String,
-    message: String,
-    actionLabel: String,
-    onAction: () -> Unit,
-    secondaryLabel: String? = null,
-    onSecondary: (() -> Unit)? = null,
-) {
-    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF15263B), Color(0xFF101827)))), contentAlignment = Alignment.Center) {
-        Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(13.dp)) {
-            Surface(Modifier.size(62.dp), shape = CircleShape, color = BrowserPanelSoft) {
-                Box(contentAlignment = Alignment.Center) { Icon(Icons.Filled.Warning, contentDescription = null, tint = BrowserCyan, modifier = Modifier.size(27.dp)) }
-            }
-            Text(title, color = BrowserWhite, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-            Text(message, color = BrowserMuted, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
-            Button(
-                onClick = onAction,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(containerColor = BrowserCyan, contentColor = Color(0xFF18354A)),
-                contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
-            ) { Text(actionLabel, fontWeight = FontWeight.Bold) }
-            if (secondaryLabel != null && onSecondary != null) {
-                TextButton(onClick = onSecondary, colors = ButtonDefaults.textButtonColors(contentColor = BrowserCyan)) { Text(secondaryLabel) }
-            }
+private fun BrowserEmptyState(icon: ImageVector, title: String, subtitle: String, action: String, onAction: () -> Unit,
+                              secondary: String? = null, onSecondary: (() -> Unit)? = null) {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.Center) {
+        Column(Modifier.padding(28.dp).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            CompactEmpty(icon, title, subtitle)
+            Button(onAction) { Text(action) }
+            if (secondary != null && onSecondary != null) TextButton(onSecondary) { Text(secondary) }
         }
     }
 }
