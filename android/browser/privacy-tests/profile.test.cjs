@@ -254,3 +254,40 @@ test("startup failure retries without signaling readiness", async () => {
   assert.deepEqual(messages, ["profile-environment"]);
   assert.equal(retries.length, 1);
 });
+test("registration failure reports only the stage and error type, never configuration", async () => {
+  const messages = [], retries = [];
+  vm.runInNewContext(background, {
+    browser: {
+      runtime: { sendNativeMessage: async (_, message) => {
+        messages.push(message);
+        return message.action === "profile-environment" ? config : { received: true };
+      } },
+      contentScripts: { register: async () => { throw new TypeError("sensitive details must not be reported"); } },
+    }, setTimeout: fn => retries.push(fn),
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(messages[1].action, "privacy-startup-error");
+  assert.equal(messages[1].stage, "registration");
+  assert.equal(messages[1].reason, "TypeError");
+  assert.equal(JSON.stringify(messages).includes(config.seed), false);
+  assert.equal(JSON.stringify(messages).includes("sensitive"), false);
+  assert.equal(messages.some(m => m.action === "privacy-ready"), false);
+  assert.equal(retries.length, 1);
+});
+test("refused native readiness unregisters the script and retries fail-closed", async () => {
+  const messages = [], retries = [];
+  let removed = 0;
+  vm.runInNewContext(background, {
+    browser: {
+      runtime: { sendNativeMessage: async (_, message) => {
+        messages.push(message.action);
+        return message.action === "profile-environment" ? config : { ready: false };
+      } },
+      contentScripts: { register: async () => ({ unregister: async () => { removed++; } }) },
+    }, setTimeout: fn => retries.push(fn),
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(messages, ["profile-environment", "privacy-ready", "privacy-startup-error"]);
+  assert.equal(removed, 1);
+  assert.equal(retries.length, 1);
+});

@@ -759,16 +759,27 @@ internal class BrowserController(private var activity: BrowserActivity) {
         })
     }
 
+    // Incoming extension messages are JSONObjects, but JNI callback replies must
+    // be GeckoBundle (or primitives). Returning JSONObject strands the JS promise.
+    private fun privacyReply(payload: org.json.JSONObject): GeckoResult<Any> =
+        GeckoResult.fromValue(org.mozilla.gecko.util.GeckoBundle.fromJSONObject(payload))
+
     private fun initializePrivacyEnvironment(config: BrowserLaunchConfig) {
         val currentRuntime = checkNotNull(runtime)
         val identity = checkNotNull(privacyIdentity)
         privacyReady = false
         privacyStartupFailed = false
+        var startupStage = "install"
+        fun stage(value: String) {
+            startupStage = value
+            android.util.Log.i("KunPrivacy", "startup:$value")
+        }
         fun failed() {
             if (privacyReady) return
             privacyStartupFailed = true
             connectionReady = false
-            configError = "تعذّر تفعيل حماية خصوصية الملف. أعد فتح الملف؛ لم يُسمح بالتصفح دون الحماية."
+            android.util.Log.w("KunPrivacy", "startup-failed:$startupStage")
+            configError = "تعذّر تفعيل حماية خصوصية الملف. أعد فتح الملف؛ لم يُسمح بالتصفح دون الحماية. [$startupStage]"
         }
         privacyStartupTimeout = Runnable { failed() }.also { mainHandler.postDelayed(it, 15_000L) }
         val delegate = object : WebExtension.MessageDelegate {
@@ -779,7 +790,9 @@ internal class BrowserController(private var activity: BrowserActivity) {
             ): GeckoResult<Any>? {
                 if (nativeApp != "kun.browser") return null
                 return when ((message as? org.json.JSONObject)?.optString("action")) {
-                    "profile-environment" -> GeckoResult.fromValue(
+                    "profile-environment" -> {
+                        stage("registration")
+                        privacyReply(
                         org.json.JSONObject()
                             .put("version", BrowserIdentity.VERSION)
                             .put("seed", identity.seed)
@@ -795,19 +808,28 @@ internal class BrowserController(private var activity: BrowserActivity) {
                             .put("locationMode", config.locationMode)
                             .put("latitude", config.latitude.toDoubleOrNull() ?: org.json.JSONObject.NULL)
                             .put("longitude", config.longitude.toDoubleOrNull() ?: org.json.JSONObject.NULL),
-                    )
+                        )
+                    }
+                    "privacy-startup-error" -> {
+                        val payload = message as org.json.JSONObject
+                        val source = payload.optString("stage").takeIf { it in setOf("registration", "acknowledgment") } ?: "registration"
+                        val reason = payload.optString("reason").takeIf { it in setOf("Error", "TypeError", "ReferenceError", "NotSupportedError") } ?: "Error"
+                        stage("$source:$reason")
+                        privacyReply(org.json.JSONObject().put("received", true))
+                    }
                     "privacy-ready" -> {
                         // Background sends this only after dynamic document_start registration.
                         activity.runOnUiThread {
                             if (!privacyReady && !privacyStartupFailed && runtime === currentRuntime) {
                                 privacyStartupTimeout?.let { mainHandler.removeCallbacks(it) }
                                 privacyReady = true
+                                stage("ready")
                                 connectionReady = config.connectionReady
                                 configError = null
                                 restoreOpenTabs()
                             }
                         }
-                        GeckoResult.fromValue(org.json.JSONObject().put("ready", !privacyStartupFailed))
+                        privacyReply(org.json.JSONObject().put("ready", !privacyStartupFailed))
                     }
                     else -> null
                 }
@@ -818,12 +840,16 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 if (extension == null) {
                     failed()
                 } else {
+                    stage("private-permission")
                     // Changing private permission can restart the background. Attach to the
                     // returned extension afterwards; its bounded native-startup retry handles it.
                     currentRuntime.webExtensionController.setAllowedInPrivateBrowsing(extension, true).accept(
                         { allowed -> activity.runOnUiThread {
                             if (allowed == null) failed()
-                            else allowed.setMessageDelegate(delegate, "kun.browser")
+                            else {
+                                stage("handshake")
+                                allowed.setMessageDelegate(delegate, "kun.browser")
+                            }
                         } },
                         { _ -> activity.runOnUiThread { failed() } },
                     )
