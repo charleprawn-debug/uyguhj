@@ -44,7 +44,7 @@ jobs:
           disable-animations: true
           script: |
             cd android && bash gradlew :browser:connectedDebugAndroidTest -PbrowserTestAbi=x86_64 --no-daemon
-            adb pull /sdcard/Android/data/com.proxyplatform.browser.debug/files/ui-screenshots ui-screenshots
+            adb pull /sdcard/Download/kun-browser-ui ui-screenshots
       - name: Upload interface evidence
         if: always()
         uses: actions/upload-artifact@v4
