@@ -7,9 +7,11 @@ let initialized = false;
 async function initializeProfile() {
   if (initializing || initialized) return;
   initializing = true;
+  let stage = "configuration";
   try {
     const config = await browser.runtime.sendNativeMessage("kun.browser", { action: "profile-environment" });
     if (!config || config.version !== 1) throw new Error("Missing profile identity");
+    stage = "registration";
     registration = await browser.contentScripts.register({
       matches: ["http://*/*", "https://*/*"],
       allFrames: true,
@@ -20,10 +22,16 @@ async function initializeProfile() {
         { file: "/profile.js" },
       ],
     });
+    stage = "acknowledgment";
     const acknowledgment = await browser.runtime.sendNativeMessage("kun.browser", { action: "privacy-ready" });
     if (!acknowledgment || acknowledgment.ready !== true) throw new Error("Native privacy startup failed");
     initialized = true;
-  } catch (_) {
+  } catch (error) {
+    if (stage !== "configuration") {
+      await browser.runtime.sendNativeMessage("kun.browser", {
+        action: "privacy-startup-error", stage, reason: error && error.name,
+      }).catch(() => {});
+    }
     // Native delegate installation can follow background startup (and private-mode restart).
     // Do not register twice or enable browsing on partial initialization.
     if (registration) {
