@@ -34,13 +34,6 @@ class BrowserInterfaceTest {
         val output = File(context.getExternalFilesDir(null), "ui-screenshots/$name.png")
         output.parentFile?.mkdirs()
         output.outputStream().use { compose.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it) }
-        // UTP uninstalls the fixture application after the run, deleting externalFilesDir.
-        // Export only these synthetic screenshots before cleanup; shell storage survives it.
-        val export = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(
-            "mkdir -p /sdcard/Download/kun-browser-ui && cp '${output.absolutePath}' '/sdcard/Download/kun-browser-ui/$name.png' && echo exported"
-        )
-        val result = android.os.ParcelFileDescriptor.AutoCloseInputStream(export).bufferedReader().use { it.readText() }
-        assertTrue("Screenshot export failed: $name", result.contains("exported"))
     }
 
     @Composable
