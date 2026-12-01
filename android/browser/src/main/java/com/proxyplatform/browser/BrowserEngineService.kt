@@ -20,7 +20,8 @@ import android.os.Process
 internal object BrowserEngineLauncher {
     private var opening = false
 
-    fun launch(activity: Activity, intent: Intent, onFailure: (String) -> Unit) {
+    fun launch(activity: Activity, intent: Intent, onFailure: (String) -> Unit,
+               onLaunch: (() -> Unit)? = null) {
         if (opening) {
             onFailure("انتظر حتى ينتهي فتح الملف الحالي.")
             return
@@ -52,7 +53,9 @@ internal object BrowserEngineLauncher {
                     completed = true
                     opening = false
                     unbind()
-                    if (!activity.isFinishing && !activity.isDestroyed) activity.startActivity(intent)
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        if (onLaunch != null) onLaunch() else activity.startActivity(intent)
+                    }
                 }
             }
         }

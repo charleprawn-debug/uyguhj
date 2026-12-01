@@ -6,7 +6,9 @@ This update fixes identifiable session/navigation defects and improves data
 separation. It is not a claim of security parity with AdsPower, anonymity,
 undetectability, a "real" synthetic identity, or successful Gmail authentication.
 GeckoView remains a native Firefox engine with its own user agent and web APIs.
-No Chrome/device identity spoofing or site-security bypass is added.
+The original stability update added no device identity overrides. The later
+per-profile synthetic privacy identity update is documented separately in
+`BROWSER_PRIVACY_IDENTITIES.md`; it still adds no site-security bypass.
 
 ## Fixed defects
 
@@ -73,7 +75,8 @@ configuration and other profiles; back up only what is needed before doing so.
 ## Security defaults
 
 - Safe Browsing, tracking protection, partitioned cookies, GPC and native canvas
-  randomization are enabled. No custom user agent is invented.
+  randomization are enabled. The later privacy update adds a versioned custom
+  Firefox/Gecko UA per profile; see `BROWSER_PRIVACY_IDENTITIES.md`.
 - Remote debugging, debug logging, console output and password saving are off.
 - Proxy connection failures do not fall back to direct connections.
 - Proxy bypass lists, DNS prefetch, link prefetch, speculative connections and
@@ -98,7 +101,8 @@ The local SOCKS listener is loopback-only but is not a security boundary against
 another malicious app on the device. Proxy host resolution and network behavior
 must be checked on the actual device/network before claiming zero leakage.
 
-The existing optional geolocation content script is unchanged. It is not a
+The optional geolocation content script now shares the privacy extension's
+document-start registration. It is not a
 hardware identity system and is not a substitute for permission enforcement.
 No promise is made that websites cannot detect it or that it works on every page.
 

@@ -16,7 +16,7 @@ internal object BrowserPolicy {
             .joinToString("") { "%02x".format(it) }
     }
 
-    fun webAddress(raw: String): String? {
+    fun webAddress(raw: String, searchEngine: String = "google"): String? {
         val value = raw.trim()
         if (value.isEmpty() || value.any { it.isISOControl() }) return null
         val lower = value.lowercase(Locale.ROOT)
@@ -28,9 +28,9 @@ internal object BrowserPolicy {
             lower.startsWith("https://") -> "https://" + value.substring(8)
             lower.startsWith("http://") -> "http://" + value.substring(7)
             value.startsWith("//") -> "https:$value"
-            value.any(Char::isWhitespace) -> return search(value)
+            value.any(Char::isWhitespace) -> return search(value, searchEngine)
             value.substringBefore('/').let { '.' in it || ':' in it || it == "localhost" } -> "https://$value"
-            else -> return search(value)
+            else -> return search(value, searchEngine)
         }
         return runCatching {
             val uri = URI(candidate)
@@ -57,6 +57,12 @@ internal object BrowserPolicy {
             webAddress(uri) != null
     }
 
-    private fun search(value: String): String =
-        "https://www.google.com/search?q=" + URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+    private fun search(value: String, engine: String): String {
+        val base = when (engine) {
+            "duckduckgo" -> "https://duckduckgo.com/?q="
+            "brave" -> "https://search.brave.com/search?q="
+            else -> "https://www.google.com/search?q="
+        }
+        return base + URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+    }
 }

@@ -163,8 +163,9 @@ internal class BrowserProfileStore(context: Context, accountEmail: String) {
     private val storageKey = "profiles_" + Base64.encodeToString(accountEmail.trim().lowercase().toByteArray(), Base64.NO_WRAP or Base64.URL_SAFE)
 
     @Synchronized fun load(): List<BrowserProfile> {
-        val rows = runCatching { JSONArray(prefs.getString(storageKey, "[]")) }.getOrElse { JSONArray() }
-        return (0 until rows.length()).mapNotNull { i -> runCatching { decode(rows.getJSONObject(i)) }.getOrNull() }
+        // Never silently drop corrupt/undecryptable rows, then overwrite them during a save.
+        val rows = JSONArray(prefs.getString(storageKey, "[]"))
+        return (0 until rows.length()).map { decode(rows.getJSONObject(it)) }
     }
 
     @Synchronized fun save(profile: BrowserProfile): List<BrowserProfile> {
@@ -190,7 +191,9 @@ internal class BrowserProfileStore(context: Context, accountEmail: String) {
     private fun persist(profiles: List<BrowserProfile>) {
         val rows = JSONArray()
         profiles.forEach { rows.put(encode(it)) }
-        prefs.edit().putString(storageKey, rows.toString()).apply()
+        check(prefs.edit().putString(storageKey, rows.toString()).commit()) {
+            "تعذّر حفظ الملفات على الجهاز. تحقق من مساحة التخزين وحاول مجددًا."
+        }
     }
 
     private fun encode(p: BrowserProfile) = JSONObject()
