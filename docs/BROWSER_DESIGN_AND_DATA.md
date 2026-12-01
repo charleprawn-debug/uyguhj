@@ -98,6 +98,16 @@ legacy metadata and search routing. Existing identity, policy, environment
 and proxy tests remain relevant. CI runs JS contract tests, Android lint,
 unit tests and debug APK assembly.
 
+`BrowserInterfaceTest` additionally renders the production address bar, start
+page, navigation dock and auth form on an Android emulator, using deterministic
+local fixture data without account/network calls. It checks search/settings
+callbacks, accessible navigation labels and editable login fields, and captures
+dark/light home and account screenshots. This tests the actual composables,
+not a web/HTML reconstruction; it does not instantiate the Gecko controller or
+prove end-to-end network/session behavior. The separate interface workflow
+uses an x86_64-only test build via `-PbrowserTestAbi=x86_64`; normal APK output
+remains arm64-v8a and armeabi-v7a.
+
 Required device acceptance checks, not replaced by JVM/CI success:
 
 1. Small/large screens, landscape, large Android fonts, RTL, keyboard,

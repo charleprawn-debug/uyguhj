@@ -347,7 +347,7 @@ private fun BrowserPortalApp(onOpen: (BrowserProfile) -> Unit, onClearProfileDat
 }
 
 @Composable
-private fun AuthPortal(
+internal fun AuthPortal(
     register: Boolean, fullName: String, email: String, password: String, busy: Boolean, error: String?,
     onName: (String) -> Unit, onEmail: (String) -> Unit, onPassword: (String) -> Unit,
     onToggle: (Boolean) -> Unit, onSubmit: () -> Unit,

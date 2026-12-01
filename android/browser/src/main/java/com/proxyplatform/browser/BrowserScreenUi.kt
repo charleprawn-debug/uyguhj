@@ -111,7 +111,7 @@ internal fun BrowserScreen(controller: BrowserController) {
     Surface(Modifier.fillMaxSize(), color = colors.background) {
         Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
             Column(Modifier.fillMaxSize()) {
-                AddressBar(
+                BrowserAddressBar(
                     address, { address = it }, { editing = it }, editing, home,
                     tab?.secureConnection == true, tab?.loading == true, focus,
                     onSubmit = { if (address.isNotBlank()) navigate(address) },
@@ -148,7 +148,8 @@ internal fun BrowserScreen(controller: BrowserController) {
                             "ننتظر تهيئة الاتصال وحماية الملف قبل السماح بالتصفح.",
                             "إدارة ملفات التصفح", controller::openProfileManager,
                         )
-                        home -> StartPage(controller, ::focusAddress, ::navigate, { panel = it })
+                        home -> BrowserStartPage(BrowserStartState(controller.activeProfileName, controller.directConnection, controller.library),
+                            ::focusAddress, ::navigate, { panel = it })
                         else -> {
                             if (tab != null) key(tab.id, tab.viewGeneration) {
                                 AndroidView(
@@ -170,7 +171,7 @@ internal fun BrowserScreen(controller: BrowserController) {
                         }
                     }
                 }
-                NavigationDock(
+                BrowserNavigationDock(
                     home, tab?.canGoBack == true, tab?.canGoForward == true, controller.tabs.size,
                     controller.connectionReady, controller::goBack, controller::goForward,
                     controller::goHome, { panel = "tabs" }, { panel = "menu" },
@@ -345,7 +346,7 @@ internal fun BrowserScreen(controller: BrowserController) {
 }
 
 @Composable
-private fun AddressBar(value: String, onValue: (String) -> Unit, onEditing: (Boolean) -> Unit,
+internal fun BrowserAddressBar(value: String, onValue: (String) -> Unit, onEditing: (Boolean) -> Unit,
                        editing: Boolean, home: Boolean, secure: Boolean, loading: Boolean,
                        focus: FocusRequester, onSubmit: () -> Unit, onRefresh: () -> Unit, onSecurity: () -> Unit) {
     val colors = MaterialTheme.colorScheme
@@ -385,10 +386,12 @@ private fun AddressBar(value: String, onValue: (String) -> Unit, onEditing: (Boo
     }
 }
 
+internal data class BrowserStartState(val profileName: String, val direct: Boolean, val library: BrowserLibrary)
+
 @Composable
-private fun StartPage(controller: BrowserController, onSearch: () -> Unit, onNavigate: (String) -> Unit, onPanel: (String) -> Unit) {
+internal fun BrowserStartPage(state: BrowserStartState, onSearch: () -> Unit, onNavigate: (String) -> Unit, onPanel: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val searchHome = when (controller.library.searchEngine) {
+    val searchHome = when (state.library.searchEngine) {
         "google" -> "https://www.google.com/"
         "brave" -> "https://search.brave.com/"
         else -> "https://duckduckgo.com/"
@@ -443,27 +446,27 @@ private fun StartPage(controller: BrowserController, onSearch: () -> Unit, onNav
                 .padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.AccountCircle, null, tint = colors.primary)
-                    Text(controller.activeProfileName, Modifier.weight(1f).padding(horizontal = 10.dp), fontWeight = FontWeight.Bold)
+                    Text(state.profileName, Modifier.weight(1f).padding(horizontal = 10.dp), fontWeight = FontWeight.Bold)
                     TextButton(onClick = { onPanel("connection") }) { Text("التفاصيل") }
                 }
-                Text(if (controller.directConnection) "اتصال مباشر · بدون بروكسي" else "إعدادات بروكسي مستقلة لهذا الملف",
+                Text(if (state.direct) "اتصال مباشر · بدون بروكسي" else "إعدادات بروكسي مستقلة لهذا الملف",
                     color = colors.onPrimaryContainer, style = MaterialTheme.typography.bodySmall)
-                if (controller.directConnection) Text("قد يظهر عنوان اتصالك الحقيقي للمواقع.", color = colors.error,
+                if (state.direct) Text("قد يظهر عنوان اتصالك الحقيقي للمواقع.", color = colors.error,
                     style = MaterialTheme.typography.labelSmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    AssistChip(onClick = { onPanel("bookmarks") }, label = { Text("${controller.library.bookmarks.size} محفوظة") },
+                    AssistChip(onClick = { onPanel("bookmarks") }, label = { Text("${state.library.bookmarks.size} محفوظة") },
                         leadingIcon = { Icon(Icons.Default.Star, null, Modifier.size(16.dp)) })
                     AssistChip(onClick = { onPanel("history") }, label = { Text("السجل") },
                         leadingIcon = { Icon(Icons.Default.DateRange, null, Modifier.size(16.dp)) })
                 }
             }
         }
-        val recent = controller.library.bookmarks.take(3).ifEmpty { controller.library.history.take(3) }
+        val recent = state.library.bookmarks.take(3).ifEmpty { state.library.history.take(3) }
         if (recent.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (controller.library.bookmarks.isNotEmpty()) "قريبة منك" else "تابع من حيث توقفت",
+                Text(if (state.library.bookmarks.isNotEmpty()) "قريبة منك" else "تابع من حيث توقفت",
                     Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                TextButton(onClick = { onPanel(if (controller.library.bookmarks.isNotEmpty()) "bookmarks" else "history") }) { Text("عرض الكل") }
+                TextButton(onClick = { onPanel(if (state.library.bookmarks.isNotEmpty()) "bookmarks" else "history") }) { Text("عرض الكل") }
             }
             recent.forEach { page -> PageRow(page, onClick = { onNavigate(page.url) }) }
         }
@@ -473,7 +476,7 @@ private fun StartPage(controller: BrowserController, onSearch: () -> Unit, onNav
 }
 
 @Composable
-private fun NavigationDock(home: Boolean, back: Boolean, forward: Boolean, count: Int, ready: Boolean,
+internal fun BrowserNavigationDock(home: Boolean, back: Boolean, forward: Boolean, count: Int, ready: Boolean,
                            onBack: () -> Unit, onForward: () -> Unit, onHome: () -> Unit, onTabs: () -> Unit, onMenu: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(color = colors.surface, border = BorderStroke(1.dp, colors.outlineVariant),

@@ -1,0 +1,105 @@
+package com.proxyplatform.browser
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Real Android/Compose smoke tests with deterministic local data and no external account calls. */
+@RunWith(AndroidJUnit4::class)
+class BrowserInterfaceTest {
+    @get:Rule val compose = createComposeRule()
+
+    private fun screenshot(name: String) {
+        compose.waitForIdle()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val output = File(context.getExternalFilesDir(null), "ui-screenshots/$name.png")
+        output.parentFile?.mkdirs()
+        output.outputStream().use { compose.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Composable
+    private fun Home(mode: String, onSearch: () -> Unit = {}, onPanel: (String) -> Unit = {}) {
+        val focus = remember { FocusRequester() }
+        BrowserTheme(mode) {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                        BrowserAddressBar("", {}, {}, false, true, false, false, focus, {}, {}, {})
+                        Box(Modifier.weight(1f)) {
+                            BrowserStartPage(
+                                BrowserStartState("مساحة العمل", false, BrowserLibrary()),
+                                onSearch, {}, onPanel,
+                            )
+                        }
+                        BrowserNavigationDock(true, false, false, 3, true, {}, {}, {}, {}, {})
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun darkHomeShowsAccessibleActionsAndSearchResponds() {
+        var searched = false
+        compose.setContent { Home("dark", onSearch = { searched = true }) }
+        compose.onNodeWithText("إلى أين اليوم؟").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertTrue(searched) }
+        compose.onNodeWithContentDescription("قائمة المتصفح").assertIsDisplayed()
+        compose.onNodeWithContentDescription("التبويبات المفتوحة: 3").assertIsDisplayed()
+        screenshot("home-dark")
+    }
+
+    @Test fun lightHomeSettingsActionResponds() {
+        var opened = ""
+        compose.setContent { Home("light", onPanel = { opened = it }) }
+        compose.onNodeWithContentDescription("الإعدادات").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals("settings", opened) }
+        screenshot("home-light")
+    }
+
+    @Test fun loginFormAcceptsInputWithoutSendingIt() {
+        var email = ""
+        var password = ""
+        var submitted = false
+        compose.setContent {
+            var emailValue by remember { mutableStateOf("") }
+            var passwordValue by remember { mutableStateOf("") }
+            BrowserTheme("dark") {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                    Surface {
+                        AuthPortal(false, "", emailValue, passwordValue, false, null,
+                            {}, { emailValue = it; email = it }, { passwordValue = it; password = it },
+                            {}, { submitted = true })
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("البريد الإلكتروني").performScrollTo().performTextInput("test@example.com")
+        compose.onNodeWithText("كلمة المرور").performScrollTo().performTextInput("local-test-only")
+        compose.runOnIdle {
+            assertEquals("test@example.com", email)
+            assertEquals("local-test-only", password)
+            assertTrue(!submitted)
+        }
+        androidx.test.espresso.Espresso.closeSoftKeyboard()
+        compose.onNodeWithText("KUN Browser").performScrollTo()
+        compose.onRoot().performTouchInput { swipeDown() }
+        screenshot("account-dark")
+    }
+}
