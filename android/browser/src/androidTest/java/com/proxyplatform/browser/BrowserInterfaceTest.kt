@@ -9,6 +9,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.LayoutDirection
@@ -77,7 +79,9 @@ class BrowserInterfaceTest {
         var email = ""
         var password = ""
         var submitted = false
+        var keyboard: SoftwareKeyboardController? = null
         compose.setContent {
+            keyboard = LocalSoftwareKeyboardController.current
             var emailValue by remember { mutableStateOf("") }
             var passwordValue by remember { mutableStateOf("") }
             BrowserTheme("dark") {
@@ -97,7 +101,7 @@ class BrowserInterfaceTest {
             assertEquals("local-test-only", password)
             assertTrue(!submitted)
         }
-        androidx.test.espresso.Espresso.closeSoftKeyboard()
+        compose.runOnIdle { keyboard?.hide() }
         compose.onNodeWithText("KUN Browser").performScrollTo()
         compose.onRoot().performTouchInput { swipeDown() }
         screenshot("account-dark")
