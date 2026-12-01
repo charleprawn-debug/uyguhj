@@ -1,0 +1,38 @@
+/* Register configuration synchronously with each document, before native navigation is enabled. */
+"use strict";
+let registration;
+let initializing = false;
+let initialized = false;
+
+async function initializeProfile() {
+  if (initializing || initialized) return;
+  initializing = true;
+  try {
+    const config = await browser.runtime.sendNativeMessage("kun.browser", { action: "profile-environment" });
+    if (!config || config.version !== 1) throw new Error("Missing profile identity");
+    registration = await browser.contentScripts.register({
+      matches: ["http://*/*", "https://*/*"],
+      allFrames: true,
+      matchAboutBlank: true,
+      runAt: "document_start",
+      js: [
+        { code: `var kunProfileEnvironment = ${JSON.stringify(config)};` },
+        { file: "/profile.js" },
+      ],
+    });
+    const acknowledgment = await browser.runtime.sendNativeMessage("kun.browser", { action: "privacy-ready" });
+    if (!acknowledgment || acknowledgment.ready !== true) throw new Error("Native privacy startup failed");
+    initialized = true;
+  } catch (_) {
+    // Native delegate installation can follow background startup (and private-mode restart).
+    // Do not register twice or enable browsing on partial initialization.
+    if (registration) {
+      await registration.unregister().catch(() => {});
+      registration = undefined;
+    }
+    setTimeout(initializeProfile, 250);
+  } finally {
+    initializing = false;
+  }
+}
+initializeProfile();

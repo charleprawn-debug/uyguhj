@@ -180,6 +180,10 @@ internal class BrowserController(private var activity: BrowserActivity) {
     private var socks5Bridge: Socks5ProxyBridge? = null
     private var configSignature: String? = null
     private var launchConfig: BrowserLaunchConfig? = null
+    private var privacyIdentity: BrowserIdentity? = null
+    private var privacyReady = false
+    private var privacyStartupFailed = false
+    private var privacyStartupTimeout: Runnable? = null
     private val preferences = activity.getSharedPreferences(
         "kun_browser_" + BrowserPolicy.profileKey(BrowserLaunchConfig.from(activity.intent).profileId), 0,
     )
@@ -220,6 +224,9 @@ internal class BrowserController(private var activity: BrowserActivity) {
         launchConfig = config
         configSignature = config.signature()
         try {
+            privacyIdentity = BrowserIdentity.load(profileDirectory(config.profileId), config.profileId)
+            // No page, including popups, may navigate before document_start scripts are registered.
+            connectionReady = false
             val socks5BridgePort = if (config.connectionReady && config.mode == "profile" && config.proxyProtocol == "socks5") {
                 Socks5ProxyBridge(config.proxyHost, config.localPort, config.proxyUsername, config.proxyPassword)
                     .also { socks5Bridge = it }
@@ -255,7 +262,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
             )
             runtime = createRuntimeWithProfileLocales(settings, requestedLocales)
             configError = null
-            newTab(privateMode = false)
+            initializePrivacyEnvironment(config)
         } catch (failure: Exception) {
             socks5Bridge?.close()
             socks5Bridge = null
@@ -286,10 +293,11 @@ internal class BrowserController(private var activity: BrowserActivity) {
         openImmediately: Boolean = true,
     ): BrowserTab? {
         val currentRuntime = runtime ?: return null
-        if (tabs.size >= 24 || profileId != activeProfileId) return null
+        if (!privacyReady || tabs.size >= 24 || profileId != activeProfileId) return null
         val settingsBuilder = GeckoSessionSettings.Builder()
             .usePrivateMode(privateMode)
             .useTrackingProtection(true)
+            .userAgentOverride(checkNotNull(privacyIdentity).userAgent)
         // Private mode is not a substitute for a profile's storage context.
         settingsBuilder.contextId(profileId)
         val session = GeckoSession(settingsBuilder.build())
@@ -513,6 +521,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
 
     fun shutdown() {
         mainHandler.removeCallbacksAndMessages(null)
+        privacyReady = false
+        privacyStartupFailed = true
         closeSessions()
         runCatching { runtime?.shutdown() }
         runtime = null
@@ -603,7 +613,6 @@ internal class BrowserController(private var activity: BrowserActivity) {
         }
 
     private fun configureProfileEnvironment(session: GeckoSession) {
-        val currentRuntime = runtime ?: return
         val config = launchConfig ?: return
         session.setPromptDelegate(object : GeckoSession.PromptDelegate {
             override fun onAuthPrompt(
@@ -624,32 +633,79 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 return GeckoResult.fromValue(response)
             }
         })
+    }
+
+    private fun initializePrivacyEnvironment(config: BrowserLaunchConfig) {
+        val currentRuntime = checkNotNull(runtime)
+        val identity = checkNotNull(privacyIdentity)
+        privacyReady = false
+        privacyStartupFailed = false
+        fun failed() {
+            if (privacyReady) return
+            privacyStartupFailed = true
+            connectionReady = false
+            configError = "تعذّر تفعيل حماية خصوصية الملف. أعد فتح الملف؛ لم يُسمح بالتصفح دون الحماية."
+        }
+        privacyStartupTimeout = Runnable { failed() }.also { mainHandler.postDelayed(it, 15_000L) }
+        val delegate = object : WebExtension.MessageDelegate {
+            override fun onMessage(
+                nativeApp: String,
+                message: Any,
+                sender: WebExtension.MessageSender,
+            ): GeckoResult<Any>? {
+                if (nativeApp != "kun.browser") return null
+                return when ((message as? org.json.JSONObject)?.optString("action")) {
+                    "profile-environment" -> GeckoResult.fromValue(
+                        org.json.JSONObject()
+                            .put("version", BrowserIdentity.VERSION)
+                            .put("seed", identity.seed)
+                            .put("userAgent", identity.userAgent)
+                            .put("appVersion", identity.appVersion)
+                            .put("platform", identity.platform)
+                            .put("vendor", identity.vendor)
+                            .put("renderer", identity.renderer)
+                            .put("width", identity.width)
+                            .put("height", identity.height)
+                            .put("pixelRatio", identity.pixelRatio)
+                            .put("locationEnabled", config.mode in setOf("profile", "direct"))
+                            .put("locationMode", config.locationMode)
+                            .put("latitude", config.latitude.toDoubleOrNull() ?: org.json.JSONObject.NULL)
+                            .put("longitude", config.longitude.toDoubleOrNull() ?: org.json.JSONObject.NULL),
+                    )
+                    "privacy-ready" -> {
+                        // Background sends this only after dynamic document_start registration.
+                        activity.runOnUiThread {
+                            if (!privacyReady && !privacyStartupFailed && runtime === currentRuntime) {
+                                privacyStartupTimeout?.let { mainHandler.removeCallbacks(it) }
+                                privacyReady = true
+                                connectionReady = config.connectionReady
+                                configError = null
+                                newTab(privateMode = false)
+                            }
+                        }
+                        GeckoResult.fromValue(org.json.JSONObject().put("ready", !privacyStartupFailed))
+                    }
+                    else -> null
+                }
+            }
+        }
         currentRuntime.webExtensionController.ensureBuiltIn(PROFILE_EXTENSION_URI, PROFILE_EXTENSION_ID).accept(
             { extension ->
-                val delegate = object : WebExtension.MessageDelegate {
-                    override fun onMessage(
-                        nativeApp: String,
-                        message: Any,
-                        sender: WebExtension.MessageSender,
-                    ): GeckoResult<Any>? {
-                        val action = (message as? org.json.JSONObject)?.optString("action")
-                        if (nativeApp != "kun.browser" || action != "profile-environment") return null
-                        return GeckoResult.fromValue(
-                            org.json.JSONObject()
-                            .put("enabled", config.mode in setOf("profile", "direct"))
-                                .put("locationMode", config.locationMode)
-                                .put("latitude", config.latitude.toDoubleOrNull() ?: org.json.JSONObject.NULL)
-                                .put("longitude", config.longitude.toDoubleOrNull() ?: org.json.JSONObject.NULL),
-                        )
-                    }
-                }
-                if (extension != null) {
-                    activity.runOnUiThread {
-                        session.webExtensionController.setMessageDelegate(extension, delegate, "kun.browser")
-                    }
+                if (extension == null) {
+                    activity.runOnUiThread { failed() }
+                } else {
+                    // Changing private permission can restart the background. Attach to the
+                    // returned extension afterwards; its bounded native-startup retry handles it.
+                    currentRuntime.webExtensionController.setAllowedInPrivateBrowsing(extension, true).accept(
+                        { allowed -> activity.runOnUiThread {
+                            if (allowed == null) failed()
+                            else allowed.setMessageDelegate(delegate, "kun.browser")
+                        } },
+                        { _ -> activity.runOnUiThread { failed() } },
+                    )
                 }
             },
-            { _ -> },
+            { _ -> activity.runOnUiThread { failed() } },
         )
     }
 
@@ -716,12 +772,16 @@ internal class BrowserController(private var activity: BrowserActivity) {
             )
         }
         val safeTimeZone = BrowserEnvironment.proxyTimeZone(config.timeZone)
+        val identity = checkNotNull(privacyIdentity)
         // GeckoView applies this environment map to its runtime; never call Android's TimeZone.setDefault().
         val yaml = (
             listOf(
                 "env:",
                 "  TZ: ${yamlString(safeTimeZone)}",
                 "prefs:",
+                "  general.useragent.override: ${yamlString(identity.userAgent)}",
+                "  general.appversion.override: ${yamlString(identity.appVersion)}",
+                "  general.platform.override: ${yamlString(identity.platform)}",
                 "  intl.accept_languages: ${yamlString(safeLanguage)}",
                 // Modern cookie partitioning replaces legacy FPI, which breaks SSO.
                 "  privacy.firstparty.isolate: false",
@@ -733,6 +793,10 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 "  network.http.speculative-parallel-limit: 0",
                 "  network.trr.mode: 5",
                 "  media.peerconnection.enabled: ${config.mode == "direct"}",
+                // Proxied modes disable the engine API entirely. In explicit direct mode,
+                // also suppress host candidates; public STUN/TURN traffic is still direct.
+                "  media.peerconnection.ice.no_host: true",
+                "  media.peerconnection.ice.default_address_only: true",
                 "  security.mixed_content.block_active_content: true",
                 "  signon.rememberSignons: false",
             ) + proxyPrefs.map { "  $it" }
