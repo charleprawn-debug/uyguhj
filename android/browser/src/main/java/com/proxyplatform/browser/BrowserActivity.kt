@@ -690,9 +690,9 @@ internal class BrowserController(private var activity: BrowserActivity) {
             }
         }
         currentRuntime.webExtensionController.ensureBuiltIn(PROFILE_EXTENSION_URI, PROFILE_EXTENSION_ID).accept(
-            { extension ->
+            { extension -> activity.runOnUiThread {
                 if (extension == null) {
-                    activity.runOnUiThread { failed() }
+                    failed()
                 } else {
                     // Changing private permission can restart the background. Attach to the
                     // returned extension afterwards; its bounded native-startup retry handles it.
@@ -704,7 +704,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
                         { _ -> activity.runOnUiThread { failed() } },
                     )
                 }
-            },
+            } },
             { _ -> activity.runOnUiThread { failed() } },
         )
     }
