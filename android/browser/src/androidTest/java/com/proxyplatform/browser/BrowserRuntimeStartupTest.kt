@@ -20,10 +20,10 @@ class BrowserRuntimeStartupTest {
         val screenshots = File(context.getExternalFilesDir(null), "ui-screenshots").apply { mkdirs() }
         context.startActivity(Intent(context, BrowserActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            putExtra(EXTRA_PROXY_MODE, "direct")
+            putExtra("kun.browser.proxy_mode", "direct")
             putExtra(EXTRA_PROFILE_ID, "instrumented-real-engine")
-            putExtra(EXTRA_PROFILE_NAME, "اختبار المحرك الحقيقي")
-            putExtra(EXTRA_LOCATION_MODE, "off")
+            putExtra("kun.browser.profile_name", "اختبار المحرك الحقيقي")
+            putExtra("kun.browser.location_mode", "off")
         })
         try {
             val started = device.wait(Until.hasObject(By.text("تصفّح بطريقتك.")), 45_000)
