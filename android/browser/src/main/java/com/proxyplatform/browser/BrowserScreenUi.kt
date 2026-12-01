@@ -388,6 +388,11 @@ private fun AddressBar(value: String, onValue: (String) -> Unit, onEditing: (Boo
 @Composable
 private fun StartPage(controller: BrowserController, onSearch: () -> Unit, onNavigate: (String) -> Unit, onPanel: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val searchHome = when (controller.library.searchEngine) {
+        "google" -> "https://www.google.com/"
+        "brave" -> "https://search.brave.com/"
+        else -> "https://duckduckgo.com/"
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp)) {
         Spacer(Modifier.height(8.dp))
@@ -418,7 +423,7 @@ private fun StartPage(controller: BrowserController, onSearch: () -> Unit, onNav
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             SettingLabel("اختصارات سريعة")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                listOf("بحث" to "https://duckduckgo.com/", "Wikipedia" to "https://ar.wikipedia.org/",
+                listOf("بحث" to searchHome, "Wikipedia" to "https://ar.wikipedia.org/",
                     "YouTube" to "https://m.youtube.com/", "GitHub" to "https://github.com/").forEach { (label, url) ->
                     Column(Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).clickable { onNavigate(url) }.padding(vertical = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(9.dp)) {

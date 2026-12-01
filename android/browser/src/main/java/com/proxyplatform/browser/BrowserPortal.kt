@@ -379,7 +379,7 @@ private fun AuthPortal(
                         trailingIcon = { TextButton(onClick = { revealPassword = !revealPassword }, enabled = !busy) { Text(if (revealPassword) "إخفاء" else "إظهار") } },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), shape = RoundedCornerShape(16.dp))
                     if (register) Text("ثمانية أحرف على الأقل. سيتم إنشاء الحساب على خادم KUN نفسه.", style = MaterialTheme.typography.bodySmall, color = Muted)
-                    if (error != null) Text(error, color = Color(0xFFB3261E), style = MaterialTheme.typography.bodySmall)
+                    if (error != null) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     Button(onClick = onSubmit, enabled = !busy, modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(15.dp), colors = ButtonDefaults.buttonColors(containerColor = Primary)) {
                         if (busy) CircularProgressIndicator(Modifier.size(20.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp) else Text(if (register) "إنشاء الحساب" else "تسجيل الدخول", fontWeight = FontWeight.Bold)
                     }
@@ -557,8 +557,8 @@ private fun BrowserProfileEditor(initial: BrowserProfile?, accountProxies: List<
                 }
             }
             if (proxyId == "direct") {
-                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3E0)), shape = RoundedCornerShape(14.dp)) {
-                    Text("سيستخدم المتصفح الإنترنت مباشرةً من الهاتف. لن يمر الاتصال عبر KUN أو بروكسي، وقد يظهر عنوان اتصالك الحقيقي للمواقع.", Modifier.fillMaxWidth().padding(12.dp), color = Color(0xFF8A4B08), style = MaterialTheme.typography.bodySmall)
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF30271A)), shape = RoundedCornerShape(18.dp)) {
+                    Text("سيستخدم المتصفح الإنترنت مباشرةً من الهاتف. لن يمر الاتصال عبر KUN أو بروكسي، وقد يظهر عنوان اتصالك الحقيقي للمواقع.", Modifier.fillMaxWidth().padding(16.dp), color = Color(0xFFFFD18A), style = MaterialTheme.typography.bodySmall)
                 }
             } else if (proxyId == "manual") {
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -605,15 +605,15 @@ private fun BrowserProfileEditor(initial: BrowserProfile?, accountProxies: List<
             Text("يُرسل الفحص طلب HTTPS إلى ipwho.is عبر البروكسي فقط؛ ستشاهد الخدمة عنوان خروج البروكسي لتقدير البلد والوقت.", style = MaterialTheme.typography.bodySmall, color = Muted)
             Text("في SOCKS5 تُحل أسماء المواقع عبر البروكسي؛ قد يحتاج اسم خادم البروكسي نفسه إلى DNS الجهاز.", style = MaterialTheme.typography.bodySmall, color = Muted)
             detected?.let { geo ->
-                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFEAF6EF)), shape = RoundedCornerShape(14.dp)) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondary.copy(alpha = .12f)), shape = RoundedCornerShape(18.dp)) {
                     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("تم اكتشاف خروج البروكسي", color = Color(0xFF1E6B42), fontWeight = FontWeight.Bold)
-                        Text("${geo.country} • ${geo.timeZone} • ${geo.suggestedLanguage}", color = Color(0xFF315B43), style = MaterialTheme.typography.bodySmall)
-                        Text("إحداثيات تقديرية من موقع IP: ${geo.latitude}, ${geo.longitude}", color = Color(0xFF315B43), style = MaterialTheme.typography.bodySmall)
+                        Text("تم اكتشاف خروج البروكسي", color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.Bold)
+                        Text("${geo.country} • ${geo.timeZone} • ${geo.suggestedLanguage}", color = Ink, style = MaterialTheme.typography.bodySmall)
+                        Text("إحداثيات تقديرية من موقع IP: ${geo.latitude}, ${geo.longitude}", color = Muted, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
-            if (probeError != null) Text(probeError.orEmpty(), color = Color(0xFFB3261E), style = MaterialTheme.typography.bodySmall)
+            if (probeError != null) Text(probeError.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
             SectionRule("اللغة")
             ChoiceRow(listOf("مطابقة البروكسي" to "auto", "مخصص" to "custom"), languageMode) { languageMode = it }
@@ -632,7 +632,7 @@ private fun BrowserProfileEditor(initial: BrowserProfile?, accountProxies: List<
                 }
             }
             Text("ملفات التصفح محفوظة على هذا الجهاز. كلمات مرور البروكسي ورموز الجلسة مشفّرة بمفتاح Android Keystore؛ الملفات لا تُرفع إلى حساب KUN.", color = Muted, style = MaterialTheme.typography.bodySmall)
-            if (formError != null || saveError != null) Text(formError ?: saveError.orEmpty(), color = Color(0xFFB3261E), style = MaterialTheme.typography.bodySmall)
+            if (formError != null || saveError != null) Text(formError ?: saveError.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             Button(
                 onClick = {
                     val direct = proxyId == "direct"

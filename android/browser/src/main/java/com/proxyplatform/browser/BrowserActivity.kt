@@ -433,7 +433,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
         if (openImmediately) {
             if (selectImmediately) selectTab(tab.id) else session.setActive(false)
             if (!restoreLazily && connectionReady && initialUri.isNotBlank() && initialUri != "about:blank") session.loadUri(initialUri)
-        } else {
+        } else if (!restoreLazily) {
             tab.uri = initialUri
             mainHandler.post {
                 if (tab in tabs && session.isOpen) selectTab(tab.id)
@@ -448,6 +448,10 @@ internal class BrowserController(private var activity: BrowserActivity) {
         if (old?.id != id) old?.cancelPermission?.invoke()
         if (old?.id != id && old?.session?.isOpen == true) old.session.setActive(false)
         selectedTabId = id
+        if (!ensureSessionOpen(next)) {
+            persistLibrary()
+            return
+        }
         if (next.session.isOpen) next.session.setActive(true)
         if (next.restorePending && connectionReady) {
             next.restorePending = false
@@ -577,7 +581,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
         suppressPersistence = true
         try {
             if (saved.restoreTabs) saved.tabs.forEach { entry ->
-                createTab(false, activeProfileId, entry.url, selectImmediately = false, restoreLazily = true)
+                createTab(false, activeProfileId, entry.url, openImmediately = false, selectImmediately = false, restoreLazily = true)
                     ?.let { it.title = entry.title.ifBlank { "تبويب جديد" } }
             }
             if (tabs.isEmpty()) newTab()

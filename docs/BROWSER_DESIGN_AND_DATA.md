@@ -56,8 +56,8 @@ change does not replace them or promise cloud synchronization.
 
 Restoration excludes private tab URLs and titles in the domain model itself,
 not only in the UI. Only normal-tab snapshots are serialized. Restored tabs
-open their native sessions but do not load all saved URLs: only the selected
-tab, and then background tabs when explicitly selected, initiate navigation.
+keep native sessions unopened until selected: only the selected tab, and then
+background tabs when explicitly selected, open an engine session and navigate.
 The privacy extension startup barrier still precedes restoration.
 
 Private tab visits do not enter history. Explicitly choosing to bookmark a

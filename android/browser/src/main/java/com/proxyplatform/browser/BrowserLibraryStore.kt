@@ -10,7 +10,18 @@ internal class BrowserLibraryStore(directory: File, private val profileId: Strin
     @Synchronized fun load(): BrowserLibrary? {
         if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return null
         require(file.baseFile.length() <= 12_000_000) { "Saved browser data is too large" }
-        return BrowserLibraryCodec.decode(profileId, file.openRead().bufferedReader(Charsets.UTF_8).use { it.readText() })
+        val bytes = file.openRead().use { input ->
+            val buffer = java.io.ByteArrayOutputStream()
+            val chunk = ByteArray(8192)
+            while (true) {
+                val count = input.read(chunk)
+                if (count < 0) break
+                require(buffer.size() + count <= 12_000_000) { "Saved browser data is too large" }
+                buffer.write(chunk, 0, count)
+            }
+            buffer.toByteArray()
+        }
+        return BrowserLibraryCodec.decode(profileId, bytes.toString(Charsets.UTF_8))
     }
 
     @Synchronized fun save(state: BrowserLibrary) {
