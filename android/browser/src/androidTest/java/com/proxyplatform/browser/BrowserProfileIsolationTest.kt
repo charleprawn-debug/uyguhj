@@ -40,6 +40,14 @@ class BrowserProfileIsolationTest {
         return false
     }
 
+    private fun leaveTestProfile() {
+        // Complete the portal transition before returning to JUnit. An async
+        // startActivity here can destroy the NEXT test's ActivityScenario.
+        ActivityScenario.launch<BrowserHomeActivity>(Intent(context, BrowserHomeActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)).use { }
+        instrumentation.waitForIdleSync()
+    }
+
     private fun startProfile(id: String, httpProxyPort: Int? = null) {
         val failed = AtomicBoolean(false)
         ActivityScenario.launch<BrowserHomeActivity>(Intent(context, BrowserHomeActivity::class.java)
@@ -124,8 +132,7 @@ class BrowserProfileIsolationTest {
         } finally {
             proxy.close()
             origin.close()
-            context.startActivity(Intent(context, BrowserHomeActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+            leaveTestProfile()
         }
     }
 
@@ -199,8 +206,7 @@ class BrowserProfileIsolationTest {
             probe(server, "$origin?mode=read&owner=A", "KUN_READ_A_OK")
         } finally {
             server.close()
-            context.startActivity(Intent(context, BrowserHomeActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+            leaveTestProfile()
         }
     }
 
