@@ -283,6 +283,8 @@ internal fun BrowserScreen(controller: BrowserController) {
                         )
                         Text(controller.connectionLabel, fontWeight = FontWeight.SemiBold)
                         Text("${controller.languageLabel} · ${controller.timeZoneLabel}", color = colors.onSurfaceVariant)
+                        Text("حماية البصمة من محرك Gecko، بدون تزوير الشاشة أو GPU أو الصوت. السجل والمحفوظات والتبويبات المحفوظة مشفّرة بمفتاح خاص بهذا الملف.",
+                            color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                         Text(if (controller.directConnection)
                             "WebRTC مباشر مع حجب مرشّحات الشبكة المحلية. قد تكشف اتصالات STUN/TURN عنوانك العام."
                         else "WebRTC معطّل من محرك Gecko لمنع تجاوز البروكسي. المكالمات التي تعتمد عليه لن تعمل في هذا الوضع.",

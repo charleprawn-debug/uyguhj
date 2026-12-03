@@ -192,7 +192,6 @@ internal class BrowserController(private var activity: BrowserActivity) {
     private var socks5Bridge: Socks5ProxyBridge? = null
     private var configSignature: String? = null
     private var launchConfig: BrowserLaunchConfig? = null
-    private var privacyIdentity: BrowserIdentity? = null
     private var privacyReady = false
     private var privacyStartupFailed = false
     private var privacyStartupTimeout: Runnable? = null
@@ -236,7 +235,9 @@ internal class BrowserController(private var activity: BrowserActivity) {
         launchConfig = config
         configSignature = config.signature()
         try {
-            privacyIdentity = BrowserIdentity.load(profileDirectory(config.profileId), config.profileId)
+            // Validate/preserve legacy identity state, but do not expose its synthetic
+            // hardware or UA. Native Gecko owns identity in documents and workers.
+            BrowserIdentity.load(profileDirectory(config.profileId), config.profileId)
             libraryStore = BrowserLibraryStore(profileDirectory(config.profileId), config.profileId)
             library = libraryStore?.load() ?: BrowserLibrary(
                 bookmarks = preferences.getStringSet("bookmarks_${config.profileId}", emptySet()).orEmpty()
@@ -320,7 +321,6 @@ internal class BrowserController(private var activity: BrowserActivity) {
         val settingsBuilder = GeckoSessionSettings.Builder()
             .usePrivateMode(privateMode)
             .useTrackingProtection(true)
-            .userAgentOverride(checkNotNull(privacyIdentity).userAgent)
         // Private mode is not a substitute for a profile's storage context.
         settingsBuilder.contextId(profileId)
         val session = GeckoSession(settingsBuilder.build())
@@ -330,6 +330,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
         tab.restorePending = restoreLazily && initialUri.isNotBlank() && initialUri != "about:blank"
         session.setContentDelegate(object : GeckoSession.ContentDelegate {
             override fun onTitleChange(session: GeckoSession, title: String?) {
+                if (!isLiveTab(tab)) return
                 tab.title = title?.takeIf(String::isNotBlank) ?: if (tab.privateMode) "تبويب خاص" else "تبويب جديد"
                 if (!tab.privateMode) {
                     library = library.copy(
@@ -351,7 +352,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 session: GeckoSession,
                 request: GeckoSession.NavigationDelegate.LoadRequest,
             ): GeckoResult<AllowOrDeny> {
-                if (connectionReady && BrowserPolicy.allowsNavigation(request.uri)) {
+                if (isLiveTab(tab) && connectionReady && BrowserPolicy.allowsNavigation(request.uri)) {
                     return GeckoResult.fromValue(AllowOrDeny.ALLOW)
                 }
                 tab.loading = false
@@ -364,6 +365,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
                 hasUserGesture: Boolean,
             ) {
+                if (!isLiveTab(tab)) return
                 tab.uri = url.orEmpty()
                 persistLibrary()
             }
@@ -377,6 +379,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
             }
 
             override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {
+                if (!isLiveTab(tab)) return null
                 tab.loading = false
                 tab.secureConnection = false
                 val destinationHost = runCatching { uri?.let { Uri.parse(it).host } }.getOrNull()
@@ -391,7 +394,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
             }
 
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
-                if (!connectionReady) return null
+                if (!isLiveTab(tab) || !connectionReady) return null
                 val safeUri = uri.ifBlank { "about:blank" }
                 if (!BrowserPolicy.allowsNavigation(safeUri)) return null
                 // Gecko opens and loads this session itself. Returning an open session
@@ -402,6 +405,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
         })
         session.setProgressDelegate(object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
+                if (!isLiveTab(tab)) return
                 tab.loading = true
                 tab.secureConnection = false
                 tab.uri = url
@@ -409,6 +413,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
+                if (!isLiveTab(tab)) return
                 tab.loading = false
                 if (success) recordVisit(tab.uri, tab.title, tab.privateMode, tab.profileId)
             }
@@ -417,6 +422,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 session: GeckoSession,
                 securityInfo: GeckoSession.ProgressDelegate.SecurityInformation,
             ) {
+                if (!isLiveTab(tab)) return
                 val loaded = GeckoSession.ProgressDelegate.SecurityInformation.CONTENT_LOADED
                 tab.secureConnection = securityInfo.isSecure && !securityInfo.isException &&
                     securityInfo.mixedModeActive != loaded && securityInfo.mixedModePassive != loaded
@@ -663,11 +669,16 @@ internal class BrowserController(private var activity: BrowserActivity) {
     fun attach(activity: BrowserActivity) { this.activity = activity }
 
     fun setActive(active: Boolean) {
+        if (!active) tabs.forEach { it.cancelPermission?.invoke() }
         selectedTab?.takeIf { it.session.isOpen }?.session?.setActive(active)
         if (!active) persistLibrary(immediate = true)
     }
 
+    private fun isLiveTab(tab: BrowserTab): Boolean =
+        privacyReady && tab.profileId == activeProfileId && tabs.any { it === tab }
+
     private fun markCrashed(tab: BrowserTab) {
+        if (!isLiveTab(tab)) return
         tab.cancelPermission?.invoke()
         tab.crashed = true
         tab.secureConnection = false
@@ -696,6 +707,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
     ): GeckoResult<Int> {
         val deny = GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
         val allow = GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+        if (!isLiveTab(tab) || !connectionReady) return GeckoResult.fromValue(deny)
         if (permission.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE) {
             return GeckoResult.fromValue(allow)
         }
@@ -703,7 +715,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
             GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS,
             GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE,
         )
-        if (!storageRequest || tab.id != selectedTabId || activity.isFinishing || activity.isDestroyed) {
+        if (!storageRequest || !isLiveTab(tab) || !connectionReady ||
+            tab.id != selectedTabId || activity.isFinishing || activity.isDestroyed) {
             return GeckoResult.fromValue(deny)
         }
         tab.cancelPermission?.invoke()
@@ -726,7 +739,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 else "$host يطلب الاحتفاظ ببيانات الموقع داخل هذا الملف.",
             )
             .setPositiveButton("السماح") { _, _ ->
-                complete(if (tab.id == selectedTabId && tab.uri == originAtPrompt && connectionReady) allow else deny)
+                complete(if (isLiveTab(tab) && tab.id == selectedTabId &&
+                    tab.uri == originAtPrompt && connectionReady) allow else deny)
             }
             .setNegativeButton("رفض") { _, _ -> complete(deny) }
             .setOnDismissListener { complete(deny) }
@@ -749,6 +763,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 session: GeckoSession,
                 prompt: GeckoSession.PromptDelegate.AuthPrompt,
             ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
+                if (!isLiveTab(tabs.firstOrNull { it.session === session } ?: return null)) return null
                 val flags = prompt.authOptions.flags
                 val isProxyPrompt = flags and GeckoSession.PromptDelegate.AuthPrompt.AuthOptions.Flags.PROXY != 0
                 if (!isProxyPrompt || config.mode != "profile" || config.proxyUsername.isBlank() && config.proxyPassword.isBlank()) return null
@@ -772,7 +787,6 @@ internal class BrowserController(private var activity: BrowserActivity) {
 
     private fun initializePrivacyEnvironment(config: BrowserLaunchConfig) {
         val currentRuntime = checkNotNull(runtime)
-        val identity = checkNotNull(privacyIdentity)
         privacyReady = false
         privacyStartupFailed = false
         var startupStage = "install"
@@ -804,16 +818,6 @@ internal class BrowserController(private var activity: BrowserActivity) {
                         org.json.JSONObject()
                             // Content-script protocol is independent of persisted identity migrations.
                             .put("version", 1)
-                            .put("identityVersion", BrowserIdentity.VERSION)
-                            .put("seed", identity.seed)
-                            .put("userAgent", identity.userAgent)
-                            .put("appVersion", identity.appVersion)
-                            .put("platform", identity.platform)
-                            .put("vendor", identity.vendor)
-                            .put("renderer", identity.renderer)
-                            .put("width", identity.width)
-                            .put("height", identity.height)
-                            .put("pixelRatio", identity.pixelRatio)
                             .put("locationEnabled", config.mode in setOf("profile", "direct"))
                             .put("locationMode", config.locationMode)
                             .put("latitude", config.latitude.toDoubleOrNull() ?: org.json.JSONObject.NULL)
@@ -923,16 +927,13 @@ internal class BrowserController(private var activity: BrowserActivity) {
             )
         }
         val safeTimeZone = BrowserEnvironment.proxyTimeZone(config.timeZone)
-        val identity = checkNotNull(privacyIdentity)
         // GeckoView applies this environment map to its runtime; never call Android's TimeZone.setDefault().
         val yaml = (
             listOf(
                 "env:",
                 "  TZ: ${yamlString(safeTimeZone)}",
                 "prefs:",
-                "  general.useragent.override: ${yamlString(identity.userAgent)}",
-                "  general.appversion.override: ${yamlString(identity.appVersion)}",
-                "  general.platform.override: ${yamlString(identity.platform)}",
+                // No UA/platform overrides: HTTP, documents and workers use native Gecko values.
                 "  intl.accept_languages: ${yamlString(safeLanguage)}",
                 // Modern cookie partitioning replaces legacy FPI, which breaks SSO.
                 "  privacy.firstparty.isolate: false",
@@ -1038,6 +1039,7 @@ class BrowserActivity : ComponentActivity() {
                 val directory = File(noBackupFilesDir, "browser-profiles/$key")
                 check(!directory.exists() || directory.deleteRecursively())
                 check(getSharedPreferences("kun_browser_$key", 0).edit().clear().commit())
+                BrowserLibraryKeys.delete(id)
             }
             runOnUiThread {
                 android.widget.Toast.makeText(

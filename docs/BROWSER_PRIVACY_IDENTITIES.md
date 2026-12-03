@@ -1,5 +1,8 @@
 # Per-profile privacy identities (v1 historical design)
 
+> Current builds use [native fingerprint protection and encrypted profile libraries](BROWSER_NATIVE_PRIVACY_AND_ISOLATION.md);
+> the synthetic values described here are no longer applied to web browsing.
+
 > Superseded for new builds by [the interface and privacy update](BROWSER_INTERFACE_AND_PRIVACY_UPDATE.md).
 > Identity v2 retains the v1 seed/device selection, but removes the unique UA
 > build suffix and validates/migrates saved v1 state. The document below records

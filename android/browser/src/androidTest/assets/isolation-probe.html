@@ -1,0 +1,100 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KUN local isolation probe</title>
+<body>PROBE_RUNNING</body>
+<script>
+"use strict";
+(async () => {
+  const args = new URLSearchParams(location.search);
+  const mode = args.get("mode");
+  const expected = args.get("owner") || "";
+  const stage = name => { document.body.textContent = "KUN_PROBE_STAGE: " + name; };
+  const fail = message => { throw new Error(message); };
+  const request = req => new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  stage("IndexedDB open");
+  const opened = indexedDB.open("kun-isolation-probe", 1);
+  opened.onupgradeneeded = () => opened.result.createObjectStore("values");
+  const db = await request(opened);
+  const transaction = (write, value) => new Promise((resolve, reject) => {
+    const tx = db.transaction("values", write ? "readwrite" : "readonly");
+    const req = write ? tx.objectStore("values").put(value, "owner") : tx.objectStore("values").get("owner");
+    let result;
+    req.onsuccess = () => { result = req.result; };
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+  if (mode === "write") {
+    // A session cookie is not required to survive an engine-process restart.
+    // Use an explicitly persistent cookie to test returning-profile persistence.
+    document.cookie = "kunOwner=" + expected + "; Max-Age=86400; Path=/; SameSite=Lax";
+    document.cookie = "kunSession=" + expected + "; Path=/; SameSite=Lax";
+    localStorage.setItem("owner", expected);
+    sessionStorage.setItem("owner", expected);
+    await transaction(true, expected);
+    stage("CacheStorage write");
+    const cache = await caches.open("kun-isolation-probe");
+    await cache.put("/owner-marker", new Response(expected));
+    stage("ServiceWorker register");
+    await navigator.serviceWorker.register("/sw.js");
+    stage("ServiceWorker ready");
+    await navigator.serviceWorker.ready;
+  } else {
+    const cookie = document.cookie.split("; ").find(c => c.startsWith("kunOwner="));
+    const owner = cookie ? cookie.substring("kunOwner=".length) : "";
+    if (owner !== expected) fail("persistent cookie isolation: expected " + expected + ", got " + owner);
+    if (document.cookie.split("; ").some(c => c.startsWith("kunSession=")))
+      fail("session cookie survived process restart");
+    if ((localStorage.getItem("owner") || "") !== expected) fail("localStorage isolation");
+    if (((await transaction(false)) || "") !== expected) fail("IndexedDB isolation");
+    const response = await caches.match("/owner-marker");
+    if ((response ? await response.text() : "") !== expected) fail("CacheStorage isolation");
+    const registrations = await navigator.serviceWorker.getRegistrations();
+    if (registrations.length !== (expected ? 1 : 0)) fail("ServiceWorker isolation");
+    // These reads run after the previous profile process was terminated.
+    if (sessionStorage.getItem("owner") !== null) fail("sessionStorage survived process restart");
+  }
+  db.close();
+
+  stage("Worker identity");
+  const httpUA = __HTTP_UA__;
+  if (navigator.userAgent !== httpUA) fail("HTTP/document UA mismatch");
+  const worker = new Worker(URL.createObjectURL(new Blob([
+    "postMessage({ua:navigator.userAgent,platform:navigator.platform,language:navigator.language})"
+  ], { type: "text/javascript" })));
+  const workerState = await new Promise((resolve, reject) => {
+    worker.onmessage = event => resolve(event.data);
+    worker.onerror = reject;
+  });
+  worker.terminate();
+  if (workerState.ua !== navigator.userAgent || workerState.platform !== navigator.platform ||
+      workerState.language !== navigator.language) fail("document/worker identity mismatch");
+  stage("Iframe identity");
+  const frame = document.createElement("iframe");
+  const frameState = new Promise(resolve => addEventListener("message", function receive(event) {
+    if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+    removeEventListener("message", receive);
+    resolve(event.data);
+  }));
+  frame.src = "/frame";
+  document.body.appendChild(frame);
+  const child = await frameState;
+  if (child.ua !== navigator.userAgent || child.dpr !== devicePixelRatio ||
+      child.width !== screen.width) fail("document/frame identity mismatch");
+  // CSS viewport sizes may be fractional while innerWidth is rounded to an integer.
+  if (!matchMedia("(min-width: " + (innerWidth - 1) + "px)").matches ||
+      !matchMedia("(max-width: " + (innerWidth + 1) + "px)").matches) fail("CSS viewport mismatch");
+  if (Object.prototype.hasOwnProperty.call(window, "kunProfileEnvironment")) fail("configuration exposed");
+  const result = "KUN_" + mode.toUpperCase() + "_" + (expected || "EMPTY") + "_OK";
+  document.body.textContent = result;
+  // Report completion over the tested origin, independent of Gecko's accessibility tree.
+  await fetch("/report?result=" + encodeURIComponent(result), { cache: "no-store" });
+})().catch(error => {
+  const result = "KUN_PROBE_FAIL: " + error.message;
+  document.body.textContent = result;
+  fetch("/report?result=" + encodeURIComponent(result), { cache: "no-store" }).catch(() => {});
+});
+</script>

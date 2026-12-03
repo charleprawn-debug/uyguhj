@@ -40,12 +40,22 @@ class BrowserRuntimeStartupTest {
             putExtra("kun.browser.profile_name", "اختبار المحرك الحقيقي")
             putExtra("kun.browser.location_mode", "off")
         }
-        context.startActivity(launch)
         try {
-            val started = waitForBrowser(device, By.text("تصفّح بطريقتك."), 45_000)
+            // Do not reuse a runtime left by another instrumentation test/profile.
+            val launchFailed = java.util.concurrent.atomic.AtomicBoolean(false)
+            val started = ActivityScenario.launch<BrowserHomeActivity>(
+                Intent(context, BrowserHomeActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            ).use { portal ->
+                portal.onActivity { activity ->
+                    BrowserEngineLauncher.launch(activity, Intent(launch), onFailure = { launchFailed.set(true) })
+                }
+                waitForBrowser(device, By.text("تصفّح بطريقتك."), 60_000)
+            }
             device.takeScreenshot(File(screenshots, "engine-startup.png"))
             val details = device.findObjects(By.textContains("تعذّر")).joinToString(" | ") { it.text.orEmpty() }
             assertTrue("Production profile did not become ready: $details", started)
+            assertTrue("Initial engine process restart failed", !launchFailed.get())
             val address = device.findObject(By.clazz("android.widget.EditText"))
             address.click()
             address.text = "https://example.com/"

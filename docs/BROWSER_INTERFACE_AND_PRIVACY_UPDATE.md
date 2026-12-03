@@ -1,5 +1,9 @@
 # Browser interface and privacy update
 
+> The identity and library-storage sections below describe version 0.2.0.
+> For current native identity, encryption and isolation behavior, see
+> [version 0.3.0](BROWSER_NATIVE_PRIVACY_AND_ISOLATION.md).
+
 ## Interface
 
 - The address bar now has 4 dp vertical margins instead of 12 dp and a 48 dp
