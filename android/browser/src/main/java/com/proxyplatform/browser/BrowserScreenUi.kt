@@ -117,6 +117,9 @@ internal fun BrowserScreen(controller: BrowserController) {
                     onSubmit = { if (address.isNotBlank()) navigate(address) },
                     onRefresh = { if (tab?.loading == true) controller.stop() else controller.reload() },
                     onSecurity = { panel = "connection" },
+                    tabCount = controller.tabs.size,
+                    onTabs = { panel = "tabs" },
+                    onMenu = { panel = "menu" },
                 )
                 if (tab?.privateMode == true) {
                     Text("تبويب خاص · لا يُحفظ في السجل أو جلسة الاستعادة",
@@ -171,13 +174,14 @@ internal fun BrowserScreen(controller: BrowserController) {
                         }
                     }
                 }
-                BrowserNavigationDock(
+                if (home && !editing) BrowserNavigationDock(
                     home, tab?.canGoBack == true, tab?.canGoForward == true, controller.tabs.size,
                     controller.connectionReady, controller::goBack, controller::goForward,
                     controller::goHome, { panel = "tabs" }, { panel = "menu" },
                 )
             }
-            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp, start = 16.dp, end = 16.dp))
+            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter)
+                .padding(bottom = if (home && !editing) 88.dp else 12.dp, start = 16.dp, end = 16.dp))
         }
     }
 
@@ -279,6 +283,10 @@ internal fun BrowserScreen(controller: BrowserController) {
                         Text(controller.connectionLabel, fontWeight = FontWeight.SemiBold)
                         Text("${controller.languageLabel} · ${controller.timeZoneLabel}", color = colors.onSurfaceVariant)
                         Text(if (controller.directConnection)
+                            "WebRTC مباشر مع حجب مرشّحات الشبكة المحلية. قد تكشف اتصالات STUN/TURN عنوانك العام."
+                        else "WebRTC معطّل من محرك Gecko لمنع تجاوز البروكسي. المكالمات التي تعتمد عليه لن تعمل في هذا الوضع.",
+                            color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                        Text(if (controller.directConnection)
                             "هذا اتصال مباشر بلا بروكسي؛ قد يظهر عنوان اتصالك العام للمواقع."
                         else "إعدادات البروكسي معزولة لهذا الملف. هذه الواجهة لا تعني إجراء تدقيق لتسريبات الشبكة.",
                             color = if (controller.directConnection) colors.error else colors.onSurfaceVariant,
@@ -291,6 +299,15 @@ internal fun BrowserScreen(controller: BrowserController) {
                         verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         MenuRow(Icons.Default.Add, "تبويب جديد", enabled = controller.connectionReady) { addTab(false) }
                         MenuRow(Icons.Default.Lock, "تبويب خاص", "لا يُحفظ السجل أو التبويب", controller.connectionReady) { addTab(true) }
+                        MenuRow(Icons.Default.Home, "الصفحة الرئيسية", enabled = controller.connectionReady) {
+                            controller.goHome(); panel = null
+                        }
+                        MenuRow(Icons.AutoMirrored.Filled.ArrowBack, "رجوع", enabled = tab?.canGoBack == true) {
+                            controller.goBack(); panel = null
+                        }
+                        MenuRow(Icons.AutoMirrored.Filled.ArrowForward, "التالي", enabled = tab?.canGoForward == true) {
+                            controller.goForward(); panel = null
+                        }
                         val saved = controller.library.bookmarks.any { it.url == tab?.uri }
                         MenuRow(Icons.Default.Star, if (saved) "إزالة من المحفوظات" else "حفظ هذه الصفحة",
                             enabled = !home && controller.connectionReady) {
@@ -348,13 +365,14 @@ internal fun BrowserScreen(controller: BrowserController) {
 @Composable
 internal fun BrowserAddressBar(value: String, onValue: (String) -> Unit, onEditing: (Boolean) -> Unit,
                        editing: Boolean, home: Boolean, secure: Boolean, loading: Boolean,
-                       focus: FocusRequester, onSubmit: () -> Unit, onRefresh: () -> Unit, onSecurity: () -> Unit) {
+                       focus: FocusRequester, onSubmit: () -> Unit, onRefresh: () -> Unit, onSecurity: () -> Unit,
+                       tabCount: Int = 0, onTabs: () -> Unit = {}, onMenu: () -> Unit = {}) {
     val colors = MaterialTheme.colorScheme
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             color = colors.surfaceVariant, shape = RoundedCornerShape(22.dp),
             border = BorderStroke(1.dp, if (editing) colors.primary else colors.outlineVariant)) {
-            Row(Modifier.heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onSecurity) {
                     Icon(if (secure) Icons.Default.Lock else if (home) Icons.Default.Search else Icons.Default.Info,
                         if (secure) "عرض تفاصيل الاتصال المشفّر" else "عرض تفاصيل الاتصال",
@@ -363,6 +381,7 @@ internal fun BrowserAddressBar(value: String, onValue: (String) -> Unit, onEditi
                 BasicTextField(
                     value, onValue,
                     Modifier.weight(1f).heightIn(min = 48.dp).wrapContentHeight()
+                        .semantics { contentDescription = "شريط العنوان والبحث" }
                         .focusRequester(focus).onFocusChanged { onEditing(it.isFocused) },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface, textDirection = TextDirection.ContentOrLtr),
@@ -380,6 +399,19 @@ internal fun BrowserAddressBar(value: String, onValue: (String) -> Unit, onEditi
                     Icon(if (editing) Icons.AutoMirrored.Filled.ArrowForward else if (loading) Icons.Default.Close else Icons.Default.Refresh,
                         if (editing) "فتح العنوان أو البحث" else if (loading) "إيقاف التحميل" else "تحديث الصفحة",
                         tint = colors.primary, modifier = Modifier.size(21.dp))
+                }
+                if (!home && !editing) {
+                    IconButton(onClick = onTabs, modifier = Modifier.semantics {
+                        contentDescription = "التبويبات المفتوحة: $tabCount"
+                    }) {
+                        Surface(Modifier.size(24.dp), shape = RoundedCornerShape(6.dp),
+                            color = Color.Transparent, border = BorderStroke(1.5.dp, colors.onSurfaceVariant)) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(tabCount.toString(), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    IconButton(onClick = onMenu) { Icon(Icons.Default.MoreVert, "قائمة المتصفح") }
                 }
             }
         }
@@ -478,9 +510,12 @@ internal fun BrowserStartPage(state: BrowserStartState, onSearch: () -> Unit, on
 @Composable
 internal fun BrowserNavigationDock(home: Boolean, back: Boolean, forward: Boolean, count: Int, ready: Boolean,
                            onBack: () -> Unit, onForward: () -> Unit, onHome: () -> Unit, onTabs: () -> Unit, onMenu: () -> Unit) {
+    if (!home) return
     val colors = MaterialTheme.colorScheme
     Surface(color = colors.surface, border = BorderStroke(1.dp, colors.outlineVariant),
-        shape = RoundedCornerShape(26.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        shape = RoundedCornerShape(26.dp), modifier = Modifier.fillMaxWidth()
+            .semantics { contentDescription = "أدوات الصفحة الرئيسية" }
+            .padding(horizontal = 16.dp, vertical = 10.dp)) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Row(Modifier.fillMaxWidth().padding(vertical = 7.dp, horizontal = 5.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {

@@ -1,4 +1,12 @@
-# Per-profile privacy identities (v1)
+# Per-profile privacy identities (v1 historical design)
+
+> Superseded for new builds by [the interface and privacy update](BROWSER_INTERFACE_AND_PRIVACY_UPDATE.md).
+> Identity v2 retains the v1 seed/device selection, but removes the unique UA
+> build suffix and validates/migrates saved v1 state. The document below records
+> the original implementation; its unique-UA and frozen-v1-UA claims no longer
+> describe current behavior. Different profiles now intentionally share a
+> conventional Firefox Android UA. The engine and real-device limitations below
+> still apply.
 
 ## What the existing Canvas protection actually is
 
