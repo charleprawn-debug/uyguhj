@@ -291,3 +291,38 @@ test("refused native readiness unregisters the script and retries fail-closed", 
   assert.equal(removed, 1);
   assert.equal(retries.length, 1);
 });
+
+test("native startup retries are bounded and never enable unprotected browsing", async () => {
+  const retries = [], messages = [];
+  vm.runInNewContext(background, {
+    browser: { runtime: { sendNativeMessage: async (_, message) => {
+      messages.push(message.action);
+      throw new Error("native unavailable");
+    } } },
+    setTimeout: fn => retries.push(fn),
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  while (retries.length) {
+    assert.ok(messages.length <= 60, "retry loop exceeded its budget");
+    retries.shift()();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(messages.length, 60);
+  assert.equal(messages.includes("privacy-ready"), false);
+});
+
+test("content documents do not have native messaging permission", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(assets, "manifest.json"), "utf8"));
+  assert.equal(manifest.permissions.includes("nativeMessagingFromContent"), false);
+  assert.equal(manifest.permissions.includes("nativeMessaging"), true);
+});
+
+test("UA engine major stays aligned with the pinned GeckoView dependency", () => {
+  const root = path.join(__dirname, "..");
+  const gradle = fs.readFileSync(path.join(root, "build.gradle.kts"), "utf8");
+  const identity = fs.readFileSync(path.join(root, "src/main/java/com/proxyplatform/browser/BrowserIdentity.kt"), "utf8");
+  const engineMajor = /geckoview:geckoview:(\d+)\./.exec(gradle)?.[1];
+  const uaMajor = /GECKO_MAJOR = (\d+)/.exec(identity)?.[1];
+  assert.ok(engineMajor);
+  assert.equal(uaMajor, engineMajor);
+});

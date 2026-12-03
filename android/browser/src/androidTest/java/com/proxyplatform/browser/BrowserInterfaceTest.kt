@@ -75,6 +75,54 @@ class BrowserInterfaceTest {
         screenshot("home-light")
     }
 
+    @Test fun resultPageHasTopActionsWithoutBottomDock() {
+        var opened = ""
+        compose.setContent {
+            val focus = remember { FocusRequester() }
+            BrowserTheme("dark") {
+                Column {
+                    BrowserAddressBar("https://example.com/", {}, {}, false, false,
+                        true, false, focus, {}, {}, {}, tabCount = 2,
+                        onTabs = { opened = "tabs" }, onMenu = { opened = "menu" })
+                    BrowserNavigationDock(false, true, false, 2, true, {}, {}, {}, {}, {})
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("أدوات الصفحة الرئيسية").assertDoesNotExist()
+        compose.onNodeWithContentDescription("شريط العنوان والبحث").assertIsDisplayed()
+        compose.onNodeWithContentDescription("التبويبات المفتوحة: 2").performClick()
+        compose.runOnIdle { assertEquals("tabs", opened) }
+        compose.onNodeWithContentDescription("قائمة المتصفح").performClick()
+        compose.runOnIdle { assertEquals("menu", opened) }
+        screenshot("result-toolbar-dark")
+    }
+
+    @Test fun returningHomeRestoresTheDock() {
+        var home by mutableStateOf(false)
+        compose.setContent {
+            BrowserTheme("light") {
+                BrowserNavigationDock(home, false, false, 1, true, {}, {}, {}, {}, {})
+            }
+        }
+        compose.onNodeWithContentDescription("أدوات الصفحة الرئيسية").assertDoesNotExist()
+        compose.runOnIdle { home = true }
+        compose.onNodeWithContentDescription("أدوات الصفحة الرئيسية").assertIsDisplayed()
+    }
+
+    @Test fun editingKeepsTheAddressFieldAndSubmitActionAvailable() {
+        compose.setContent {
+            val focus = remember { FocusRequester() }
+            BrowserTheme("light") {
+                BrowserAddressBar("بحث جديد", {}, {}, true, false, false, false,
+                    focus, {}, {}, {}, tabCount = 2)
+            }
+        }
+        compose.onNodeWithContentDescription("شريط العنوان والبحث").assertIsDisplayed()
+        compose.onNodeWithContentDescription("فتح العنوان أو البحث").assertIsDisplayed()
+        compose.onNodeWithContentDescription("قائمة المتصفح").assertDoesNotExist()
+        compose.onNodeWithContentDescription("التبويبات المفتوحة: 2").assertDoesNotExist()
+    }
+
     @Test fun loginFormAcceptsInputWithoutSendingIt() {
         var email = ""
         var password = ""

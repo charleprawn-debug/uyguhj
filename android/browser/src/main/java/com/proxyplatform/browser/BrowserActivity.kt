@@ -506,7 +506,13 @@ internal class BrowserController(private var activity: BrowserActivity) {
     fun goHome() {
         selectedTab?.let { tab ->
             if (ensureSessionOpen(tab)) {
+                tab.session.stop()
+                tab.restorePending = false
                 tab.errorMessage = null
+                tab.uri = "about:blank"
+                tab.title = "تبويب جديد"
+                tab.loading = false
+                tab.secureConnection = false
                 tab.session.loadUri("about:blank")
             }
         }
@@ -788,13 +794,17 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 message: Any,
                 sender: WebExtension.MessageSender,
             ): GeckoResult<Any>? {
-                if (nativeApp != "kun.browser") return null
+                // Profile configuration/acknowledgments belong to the extension's
+                // background only, never a document-bound content-script sender.
+                if (nativeApp != "kun.browser" || sender.session != null) return null
                 return when ((message as? org.json.JSONObject)?.optString("action")) {
                     "profile-environment" -> {
                         stage("registration")
                         privacyReply(
                         org.json.JSONObject()
-                            .put("version", BrowserIdentity.VERSION)
+                            // Content-script protocol is independent of persisted identity migrations.
+                            .put("version", 1)
+                            .put("identityVersion", BrowserIdentity.VERSION)
                             .put("seed", identity.seed)
                             .put("userAgent", identity.userAgent)
                             .put("appVersion", identity.appVersion)
@@ -875,7 +885,6 @@ internal class BrowserController(private var activity: BrowserActivity) {
         val proxyPrefs = if (config.mode == "direct") {
             listOf(
                 "network.proxy.type: 0",
-                "media.peerconnection.ice.proxy_only: false",
             )
         } else if (config.connectionReady && config.mode == "profile" && config.proxyProtocol == "http") {
             val host = yamlString(config.proxyHost)
@@ -886,8 +895,6 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 "network.proxy.ssl: $host",
                 "network.proxy.ssl_port: ${config.localPort}",
                 "network.proxy.share_proxy_settings: true",
-                "network.proxy.failover_direct: false",
-                "media.peerconnection.ice.proxy_only: true",
             )
         } else if (config.connectionReady && config.mode == "profile" && config.proxyProtocol == "socks5") {
             require(socks5BridgePort in 1..65535) { "تعذّر تشغيل وسيط SOCKS5 المحلي." }
@@ -897,8 +904,6 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 "network.proxy.socks_port: $socks5BridgePort",
                 "network.proxy.socks_version: 5",
                 "network.proxy.socks_remote_dns: true",
-                "network.proxy.failover_direct: false",
-                "media.peerconnection.ice.proxy_only: true",
             )
         } else if (config.connectionReady) {
             listOf(
@@ -907,8 +912,6 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 "network.proxy.socks_port: ${config.localPort}",
                 "network.proxy.socks_version: 5",
                 "network.proxy.socks_remote_dns: true",
-                "network.proxy.failover_direct: false",
-                "media.peerconnection.ice.proxy_only: true",
             )
         } else {
             listOf(
@@ -917,8 +920,6 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 "network.proxy.socks_port: 1",
                 "network.proxy.socks_version: 5",
                 "network.proxy.socks_remote_dns: true",
-                "network.proxy.failover_direct: false",
-                "media.peerconnection.ice.proxy_only: true",
             )
         }
         val safeTimeZone = BrowserEnvironment.proxyTimeZone(config.timeZone)
@@ -938,18 +939,12 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 "  browser.cache.disk.parent_directory: ${yamlString(File(directory, "cache").absolutePath)}",
                 "  network.proxy.no_proxies_on: \"\"",
                 "  network.proxy.allow_hijacking_localhost: true",
-                "  network.dns.disablePrefetch: true",
-                "  network.prefetch-next: false",
                 "  network.http.speculative-parallel-limit: 0",
                 "  network.trr.mode: 5",
-                "  media.peerconnection.enabled: ${config.mode == "direct"}",
-                // Proxied modes disable the engine API entirely. In explicit direct mode,
-                // also suppress host candidates; public STUN/TURN traffic is still direct.
-                "  media.peerconnection.ice.no_host: true",
-                "  media.peerconnection.ice.default_address_only: true",
                 "  security.mixed_content.block_active_content: true",
                 "  signon.rememberSignons: false",
-            ) + proxyPrefs.map { "  $it" }
+            ) + proxyPrefs.map { "  $it" } +
+                BrowserNetworkPolicy.preferences(config.mode).map { (name, value) -> "  $name: $value" }
         ).joinToString("\n", postfix = "\n")
         file.writeText(yaml)
         return file

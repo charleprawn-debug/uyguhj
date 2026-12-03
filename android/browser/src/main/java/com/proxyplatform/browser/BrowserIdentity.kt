@@ -5,8 +5,8 @@ import java.security.MessageDigest
 import java.util.Properties
 
 /**
- * Versioned, deterministic profile identity. V1's derivation must not change:
- * introduce a new opt-in version if the device catalog ever needs updating.
+ * Versioned, deterministic profile identity. V2 removes the identifying build
+ * suffix from the UA without rotating the profile seed or device selection.
  * These are synthetic privacy values, not independent physical devices.
  */
 internal data class BrowserIdentity(
@@ -22,7 +22,9 @@ internal data class BrowserIdentity(
     val platform: String get() = "Linux armv8l"
 
     companion object {
-        const val VERSION = 1
+        const val VERSION = 2
+        // Must match the pinned GeckoView dependency; never claim a different engine.
+        private const val GECKO_MAJOR = 157
 
         private data class Device(
             val android: Int, val model: String, val build: String,
@@ -43,12 +45,11 @@ internal data class BrowserIdentity(
             require(profileId.isNotBlank() && profileId.length <= 256)
             val seed = digest("kun/privacy/v1/$profileId")
             val device = devices[seed.take(8).toLong(16).rem(devices.size).toInt()]
-            // A synthetic build suffix differentiates UAs without exposing the raw profile ID.
-            // Firefox/Gecko/rv remain aligned with the pinned GeckoView major version.
-            val build = "${device.build}.${digest("ua/$seed").take(16)}"
             return BrowserIdentity(
                 seed,
-                "Mozilla/5.0 (Android ${device.android}; Mobile; ${device.model} Build/$build; rv:157.0) Gecko/157.0 Firefox/157.0",
+                // A UA is a compatibility identifier, not a per-profile tracking ID.
+                // Use Firefox Android syntax; do not claim Chromium or expose model/build.
+                "Mozilla/5.0 (Android ${device.android}; Mobile; rv:$GECKO_MAJOR.0) Gecko/$GECKO_MAJOR.0 Firefox/$GECKO_MAJOR.0",
                 device.vendor, device.renderer, device.width, device.height, device.ratio,
             )
         }
@@ -56,7 +57,7 @@ internal data class BrowserIdentity(
         /** Commit before starting Gecko. Missing/corrupt state must never trigger random rotation. */
         fun load(directory: File, profileId: String): BrowserIdentity {
             val identity = derive(profileId)
-            val file = File(directory, "privacy-identity-v1.properties")
+            val file = File(directory, "privacy-identity-v2.properties")
             if (file.exists()) {
                 val saved = Properties().apply { file.inputStream().use { load(it) } }
                 check(saved.getProperty("version") == VERSION.toString() &&
@@ -65,16 +66,36 @@ internal data class BrowserIdentity(
                     "تعذّر التحقق من هوية خصوصية الملف؛ لم يتم تغييرها."
                 }
             } else {
+                // Validate legacy state before migrating. Never silently repair corruption
+                // or rotate an identity, and leave v1 intact for rollback compatibility.
+                val legacyFile = File(directory, "privacy-identity-v1.properties")
+                if (legacyFile.exists()) {
+                    val saved = Properties().apply { legacyFile.inputStream().use { load(it) } }
+                    check(saved.getProperty("version") == "1" &&
+                        saved.getProperty("seed") == identity.seed &&
+                        saved.getProperty("userAgent") == legacyUserAgent(identity.seed)) {
+                        "تعذّر التحقق من هوية خصوصية الملف القديمة؛ لم يتم تغييرها."
+                    }
+                }
                 val saved = Properties().apply {
                     setProperty("version", VERSION.toString())
                     setProperty("seed", identity.seed)
                     setProperty("userAgent", identity.userAgent)
                 }
-                val temporary = File(directory, "privacy-identity-v1.tmp")
-                temporary.outputStream().use { saved.store(it, "KUN profile privacy identity v1") }
+                val temporary = File(directory, "privacy-identity-v2.tmp")
+                java.io.FileOutputStream(temporary).use {
+                    saved.store(it, "KUN profile privacy identity v2")
+                    it.fd.sync()
+                }
                 check(temporary.renameTo(file)) { "تعذّر حفظ هوية خصوصية الملف." }
             }
             return identity
+        }
+
+        private fun legacyUserAgent(seed: String): String {
+            val device = devices[seed.take(8).toLong(16).rem(devices.size).toInt()]
+            val build = "${device.build}.${digest("ua/$seed").take(16)}"
+            return "Mozilla/5.0 (Android ${device.android}; Mobile; ${device.model} Build/$build; rv:157.0) Gecko/157.0 Firefox/157.0"
         }
 
         private fun digest(value: String): String =

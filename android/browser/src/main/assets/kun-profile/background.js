@@ -3,9 +3,12 @@
 let registration;
 let initializing = false;
 let initialized = false;
+let attempts = 0;
+const MAX_ATTEMPTS = 60;
 
 async function initializeProfile() {
-  if (initializing || initialized) return;
+  if (initializing || initialized || attempts >= MAX_ATTEMPTS) return;
+  attempts++;
   initializing = true;
   let stage = "configuration";
   try {
@@ -38,7 +41,7 @@ async function initializeProfile() {
       await registration.unregister().catch(() => {});
       registration = undefined;
     }
-    setTimeout(initializeProfile, 250);
+    if (attempts < MAX_ATTEMPTS) setTimeout(initializeProfile, 250);
   } finally {
     initializing = false;
   }
