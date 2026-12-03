@@ -150,7 +150,7 @@ class BrowserInterfaceTest {
             assertTrue(!submitted)
         }
         compose.runOnIdle { keyboard?.hide() }
-        compose.onNodeWithText("KUN Browser").performScrollTo()
+        compose.onNodeWithText("Priva").performScrollTo().assertIsDisplayed()
         compose.onRoot().performTouchInput { swipeDown() }
         screenshot("account-dark")
     }
