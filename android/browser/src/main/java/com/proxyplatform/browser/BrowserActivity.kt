@@ -907,7 +907,6 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 "network.proxy.socks: \"127.0.0.1\"",
                 "network.proxy.socks_port: $socks5BridgePort",
                 "network.proxy.socks_version: 5",
-                "network.proxy.socks_remote_dns: true",
             )
         } else if (config.connectionReady) {
             listOf(
@@ -915,7 +914,6 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 "network.proxy.socks: \"127.0.0.1\"",
                 "network.proxy.socks_port: ${config.localPort}",
                 "network.proxy.socks_version: 5",
-                "network.proxy.socks_remote_dns: true",
             )
         } else {
             listOf(
@@ -923,7 +921,6 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 "network.proxy.socks: \"127.0.0.1\"",
                 "network.proxy.socks_port: 1",
                 "network.proxy.socks_version: 5",
-                "network.proxy.socks_remote_dns: true",
             )
         }
         val safeTimeZone = BrowserEnvironment.proxyTimeZone(config.timeZone)
@@ -944,7 +941,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 "  network.trr.mode: 5",
                 "  security.mixed_content.block_active_content: true",
                 "  signon.rememberSignons: false",
-            ) + proxyPrefs.map { "  $it" } +
+            ) + BrowserNetworkPolicy.proxyPreferences(proxyPrefs).map { "  $it" } +
                 BrowserNetworkPolicy.preferences(config.mode).map { (name, value) -> "  $name: $value" }
         ).joinToString("\n", postfix = "\n")
         file.writeText(yaml)
