@@ -28,6 +28,18 @@ class BrowserProfileIsolationTest {
     private val context = instrumentation.targetContext
     private val device = UiDevice.getInstance(instrumentation)
 
+    private fun waitForHome(timeout: Long): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeout
+        while (SystemClock.elapsedRealtime() < deadline) {
+            // Same headless-launcher workaround as BrowserRuntimeStartupTest.
+            // Never dismiss a crash/ANR from the browser under test.
+            if (device.hasObject(By.text("Quickstep isn't responding")))
+                device.findObject(By.text("Close app"))?.click()
+            if (device.wait(Until.hasObject(By.textContains("تصفّح بطريقتك.")), 1_000)) return true
+        }
+        return false
+    }
+
     private fun startProfile(id: String) {
         val failed = AtomicBoolean(false)
         ActivityScenario.launch<BrowserHomeActivity>(Intent(context, BrowserHomeActivity::class.java)
@@ -42,7 +54,13 @@ class BrowserProfileIsolationTest {
                 }
                 BrowserEngineLauncher.launch(activity, intent, onFailure = { failed.set(true) })
             }
-            assertTrue("Profile did not start", device.wait(Until.hasObject(By.text("تصفّح بطريقتك.")), 60_000))
+            val started = waitForHome(60_000)
+            if (!started) {
+                val screenshots = File(context.getExternalFilesDir(null), "ui-screenshots").apply { mkdirs() }
+                device.takeScreenshot(File(screenshots, "isolation-startup-$id.png"))
+                device.dumpWindowHierarchy(File(screenshots, "isolation-startup-$id.xml"))
+            }
+            assertTrue("Profile did not start: $id", started)
             assertTrue("Engine process failed to restart", !failed.get())
         }
     }
@@ -79,7 +97,7 @@ class BrowserProfileIsolationTest {
         val home = device.wait(Until.findObject(By.text("الرئيسية")), 10_000)
         assertTrue("Menu home action is missing", home != null)
         home.click()
-        assertTrue(device.wait(Until.hasObject(By.text("تصفّح بطريقتك.")), 10_000))
+        assertTrue(waitForHome(10_000))
     }
 
     @Test fun profileAAndBAreSeparatedAndNativeIdentityIsCoherent() {
