@@ -13,7 +13,37 @@ class BrowserNetworkPolicyTest {
             assertEquals(true, prefs["media.peerconnection.ice.proxy_only"])
             assertEquals(false, prefs["network.http.http3.enable"])
             assertEquals(false, prefs["network.proxy.failover_direct"])
+            assertEquals(false, prefs["network.proxy.allow_bypass"])
         }
+    }
+
+    @Test fun socksDnsUsesBothModernAndLegacyExplicitPreferences() {
+        for (mode in listOf("profile", "vpn", "advanced", "", "invalid")) {
+            val prefs = BrowserNetworkPolicy.preferences(mode)
+            assertTrue(prefs.getValue("network.proxy.socks5_remote_dns"))
+            assertTrue(prefs.getValue("network.proxy.socks_remote_dns"))
+        }
+    }
+
+    @Test fun protocolChangesResetPersistedProxyEndpointsAndPac() {
+        val resets = BrowserNetworkPolicy.resetProxyPreferences()
+        for (protocol in listOf("http", "ssl", "socks")) {
+            assertTrue(resets.contains("network.proxy.$protocol: \"\""))
+            assertTrue(resets.contains("network.proxy.${protocol}_port: 0"))
+        }
+        assertTrue(resets.contains("network.proxy.autoconfig_url: \"\""))
+        assertTrue(resets.contains("network.proxy.share_proxy_settings: false"))
+        assertFalse(resets.any { it.startsWith("network.proxy.type:") })
+    }
+
+    @Test fun selectedProxyOverridesResetsWithoutDuplicateYamlKeys() {
+        val prefs = BrowserNetworkPolicy.proxyPreferences(listOf(
+            "network.proxy.type: 1", "network.proxy.http: \"127.0.0.1\"", "network.proxy.http_port: 8080",
+        ))
+        assertTrue(prefs.contains("network.proxy.http: \"127.0.0.1\""))
+        assertTrue(prefs.contains("network.proxy.http_port: 8080"))
+        assertTrue(prefs.contains("network.proxy.socks: \"\""))
+        assertEquals(prefs.size, prefs.map { it.substringBefore(':') }.distinct().size)
     }
 
     @Test fun directModePreservesRealWebRtcWithoutFabricatingCandidates() {

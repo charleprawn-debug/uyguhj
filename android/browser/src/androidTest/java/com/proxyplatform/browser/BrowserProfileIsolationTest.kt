@@ -40,14 +40,27 @@ class BrowserProfileIsolationTest {
         return false
     }
 
-    private fun startProfile(id: String) {
+    private fun leaveTestProfile() {
+        // Complete the portal transition before returning to JUnit. An async
+        // startActivity here can destroy the NEXT test's ActivityScenario.
+        ActivityScenario.launch<BrowserHomeActivity>(Intent(context, BrowserHomeActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)).use { }
+        instrumentation.waitForIdleSync()
+    }
+
+    private fun startProfile(id: String, httpProxyPort: Int? = null) {
         val failed = AtomicBoolean(false)
         ActivityScenario.launch<BrowserHomeActivity>(Intent(context, BrowserHomeActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)).use { portal ->
             portal.onActivity { activity ->
                 val intent = Intent(activity, BrowserActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    putExtra("kun.browser.proxy_mode", "direct")
+                    putExtra("kun.browser.proxy_mode", if (httpProxyPort == null) "direct" else "profile")
+                    if (httpProxyPort != null) {
+                        putExtra("kun.browser.proxy_protocol", "http")
+                        putExtra("kun.browser.proxy_host", "127.0.0.1")
+                        putExtra("kun.browser.local_port", httpProxyPort)
+                    }
                     putExtra(EXTRA_PROFILE_ID, id)
                     putExtra("kun.browser.profile_name", "اختبار عزل محلي")
                     putExtra("kun.browser.location_mode", "off")
@@ -65,7 +78,7 @@ class BrowserProfileIsolationTest {
         }
     }
 
-    private fun probe(server: ProbeServer, url: String, expected: String) {
+    private fun navigate(url: String) {
         // A Compose description can address the semantics wrapper, which cannot
         // perform ACTION_SET_TEXT. Select and verify the actual editable node.
         val address = device.wait(Until.findObject(By.clazz("android.widget.EditText")), 10_000)
@@ -79,6 +92,10 @@ class BrowserProfileIsolationTest {
         val submit = device.wait(Until.findObject(By.desc("فتح العنوان أو البحث")), 10_000)
         assertTrue("Address submit action is missing", submit != null)
         submit.click()
+    }
+
+    private fun probe(server: ProbeServer, url: String, expected: String) {
+        navigate(url)
         // Gecko's accessibility may merge text/newlines or defer its virtual tree.
         // Wait for the actual page script's same-origin report after ALL assertions.
         val deadline = SystemClock.elapsedRealtime() + 40_000
@@ -90,6 +107,78 @@ class BrowserProfileIsolationTest {
         device.takeScreenshot(File(screenshots, "$expected.png"))
         val reason = server.results.joinToString()
         assertTrue("Local storage/identity probe failed: $expected $reason", ok)
+    }
+
+    @Test fun stoppedHttpProxyDoesNotFallBackToDirectEvenForLoopback() {
+        val origin = RecordingHttpServer()
+        val proxy = RecordingHttpServer()
+        try {
+            startProfile("proxy-failure-${UUID.randomUUID()}", proxy.port)
+            val target = "http://127.0.0.1:${origin.port}"
+            navigate("$target/through-proxy")
+            val deadline = SystemClock.elapsedRealtime() + 30_000
+            while (proxy.requests.none { it.contains("$target/through-proxy") } &&
+                SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(100)
+            assertTrue("Positive control: Gecko did not use the selected HTTP proxy",
+                proxy.requests.any { it.contains("$target/through-proxy") })
+            assertTrue("Loopback origin was contacted outside the proxy", origin.requests.isEmpty())
+            proxy.close()
+            navigate("$target/after-proxy-stopped")
+            assertTrue("A stopped proxy must surface a native connection error",
+                device.wait(Until.hasObject(By.textContains("رفض خادم البروكسي الاتصال")), 30_000))
+            // Allow a delayed direct fallback to reach the trap server, if one exists.
+            SystemClock.sleep(2_000)
+            assertTrue("Direct connection leaked after proxy stopped: ${origin.requests}", origin.requests.isEmpty())
+        } finally {
+            proxy.close()
+            origin.close()
+            leaveTestProfile()
+        }
+    }
+
+    /** A proxy/origin trap: never forwards traffic or accesses the public network. */
+    private class RecordingHttpServer : AutoCloseable {
+        private val listener = ServerSocket().apply { bind(InetSocketAddress("127.0.0.1", 0)) }
+        private val io = Executors.newCachedThreadPool()
+        private val running = AtomicBoolean(true)
+        private val clients = ConcurrentHashMap.newKeySet<java.net.Socket>()
+        val requests = ConcurrentHashMap.newKeySet<String>()
+        val port get() = listener.localPort
+        init {
+            io.execute {
+                while (running.get()) {
+                    val client = runCatching { listener.accept() }.getOrNull() ?: break
+                    clients.add(client)
+                    io.execute {
+                        try {
+                            client.use {
+                                it.soTimeout = 5_000
+                                val input = it.getInputStream().bufferedReader()
+                                requests.add(input.readLine().orEmpty())
+                                var size = 0
+                                while (true) {
+                                    val header = input.readLine() ?: break
+                                    size += header.length
+                                    if (header.isEmpty() || size > 32_768) break
+                                }
+                                val body = "<!doctype html><title>Proxy control</title>Proxied".toByteArray()
+                                it.getOutputStream().apply {
+                                    write(("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n").toByteArray())
+                                    write(body)
+                                    flush()
+                                }
+                            }
+                        } finally { clients.remove(client) }
+                    }
+                }
+            }
+        }
+        override fun close() {
+            if (!running.getAndSet(false)) return
+            listener.close()
+            clients.forEach { runCatching { it.close() } }
+            io.shutdown()
+        }
     }
 
     private fun returnHome() {
@@ -117,8 +206,7 @@ class BrowserProfileIsolationTest {
             probe(server, "$origin?mode=read&owner=A", "KUN_READ_A_OK")
         } finally {
             server.close()
-            context.startActivity(Intent(context, BrowserHomeActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+            leaveTestProfile()
         }
     }
 
