@@ -5,9 +5,9 @@
 
     <application
         android:allowBackup="false"
-        android:label="KUN Browser"
-        android:icon="@drawable/ic_browser"
-        android:roundIcon="@drawable/ic_browser"
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:theme="@style/KunBrowserTheme"
         android:usesCleartextTraffic="false">
