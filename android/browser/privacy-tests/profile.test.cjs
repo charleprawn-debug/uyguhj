@@ -1,210 +1,87 @@
-/* Unit contract tests; these mocks do NOT prove Gecko integration or network leak resistance. */
+/* Contract tests; engine isolation and rendering require Android instrumentation too. */
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const assets = path.join(__dirname, "../src/main/assets/kun-profile");
+const root = path.join(__dirname, "..");
+const assets = path.join(root, "src/main/assets/kun-profile");
 const script = fs.readFileSync(path.join(assets, "profile.js"), "utf8");
 const background = fs.readFileSync(path.join(assets, "background.js"), "utf8");
-const config = {
-  version: 1, seed: "a".repeat(64), userAgent: "Mozilla/5.0 (Android 13; Mobile; rv:157.0) Gecko/157.0 Firefox/157.0",
-  appVersion: "5.0 (Android 13; Mobile; rv:157.0) Gecko/157.0 Firefox/157.0",
-  platform: "Linux armv8l", vendor: "ARM", renderer: "Mali-G710",
-  width: 412, height: 915, pixelRatio: 2.625, locationEnabled: false,
-};
+const activity = fs.readFileSync(path.join(root, "src/main/java/com/proxyplatform/browser/BrowserActivity.kt"), "utf8");
+const config = { version: 1, locationEnabled: false };
+const tick = () => new Promise(resolve => setImmediate(resolve));
 
-function realm(seed = config.seed, override = {}) {
-  class Navigator {}
-  class Screen {}
-  class WebGL {
-    constructor() {
-      this.drawingBufferWidth = 64;
-      this.drawingBufferHeight = 64;
-      this.pack = {};
-      this.lost = false;
-    }
-    getParameter(p) {
-      if (!(this instanceof WebGL)) throw new TypeError("Illegal receiver");
-      if (this.lost) return null;
-      return p === 0x9245 ? "real vendor" : p === 0x9246 ? "real GPU" : (this.pack[p] || 0);
-    }
-    isContextLost() { return this.lost; }
-    checkFramebufferStatus() { return this.incomplete ? 0x8CD6 : 0x8CD5; }
-    readPixels(x, y, w, h, f, t, pixels, offset = 0) {
-      if (!(this instanceof WebGL)) throw new TypeError("Illegal receiver");
-      if (f !== 0x1908 || t !== 0x1401 || typeof pixels === "number" || this.lost) return;
-      pixels.fill(128, offset, Math.min(pixels.length, offset + w * h * 4));
-      return undefined;
-    }
-  }
-  class WebGL2 extends WebGL {}
-  // Distinct native methods, like Gecko, not an already wrapped WebGL1 superclass.
-  WebGL2.prototype.getParameter = WebGL.prototype.getParameter;
-  WebGL2.prototype.readPixels = WebGL.prototype.readPixels;
-  class AudioBuffer {
-    constructor() { this.samples = Float32Array.from([0, 0.1, -0.1, 0.3, -0.5, 1, -1, NaN, Infinity]); }
-    getChannelData(channel) {
-      if (!(this instanceof AudioBuffer)) throw new TypeError("Illegal receiver");
-      if (channel !== 0) throw new RangeError("Invalid channel");
-      return this.samples;
-    }
-    copyFromChannel(destination, channel, start = 0) {
-      if (channel !== 0) throw new RangeError("Invalid channel");
-      destination.set(this.samples.subarray(start, start + destination.length));
-    }
-  }
-  class BaseAudioContext {
-    createOscillator() {
-      if (!(this instanceof BaseAudioContext)) throw new TypeError("Illegal receiver");
-      return { detune: { value: 0 }, frequency: { value: 440 } };
-    }
-  }
-  class Geolocation {
-    getCurrentPosition() {}
-    watchPosition() {}
-    clearWatch() {}
-  }
-  const page = {
-    Navigator, Screen, WebGLRenderingContext: WebGL, WebGL2RenderingContext: WebGL2,
-    AudioBuffer, BaseAudioContext, Geolocation, Object, innerWidth: 412, innerHeight: 800,
+function realm(override = {}) {
+  class Navigator { get userAgent() { return "native UA"; } get platform() { return "native platform"; } }
+  class Screen { get width() { return 393; } get height() { return 873; } }
+  class WebGL { getParameter() { return "native GPU"; } readPixels() {} }
+  class AudioBuffer { getChannelData() { return this.samples; } copyFromChannel() {} }
+  class BaseAudioContext { createOscillator() { return { detune: { value: 0 } }; } }
+  class Geolocation { getCurrentPosition() {} watchPosition() {} clearWatch() {} }
+  class RTCPeerConnection {}
+  const page = { Navigator, Screen, WebGLRenderingContext: WebGL, AudioBuffer,
+    BaseAudioContext, Geolocation, RTCPeerConnection, Object, TypeError, devicePixelRatio: 2.75 };
+  const originals = {
+    nav: Object.getOwnPropertyDescriptor(Navigator.prototype, "userAgent").get,
+    width: Object.getOwnPropertyDescriptor(Screen.prototype, "width").get,
+    gpu: WebGL.prototype.getParameter, pixels: WebGL.prototype.readPixels,
+    audio: AudioBuffer.prototype.getChannelData, oscillator: BaseAudioContext.prototype.createOscillator,
   };
   vm.runInNewContext(script, {
-    window: { wrappedJSObject: page }, kunProfileEnvironment: { ...config, seed, ...override },
-    exportFunction: (fn) => fn, setTimeout,
+    window: { wrappedJSObject: page }, kunProfileEnvironment: { ...config, ...override },
+    exportFunction: fn => fn, setTimeout,
   });
-  return page;
-}
-function pixels(page, Context = page.WebGLRenderingContext, offset) {
-  const gl = new Context();
-  const values = new Uint8Array(16 * 16 * 4 + (offset || 0));
-  gl.readPixels(0, 0, 16, 16, 0x1908, 0x1401, values, offset);
-  return values;
+  return { page, originals };
 }
 
-test("navigator is coherent and seed is not exposed on the page", () => {
-  const page = realm();
-  const nav = new page.Navigator();
-  assert.equal(nav.userAgent, config.userAgent);
-  assert.equal(nav.appVersion, config.appVersion);
-  assert.equal(nav.platform, config.platform);
+test("page identity, screen and DPR remain native even with legacy synthetic configuration", () => {
+  const { page, originals } = realm({
+    userAgent: "fake UA", platform: "fake platform", width: 999, pixelRatio: 99, seed: "secret",
+  });
+  assert.equal(new page.Navigator().userAgent, "native UA");
+  assert.equal(new page.Navigator().platform, "native platform");
+  assert.equal(new page.Screen().width, 393);
+  assert.equal(page.devicePixelRatio, 2.75);
+  assert.equal(Object.getOwnPropertyDescriptor(page.Navigator.prototype, "userAgent").get, originals.nav);
+  assert.equal(Object.getOwnPropertyDescriptor(page.Screen.prototype, "width").get, originals.width);
   assert.equal(page.kunProfileEnvironment, undefined);
-  assert.equal(page.seed, undefined);
 });
-test("screen and DPR have configured values and rotate coherently", () => {
-  const page = realm();
-  const screen = new page.Screen();
-  assert.equal(screen.width, config.width);
-  assert.equal(screen.height, config.height);
-  assert.equal(screen.availWidth, screen.width);
-  assert.equal(page.devicePixelRatio, config.pixelRatio);
-  page.innerWidth = 915; page.innerHeight = 412;
-  assert.equal(screen.width, config.height);
-  assert.equal(screen.height, config.width);
+
+test("WebGL, audio and oscillator methods are not replaced or perturbed", () => {
+  const { page, originals } = realm({ locationEnabled: true, locationMode: "off" });
+  assert.equal(page.WebGLRenderingContext.prototype.getParameter, originals.gpu);
+  assert.equal(page.WebGLRenderingContext.prototype.readPixels, originals.pixels);
+  assert.equal(page.AudioBuffer.prototype.getChannelData, originals.audio);
+  assert.equal(page.BaseAudioContext.prototype.createOscillator, originals.oscillator);
+  assert.equal(new page.BaseAudioContext().createOscillator().detune.value, 0);
 });
-test("both WebGL versions mask debug vendor and renderer, preserving other values", () => {
-  const page = realm();
-  for (const Context of [page.WebGLRenderingContext, page.WebGL2RenderingContext]) {
-    const gl = new Context();
-    assert.equal(gl.getParameter(0x9245), config.vendor);
-    assert.equal(gl.getParameter(0x9246), config.renderer);
-    assert.equal(gl.getParameter(0x1234), 0);
-    assert.throws(() => gl.getParameter.call({}, 0x9245), TypeError);
-    gl.lost = true;
-    assert.equal(gl.getParameter(0x9245), null);
+
+test("does not fabricate WebRTC, Canvas, UA client hints or dynamic script elements", () => {
+  const { page } = realm();
+  assert.equal(page.RTCPeerConnection.name, "RTCPeerConnection");
+  for (const text of ["eval(", 'createElement("script")', "userAgentData", "toDataURL", "readPixels"]) {
+    assert.equal(script.includes(text), false, text);
   }
 });
-test("WebGL output repeats after reload and differs for other profiles", () => {
-  assert.deepEqual(pixels(realm()), pixels(realm()));
-  assert.notDeepEqual(pixels(realm()), pixels(realm("b".repeat(64))));
-  const page = realm();
-  assert.deepEqual(pixels(page), pixels(page, page.WebGL2RenderingContext));
+
+test("native Gecko fingerprint protection remains enabled without document/session UA overrides", () => {
+  assert.ok(activity.includes("settings.setFingerprintingProtection(true)"));
+  assert.ok(activity.includes("settings.setFingerprintingProtectionPrivateBrowsing(true)"));
+  assert.ok(activity.includes("settings.setBaselineFingerprintingProtection(true)"));
+  assert.equal(activity.includes(".userAgentOverride("), false);
+  assert.equal(activity.includes("general.useragent.override:"), false);
+  assert.equal(activity.includes("general.platform.override:"), false);
 });
-test("readPixels preserves alpha and changes at most one LSB", () => {
-  const values = pixels(realm());
-  values.forEach((v, i) => assert.ok(i % 4 === 0 ? v === 128 || v === 129 : v === 128));
-});
-test("WebGL2 dstOffset leaves preceding bytes untouched", () => {
-  const page = realm();
-  const values = pixels(page, page.WebGL2RenderingContext, 8);
-  assert.deepEqual([...values.subarray(0, 8)], Array(8).fill(0));
-  assert.deepEqual(values.subarray(8), pixels(page, page.WebGL2RenderingContext));
-});
-test("incomplete framebuffers and lost contexts do not get fabricated pixels", () => {
-  const page = realm();
-  const gl = new page.WebGLRenderingContext();
-  const out = new Uint8Array(16);
-  gl.incomplete = true;
-  gl.readPixels(0, 0, 2, 2, 0x1908, 0x1401, out);
-  assert.ok(out.every(v => v === 128)); // mock native fill, with no synthetic changes
-  out.fill(0);
-  gl.lost = true;
-  gl.readPixels(0, 0, 2, 2, 0x1908, 0x1401, out);
-  assert.ok(out.every(v => v === 0));
-});
-test("WebGL2 PBO, nondefault packing and unsupported types are not rewritten", () => {
-  const page = realm();
-  const gl = new page.WebGL2RenderingContext();
-  for (const key of [0x88ED, 0x0D02, 0x0D03, 0x0D04]) {
-    gl.pack[key] = 1;
-    const out = new Uint8Array(16);
-    gl.readPixels(0, 0, 2, 2, 0x1908, 0x1401, out);
-    assert.ok(out.every(v => v === 128));
-    gl.pack[key] = 0;
+
+test("profile seed and synthetic hardware are not sent to content scripts", () => {
+  for (const name of ["seed", "userAgent", "appVersion", "platform", "renderer", "vendor", "pixelRatio", "width", "height"]) {
+    assert.equal(activity.includes(`.put("${name}",`), false, name);
   }
-  gl.readPixels(0, 0, 2, 2, 0x1908, 0x1401, 0);
-  const floats = new Float32Array(16);
-  gl.readPixels(0, 0, 2, 2, 0x1908, 0x1406, floats);
-  assert.ok(floats.every(v => v === 0));
 });
-test("audio is idempotent, bounded, and retains native array identity", () => {
-  const page = realm();
-  const buffer = new page.AudioBuffer();
-  const before = [...buffer.samples];
-  const first = buffer.getChannelData(0);
-  assert.equal(first, buffer.samples);
-  const copy = [...first];
-  for (let i = 0; i < 10; i++) assert.deepEqual([...buffer.getChannelData(0)], copy);
-  for (let i = 0; i < 7; i++) assert.ok(Math.abs(first[i] - before[i]) <= 1 / 1048576);
-  for (let i = 0; i < 7; i++) assert.ok(first[i] >= -1 && first[i] <= 1);
-  assert.equal(first[0], 0);
-  assert.ok(Number.isNaN(first[7]));
-  assert.equal(first[8], Infinity);
-  assert.throws(() => buffer.getChannelData(1), RangeError);
-});
-test("audio is stable across reloads and separated across profiles", () => {
-  const a = realm(), a2 = realm(), b = realm("b".repeat(64));
-  assert.deepEqual([...new a.AudioBuffer().getChannelData(0)], [...new a2.AudioBuffer().getChannelData(0)]);
-  assert.notDeepEqual([...new a.AudioBuffer().getChannelData(0)], [...new b.AudioBuffer().getChannelData(0)]);
-});
-test("audio copyFromChannel agrees with live reads and reflects caller edits", () => {
-  const page = realm();
-  const buffer = new page.AudioBuffer();
-  const copy = new Float32Array(3);
-  buffer.copyFromChannel(copy, 0, 2);
-  assert.deepEqual([...copy], [...buffer.getChannelData(0).subarray(2, 5)]);
-  buffer.samples[2] = 0.8;
-  buffer.copyFromChannel(copy, 0, 2);
-  assert.equal(copy[0], buffer.getChannelData(0)[2]);
-});
-test("oscillator noise is stable and small", () => {
-  const a = realm(), b = realm("b".repeat(64));
-  const ctx = new a.BaseAudioContext();
-  const first = ctx.createOscillator();
-  assert.equal(first.detune.value, ctx.createOscillator().detune.value);
-  assert.ok(Math.abs(first.detune.value) < 0.0011);
-  assert.notEqual(first.detune.value, new b.BaseAudioContext().createOscillator().detune.value);
-  assert.equal(first.frequency.value, 440);
-});
-test("does not interfere with Canvas or pretend JavaScript enforces WebRTC routing", () => {
-  const page = realm();
-  assert.equal(page.HTMLCanvasElement, undefined);
-  assert.equal(page.RTCPeerConnection, undefined);
-  assert.equal(script.includes('createElement("script")'), false);
-  assert.equal(script.includes("eval("), false);
-});
-test("custom geolocation uses page objects and canceled watches do not fire", async () => {
-  const page = realm(config.seed, { locationEnabled: true, locationMode: "custom", latitude: 49, longitude: 12 });
+
+test("custom geolocation returns page objects and canceled watches do not fire", async () => {
+  const { page } = realm({ locationEnabled: true, locationMode: "custom", latitude: 49, longitude: 12 });
   const geo = new page.Geolocation();
   const position = await new Promise(resolve => geo.getCurrentPosition(resolve));
   assert.equal(position.coords.latitude, 49);
@@ -214,15 +91,30 @@ test("custom geolocation uses page objects and canceled watches do not fire", as
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(called, false);
 });
-test("disabled geolocation produces permission error", async () => {
-  const page = realm(config.seed, { locationEnabled: true, locationMode: "off" });
+
+test("disabled geolocation returns permission denial asynchronously", async () => {
+  const { page } = realm({ locationEnabled: true, locationMode: "off" });
   const error = await new Promise(resolve => new page.Geolocation().getCurrentPosition(() => {}, resolve));
   assert.equal(error.code, 1);
 });
-test("startup acknowledges readiness only after document_start registration resolves", async () => {
+
+test("geolocation validates required callbacks", () => {
+  for (const locationMode of ["off", "custom"]) {
+    const { page } = realm({ locationEnabled: true, locationMode, latitude: 0, longitude: 0 });
+    assert.throws(() => new page.Geolocation().getCurrentPosition(), TypeError);
+    assert.throws(() => new page.Geolocation().watchPosition(), TypeError);
+  }
+});
+
+test("invalid synthetic coordinates leave the native permission barrier in control", () => {
+  const { page } = realm({ locationEnabled: true, locationMode: "custom", latitude: 1000, longitude: 0 });
+  assert.equal(Object.getOwnPropertyDescriptor(page.Geolocation.prototype, "getCurrentPosition").writable, true);
+  assert.equal(page.Geolocation.prototype.getCurrentPosition.toString().includes("deliver("), false);
+});
+
+test("startup acknowledges readiness only after all-frame document_start registration", async () => {
   const messages = [];
-  let release;
-  let options;
+  let release, options;
   const registered = new Promise(resolve => { release = resolve; });
   vm.runInNewContext(background, {
     browser: {
@@ -230,31 +122,20 @@ test("startup acknowledges readiness only after document_start registration reso
         messages.push(message.action);
         return message.action === "profile-environment" ? config : { ready: true };
       } },
-      contentScripts: { register: async (value) => { options = value; await registered; return {}; } },
+      contentScripts: { register: async value => { options = value; await registered; return {}; } },
     }, setTimeout,
   });
-  await new Promise(resolve => setImmediate(resolve));
+  await tick();
   assert.deepEqual(messages, ["profile-environment"]);
   assert.equal(options.runAt, "document_start");
   assert.equal(options.allFrames, true);
   assert.equal(options.matchAboutBlank, true);
-  assert.equal(options.js[1].file, "/profile.js");
   release();
-  await new Promise(resolve => setImmediate(resolve));
+  await tick();
   assert.deepEqual(messages, ["profile-environment", "privacy-ready"]);
 });
-test("startup failure retries without signaling readiness", async () => {
-  const messages = [], retries = [];
-  vm.runInNewContext(background, {
-    browser: {
-      runtime: { sendNativeMessage: async (_, message) => { messages.push(message.action); throw new Error("not ready"); } },
-    }, setTimeout: (fn) => retries.push(fn),
-  });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(messages, ["profile-environment"]);
-  assert.equal(retries.length, 1);
-});
-test("registration failure reports only the stage and error type, never configuration", async () => {
+
+test("registration failure reports stage/type only and never enables browsing", async () => {
   const messages = [], retries = [];
   vm.runInNewContext(background, {
     browser: {
@@ -262,37 +143,33 @@ test("registration failure reports only the stage and error type, never configur
         messages.push(message);
         return message.action === "profile-environment" ? config : { received: true };
       } },
-      contentScripts: { register: async () => { throw new TypeError("sensitive details must not be reported"); } },
+      contentScripts: { register: async () => { throw new TypeError("private configuration"); } },
     }, setTimeout: fn => retries.push(fn),
   });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(messages[1].action, "privacy-startup-error");
+  await tick();
   assert.equal(messages[1].stage, "registration");
   assert.equal(messages[1].reason, "TypeError");
-  assert.equal(JSON.stringify(messages).includes(config.seed), false);
-  assert.equal(JSON.stringify(messages).includes("sensitive"), false);
+  assert.equal(JSON.stringify(messages).includes("private configuration"), false);
   assert.equal(messages.some(m => m.action === "privacy-ready"), false);
   assert.equal(retries.length, 1);
 });
+
 test("refused native readiness unregisters the script and retries fail-closed", async () => {
-  const messages = [], retries = [];
   let removed = 0;
+  const retries = [];
   vm.runInNewContext(background, {
     browser: {
-      runtime: { sendNativeMessage: async (_, message) => {
-        messages.push(message.action);
-        return message.action === "profile-environment" ? config : { ready: false };
-      } },
+      runtime: { sendNativeMessage: async (_, message) =>
+        message.action === "profile-environment" ? config : { ready: false } },
       contentScripts: { register: async () => ({ unregister: async () => { removed++; } }) },
     }, setTimeout: fn => retries.push(fn),
   });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(messages, ["profile-environment", "privacy-ready", "privacy-startup-error"]);
+  await tick();
   assert.equal(removed, 1);
   assert.equal(retries.length, 1);
 });
 
-test("native startup retries are bounded and never enable unprotected browsing", async () => {
+test("native startup failure exhausts a bounded budget without signaling readiness", async () => {
   const retries = [], messages = [];
   vm.runInNewContext(background, {
     browser: { runtime: { sendNativeMessage: async (_, message) => {
@@ -301,28 +178,24 @@ test("native startup retries are bounded and never enable unprotected browsing",
     } } },
     setTimeout: fn => retries.push(fn),
   });
-  await new Promise(resolve => setImmediate(resolve));
+  await tick();
   while (retries.length) {
-    assert.ok(messages.length <= 60, "retry loop exceeded its budget");
+    assert.ok(messages.length <= 60);
     retries.shift()();
-    await new Promise(resolve => setImmediate(resolve));
+    await tick();
   }
   assert.equal(messages.length, 60);
   assert.equal(messages.includes("privacy-ready"), false);
 });
 
-test("content documents do not have native messaging permission", () => {
+test("content documents cannot call native environment messaging", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(assets, "manifest.json"), "utf8"));
   assert.equal(manifest.permissions.includes("nativeMessagingFromContent"), false);
-  assert.equal(manifest.permissions.includes("nativeMessaging"), true);
+  assert.ok(activity.includes('nativeApp != "kun.browser" || sender.session != null'));
 });
 
-test("UA engine major stays aligned with the pinned GeckoView dependency", () => {
-  const root = path.join(__dirname, "..");
-  const gradle = fs.readFileSync(path.join(root, "build.gradle.kts"), "utf8");
-  const identity = fs.readFileSync(path.join(root, "src/main/java/com/proxyplatform/browser/BrowserIdentity.kt"), "utf8");
-  const engineMajor = /geckoview:geckoview:(\d+)\./.exec(gradle)?.[1];
-  const uaMajor = /GECKO_MAJOR = (\d+)/.exec(identity)?.[1];
-  assert.ok(engineMajor);
-  assert.equal(uaMajor, engineMajor);
+test("discarded sessions cannot repopulate history or open new sessions", () => {
+  assert.ok(activity.includes("private fun isLiveTab(tab: BrowserTab)"));
+  assert.ok(activity.includes("tabs.any { it === tab }"));
+  assert.ok(activity.includes("if (!isLiveTab(tab)) return"));
 });

@@ -5,9 +5,9 @@ import java.security.MessageDigest
 import java.util.Properties
 
 /**
- * Versioned, deterministic profile identity. V2 removes the identifying build
- * suffix from the UA without rotating the profile seed or device selection.
- * These are synthetic privacy values, not independent physical devices.
+ * Legacy identity metadata retained to validate existing installs and allow rollback.
+ * These synthetic values are NOT applied to Gecko, documents or workers anymore.
+ * Do not rotate/delete this state as a side effect of the native-identity upgrade.
  */
 internal data class BrowserIdentity(
     val seed: String,

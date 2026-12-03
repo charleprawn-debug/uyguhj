@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "KUN Profile Environment",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "description": "Applies the selected KUN Browser profile settings inside web pages.",
   "browser_specific_settings": {
     "gecko": {

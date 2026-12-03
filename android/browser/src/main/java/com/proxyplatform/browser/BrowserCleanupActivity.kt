@@ -42,6 +42,7 @@ class BrowserCleanupActivity : ComponentActivity() {
                 val directory = File(noBackupFilesDir, "browser-profiles/$key")
                 check(!directory.exists() || directory.deleteRecursively())
                 check(getSharedPreferences("kun_browser_$key", 0).edit().clear().commit())
+                BrowserLibraryKeys.delete(profileId)
             }
             runOnUiThread {
                 setResult(if (result.isSuccess) RESULT_OK else RESULT_CANCELED)

@@ -3,29 +3,47 @@ package com.proxyplatform.browser
 import android.util.AtomicFile
 import java.io.File
 
-/** AtomicFile retains a recoverable previous version until the replacement is fully committed. */
+/** Authenticated per-profile encryption, atomic replacement and validated legacy migration. */
 internal class BrowserLibraryStore(directory: File, private val profileId: String) {
-    private val file = AtomicFile(File(directory, "browser-library-v1.json"))
+    private val file = AtomicFile(File(directory, "browser-library-v2.enc"))
+    private val legacy = AtomicFile(File(directory, "browser-library-v1.json"))
+    private val encryption by lazy {
+        BrowserLibraryEncryption(BrowserLibraryKeys.get(profileId), profileId)
+    }
 
     @Synchronized fun load(): BrowserLibrary? {
-        if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return null
-        require(file.baseFile.length() <= 12_000_000) { "Saved browser data is too large" }
-        val bytes = file.openRead().use { input ->
+        if (exists(file)) {
+            // An invalid current file must NEVER fall back to stale plaintext.
+            val bytes = encryption.decrypt(readBounded(file, BrowserLibraryEncryption.MAX_ENVELOPE))
+            val state = BrowserLibraryCodec.decode(profileId, bytes.toString(Charsets.UTF_8))
+            legacy.delete()
+            return state
+        }
+        if (!exists(legacy)) return null
+        val state = BrowserLibraryCodec.decode(profileId,
+            readBounded(legacy, BrowserLibraryEncryption.MAX_PLAINTEXT).toString(Charsets.UTF_8))
+        save(state) // Delete plaintext only after successful encryption and atomic commit.
+        return state
+    }
+
+    private fun exists(source: AtomicFile): Boolean =
+        source.baseFile.exists() || File(source.baseFile.path + ".bak").exists()
+
+    private fun readBounded(source: AtomicFile, limit: Int): ByteArray =
+        source.openRead().use { input ->
             val buffer = java.io.ByteArrayOutputStream()
             val chunk = ByteArray(8192)
             while (true) {
                 val count = input.read(chunk)
                 if (count < 0) break
-                require(buffer.size() + count <= 12_000_000) { "Saved browser data is too large" }
+                require(buffer.size() + count <= limit) { "Saved browser data is too large" }
                 buffer.write(chunk, 0, count)
             }
             buffer.toByteArray()
         }
-        return BrowserLibraryCodec.decode(profileId, bytes.toString(Charsets.UTF_8))
-    }
 
     @Synchronized fun save(state: BrowserLibrary) {
-        val data = BrowserLibraryCodec.encode(profileId, state).toByteArray(Charsets.UTF_8)
+        val data = encryption.encrypt(BrowserLibraryCodec.encode(profileId, state).toByteArray(Charsets.UTF_8))
         val output = file.startWrite()
         try {
             output.write(data)
@@ -34,5 +52,6 @@ internal class BrowserLibraryStore(directory: File, private val profileId: Strin
             file.failWrite(output)
             throw failure
         }
+        legacy.delete()
     }
 }
