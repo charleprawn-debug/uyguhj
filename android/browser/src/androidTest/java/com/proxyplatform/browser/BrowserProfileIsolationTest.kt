@@ -1,6 +1,8 @@
 package com.proxyplatform.browser
 
 import android.content.Intent
+import android.net.Uri
+import android.os.SystemClock
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -12,6 +14,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 import org.junit.Assert.assertTrue
@@ -44,7 +47,7 @@ class BrowserProfileIsolationTest {
         }
     }
 
-    private fun probe(url: String, expected: String) {
+    private fun probe(server: ProbeServer, url: String, expected: String) {
         // A Compose description can address the semantics wrapper, which cannot
         // perform ACTION_SET_TEXT. Select and verify the actual editable node.
         val address = device.wait(Until.findObject(By.clazz("android.widget.EditText")), 10_000)
@@ -58,10 +61,16 @@ class BrowserProfileIsolationTest {
         val submit = device.wait(Until.findObject(By.desc("فتح العنوان أو البحث")), 10_000)
         assertTrue("Address submit action is missing", submit != null)
         submit.click()
-        val ok = device.wait(Until.hasObject(By.text(expected)), 40_000)
+        // Gecko's accessibility may merge text/newlines or defer its virtual tree.
+        // Wait for the actual page script's same-origin report after ALL assertions.
+        val deadline = SystemClock.elapsedRealtime() + 40_000
+        while (!server.results.contains(expected) &&
+            server.results.none { it.startsWith("KUN_PROBE_FAIL") } &&
+            SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(100)
+        val ok = server.results.contains(expected)
         val screenshots = File(context.getExternalFilesDir(null), "ui-screenshots").apply { mkdirs() }
         device.takeScreenshot(File(screenshots, "$expected.png"))
-        val reason = device.findObjects(By.textContains("KUN_PROBE_")).joinToString { it.text.orEmpty() }
+        val reason = server.results.joinToString()
         assertTrue("Local storage/identity probe failed: $expected $reason", ok)
     }
 
@@ -80,14 +89,14 @@ class BrowserProfileIsolationTest {
         try {
             val origin = "http://127.0.0.1:${server.port}/probe"
             startProfile("isolation-a-$suffix")
-            probe("$origin?mode=write&owner=A", "KUN_WRITE_A_OK")
+            probe(server, "$origin?mode=write&owner=A", "KUN_WRITE_A_OK")
             returnHome() // Persist a blank tab, not a write URL that would run again on restore.
             startProfile("isolation-b-$suffix")
-            probe("$origin?mode=read", "KUN_READ_EMPTY_OK")
-            probe("$origin?mode=write&owner=B", "KUN_WRITE_B_OK")
+            probe(server, "$origin?mode=read", "KUN_READ_EMPTY_OK")
+            probe(server, "$origin?mode=write&owner=B", "KUN_WRITE_B_OK")
             returnHome()
             startProfile("isolation-a-$suffix")
-            probe("$origin?mode=read&owner=A", "KUN_READ_A_OK")
+            probe(server, "$origin?mode=read&owner=A", "KUN_READ_A_OK")
         } finally {
             server.close()
             context.startActivity(Intent(context, BrowserHomeActivity::class.java)
@@ -99,6 +108,7 @@ class BrowserProfileIsolationTest {
         private val listener = ServerSocket().apply { bind(InetSocketAddress("127.0.0.1", 0)) }
         private val io = Executors.newCachedThreadPool()
         private val running = AtomicBoolean(true)
+        val results = ConcurrentHashMap.newKeySet<String>()
         val port get() = listener.localPort
         init {
             io.execute {
@@ -118,6 +128,11 @@ class BrowserProfileIsolationTest {
                                 if (header.startsWith("User-Agent:", ignoreCase = true)) ua = header.substringAfter(':').trim()
                             }
                             val body = when (path.substringBefore('?')) {
+                                "/report" -> {
+                                    Uri.parse("http://localhost$path").getQueryParameter("result")
+                                        ?.take(1000)?.let { results.add(it) }
+                                    "ok"
+                                }
                                 "/sw.js" -> "self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(clients.claim()));"
                                 "/frame" -> "<script>parent.postMessage({ua:navigator.userAgent,dpr:devicePixelRatio,width:screen.width},location.origin)</script>"
                                 else -> page.replace("__HTTP_UA__", JSONObject.quote(ua).replace("<", "\\u003c"))

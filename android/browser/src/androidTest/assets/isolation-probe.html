@@ -83,6 +83,13 @@
   if (!matchMedia("(min-width: " + (innerWidth - 1) + "px)").matches ||
       !matchMedia("(max-width: " + (innerWidth + 1) + "px)").matches) fail("CSS viewport mismatch");
   if (Object.prototype.hasOwnProperty.call(window, "kunProfileEnvironment")) fail("configuration exposed");
-  document.body.textContent = "KUN_" + mode.toUpperCase() + "_" + (expected || "EMPTY") + "_OK";
-})().catch(error => { document.body.textContent = "KUN_PROBE_FAIL: " + error.message; });
+  const result = "KUN_" + mode.toUpperCase() + "_" + (expected || "EMPTY") + "_OK";
+  document.body.textContent = result;
+  // Report completion over the tested origin, independent of Gecko's accessibility tree.
+  await fetch("/report?result=" + encodeURIComponent(result), { cache: "no-store" });
+})().catch(error => {
+  const result = "KUN_PROBE_FAIL: " + error.message;
+  document.body.textContent = result;
+  fetch("/report?result=" + encodeURIComponent(result), { cache: "no-store" }).catch(() => {});
+});
 </script>
