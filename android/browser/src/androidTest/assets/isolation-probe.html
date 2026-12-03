@@ -28,7 +28,10 @@
     tx.onabort = () => reject(tx.error);
   });
   if (mode === "write") {
-    document.cookie = "kunOwner=" + expected + "; Path=/; SameSite=Lax";
+    // A session cookie is not required to survive an engine-process restart.
+    // Use an explicitly persistent cookie to test returning-profile persistence.
+    document.cookie = "kunOwner=" + expected + "; Max-Age=86400; Path=/; SameSite=Lax";
+    document.cookie = "kunSession=" + expected + "; Path=/; SameSite=Lax";
     localStorage.setItem("owner", expected);
     sessionStorage.setItem("owner", expected);
     await transaction(true, expected);
@@ -42,7 +45,9 @@
   } else {
     const cookie = document.cookie.split("; ").find(c => c.startsWith("kunOwner="));
     const owner = cookie ? cookie.substring("kunOwner=".length) : "";
-    if (owner !== expected) fail("cookie isolation");
+    if (owner !== expected) fail("persistent cookie isolation: expected " + expected + ", got " + owner);
+    if (document.cookie.split("; ").some(c => c.startsWith("kunSession=")))
+      fail("session cookie survived process restart");
     if ((localStorage.getItem("owner") || "") !== expected) fail("localStorage isolation");
     if (((await transaction(false)) || "") !== expected) fail("IndexedDB isolation");
     const response = await caches.match("/owner-marker");
