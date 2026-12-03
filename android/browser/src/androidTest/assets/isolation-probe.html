@@ -8,11 +8,13 @@
   const args = new URLSearchParams(location.search);
   const mode = args.get("mode");
   const expected = args.get("owner") || "";
+  const stage = name => { document.body.textContent = "KUN_PROBE_STAGE: " + name; };
   const fail = message => { throw new Error(message); };
   const request = req => new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
+  stage("IndexedDB open");
   const opened = indexedDB.open("kun-isolation-probe", 1);
   opened.onupgradeneeded = () => opened.result.createObjectStore("values");
   const db = await request(opened);
@@ -30,9 +32,12 @@
     localStorage.setItem("owner", expected);
     sessionStorage.setItem("owner", expected);
     await transaction(true, expected);
+    stage("CacheStorage write");
     const cache = await caches.open("kun-isolation-probe");
     await cache.put("/owner-marker", new Response(expected));
+    stage("ServiceWorker register");
     await navigator.serviceWorker.register("/sw.js");
+    stage("ServiceWorker ready");
     await navigator.serviceWorker.ready;
   } else {
     const cookie = document.cookie.split("; ").find(c => c.startsWith("kunOwner="));
@@ -49,6 +54,7 @@
   }
   db.close();
 
+  stage("Worker identity");
   const httpUA = __HTTP_UA__;
   if (navigator.userAgent !== httpUA) fail("HTTP/document UA mismatch");
   const worker = new Worker(URL.createObjectURL(new Blob([
@@ -61,6 +67,7 @@
   worker.terminate();
   if (workerState.ua !== navigator.userAgent || workerState.platform !== navigator.platform ||
       workerState.language !== navigator.language) fail("document/worker identity mismatch");
+  stage("Iframe identity");
   const frame = document.createElement("iframe");
   const frameState = new Promise(resolve => addEventListener("message", function receive(event) {
     if (event.source !== frame.contentWindow || event.origin !== location.origin) return;

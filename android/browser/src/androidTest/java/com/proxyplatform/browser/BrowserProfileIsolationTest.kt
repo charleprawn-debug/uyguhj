@@ -45,17 +45,23 @@ class BrowserProfileIsolationTest {
     }
 
     private fun probe(url: String, expected: String) {
-        val address = device.wait(Until.findObject(By.desc("شريط العنوان والبحث")), 10_000)
+        // A Compose description can address the semantics wrapper, which cannot
+        // perform ACTION_SET_TEXT. Select and verify the actual editable node.
+        val address = device.wait(Until.findObject(By.clazz("android.widget.EditText")), 10_000)
         assertTrue("Address field is missing", address != null)
         address.click()
-        address.text = url
+        val editable = device.wait(Until.findObject(By.clazz("android.widget.EditText").focused(true)), 5_000)
+        assertTrue("Address field did not gain focus", editable != null)
+        editable.text = url
+        assertTrue("The UI test did not enter the probe URL",
+            device.wait(Until.hasObject(By.clazz("android.widget.EditText").text(url)), 5_000))
         val submit = device.wait(Until.findObject(By.desc("فتح العنوان أو البحث")), 10_000)
         assertTrue("Address submit action is missing", submit != null)
         submit.click()
         val ok = device.wait(Until.hasObject(By.text(expected)), 40_000)
         val screenshots = File(context.getExternalFilesDir(null), "ui-screenshots").apply { mkdirs() }
         device.takeScreenshot(File(screenshots, "$expected.png"))
-        val reason = device.findObjects(By.textContains("KUN_PROBE_FAIL")).joinToString { it.text.orEmpty() }
+        val reason = device.findObjects(By.textContains("KUN_PROBE_")).joinToString { it.text.orEmpty() }
         assertTrue("Local storage/identity probe failed: $expected $reason", ok)
     }
 
