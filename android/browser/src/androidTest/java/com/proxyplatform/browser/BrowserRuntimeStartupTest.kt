@@ -58,7 +58,10 @@ class BrowserRuntimeStartupTest {
             assertTrue("Top tab switcher is missing while browsing",
                 device.hasObject(By.descContains("التبويبات المفتوحة:")))
             device.findObject(By.desc("قائمة المتصفح")).click()
-            device.wait(Until.findObject(By.text("حفظ هذه الصفحة")), 5_000).click()
+            val savePage = device.wait(Until.findObject(By.text("حفظ هذه الصفحة")), 10_000)
+            device.takeScreenshot(File(screenshots, "engine-menu.png"))
+            assertTrue("Expanded page menu must expose the bookmark action", savePage != null)
+            savePage.click()
             ActivityScenario.launch<BrowserHomeActivity>(
                 Intent(context, BrowserHomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             ).use { portal ->

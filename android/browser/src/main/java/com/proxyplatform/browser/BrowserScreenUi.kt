@@ -187,6 +187,7 @@ internal fun BrowserScreen(controller: BrowserController) {
 
     if (panel != null) ModalBottomSheet(
         onDismissRequest = { panel = null },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.surface,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
@@ -297,17 +298,28 @@ internal fun BrowserScreen(controller: BrowserController) {
                     SheetHeading("مساحتك، تحت السيطرة", controller.activeProfileName)
                     Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            TextButton(onClick = { controller.goBack(); panel = null },
+                                enabled = tab?.canGoBack == true) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("رجوع")
+                            }
+                            TextButton(onClick = { controller.goHome(); panel = null },
+                                enabled = controller.connectionReady) {
+                                Icon(Icons.Default.Home, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("الرئيسية")
+                            }
+                            TextButton(onClick = { controller.goForward(); panel = null },
+                                enabled = tab?.canGoForward == true) {
+                                Text("التالي")
+                                Spacer(Modifier.width(6.dp))
+                                Icon(Icons.AutoMirrored.Filled.ArrowForward, null, Modifier.size(18.dp))
+                            }
+                        }
                         MenuRow(Icons.Default.Add, "تبويب جديد", enabled = controller.connectionReady) { addTab(false) }
                         MenuRow(Icons.Default.Lock, "تبويب خاص", "لا يُحفظ السجل أو التبويب", controller.connectionReady) { addTab(true) }
-                        MenuRow(Icons.Default.Home, "الصفحة الرئيسية", enabled = controller.connectionReady) {
-                            controller.goHome(); panel = null
-                        }
-                        MenuRow(Icons.AutoMirrored.Filled.ArrowBack, "رجوع", enabled = tab?.canGoBack == true) {
-                            controller.goBack(); panel = null
-                        }
-                        MenuRow(Icons.AutoMirrored.Filled.ArrowForward, "التالي", enabled = tab?.canGoForward == true) {
-                            controller.goForward(); panel = null
-                        }
                         val saved = controller.library.bookmarks.any { it.url == tab?.uri }
                         MenuRow(Icons.Default.Star, if (saved) "إزالة من المحفوظات" else "حفظ هذه الصفحة",
                             enabled = !home && controller.connectionReady) {

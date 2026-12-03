@@ -8,6 +8,8 @@
   editing the address. Web pages use the reclaimed height.
 - During browsing, tabs and menu are available in the top bar. Home, back and
   forward are also available in the menu; Android Back retains its existing action.
+- Sheets open expanded; menu navigation uses one compact row so primary page
+  actions remain accessible without first expanding the sheet.
 - Snackbar placement follows the dock visibility. Returning home stops the page
   and clears stale loading/security state before showing the start page.
 
