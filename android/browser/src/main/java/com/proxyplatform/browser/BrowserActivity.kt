@@ -684,7 +684,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
         tab.secureConnection = false
         tab.viewGeneration++
         tab.loading = false
-        tab.errorMessage = "توقّف محرك هذا التبويب. اضغط إعادة المحاولة لاستعادته، أو حدّث تطبيق KUN Browser إذا تكررت المشكلة."
+        tab.errorMessage = "توقّف محرك هذا التبويب. اضغط إعادة المحاولة لاستعادته، أو حدّث تطبيق Priva إذا تكررت المشكلة."
     }
 
     private fun ensureSessionOpen(tab: BrowserTab): Boolean = runCatching {

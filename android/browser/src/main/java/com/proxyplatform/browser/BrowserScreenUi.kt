@@ -4,6 +4,9 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -447,12 +450,11 @@ internal fun BrowserStartPage(state: BrowserStartState, onSearch: () -> Unit, on
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Surface(shape = RoundedCornerShape(14.dp), color = colors.primaryContainer) {
-                Text("K", Modifier.padding(horizontal = 17.dp, vertical = 11.dp),
-                    color = colors.primary, fontSize = 24.sp, fontWeight = FontWeight.Black)
+                Image(painterResource(R.drawable.priva_icon), contentDescription = null, modifier = Modifier.size(52.dp))
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("KUN", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black, letterSpacing = 4.sp)
+                Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black)
                 Text("مساحة تصفح مستقلة", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
             }
             IconButton(onClick = { onPanel("settings") }) { Icon(Icons.Default.Settings, "الإعدادات", tint = colors.onSurfaceVariant) }
