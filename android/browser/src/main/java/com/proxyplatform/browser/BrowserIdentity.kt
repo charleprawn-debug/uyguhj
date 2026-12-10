@@ -5,9 +5,9 @@ import java.security.MessageDigest
 import java.util.Properties
 
 /**
- * Legacy identity metadata retained to validate existing installs and allow rollback.
- * These synthetic values are NOT applied to Gecko, documents or workers anymore.
- * Do not rotate/delete this state as a side effect of the native-identity upgrade.
+ * Deterministic per-profile Android device identity applied natively at the Gecko
+ * runtime level (HTTP headers, DOM, iframes, and Web Workers stay consistent without
+ * JavaScript page-realm overrides). Preserves persisted v1/v2 state without rotation.
  */
 internal data class BrowserIdentity(
     val seed: String,
@@ -19,6 +19,7 @@ internal data class BrowserIdentity(
     val pixelRatio: Double,
 ) {
     val appVersion: String get() = userAgent.removePrefix("Mozilla/")
+    val firefoxAppVersion: String get() = "5.0 (${userAgent.substringAfter('(').substringBefore(';')})"
     val platform: String get() = "Linux armv8l"
 
     companion object {
@@ -36,7 +37,7 @@ internal data class BrowserIdentity(
             Device(13, "Pixel 7", "TQ3A.230805.001", "ARM", "Mali-G710", 412, 915, 2.625),
             Device(14, "Pixel 8", "UP1A.231005.007", "ARM", "Mali-G715", 412, 915, 2.625),
             Device(13, "SM-S918B", "TP1A.220624.014", "Qualcomm", "Adreno (TM) 740", 384, 824, 3.75),
-            Device(12, "SM-S901B", "SP1A.210812.016", "ARM", "ANGLE (Samsung, Xclipse 920, OpenGL ES 3.2)", 360, 780, 3.0),
+            Device(12, "SM-S901B", "SP1A.210812.016", "Samsung", "Samsung Xclipse 920", 360, 780, 3.0),
             Device(13, "CPH2449", "TP1A.220905.001", "Qualcomm", "Adreno (TM) 740", 412, 919, 3.5),
             Device(12, "Pixel 6", "SQ3A.220705.003", "ARM", "Mali-G78", 412, 915, 2.625),
         )

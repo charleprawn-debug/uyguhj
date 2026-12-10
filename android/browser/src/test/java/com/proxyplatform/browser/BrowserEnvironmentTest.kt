@@ -58,6 +58,7 @@ class BrowserEnvironmentTest {
     fun fingerprintingOverridesDisableSyntheticGpuPdfBuildIdAndNetInfoTargets() {
         val tokens = BrowserEnvironment.FINGERPRINTING_PROTECTION_OVERRIDES.split(',')
         assertTrue("+CanvasRandomization" in tokens)
+        assertTrue("+WebGLRandomization" in tokens)
         assertTrue("-WebGLRendererConstant" in tokens)
         assertTrue("-WebGLVendorSanitize" in tokens)
         assertTrue("-WebGLRenderInfo" in tokens)

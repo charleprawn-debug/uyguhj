@@ -8,11 +8,11 @@ internal object BrowserEnvironment {
     const val DEFAULT_TIME_ZONE = "UTC"
     // Matches the pinned GeckoView 157.0.20260924084938 build in browser/build.gradle.kts.
     const val GECKO_BUILD_ID = "20260924084938"
-    // Keep Canvas randomization while disabling FPP targets that inject synthetic
-    // "Mali-G51, or similar" GPU strings, force desktop PDF plugins, freeze buildID,
-    // or hide the native Android Network Information API.
+    // Keep per-profile Canvas and WebGL randomization while disabling FPP targets that
+    // overwrite our per-profile GPU with "Mali-G51, or similar", force desktop PDF plugins,
+    // freeze buildID, or hide the native Android Network Information API.
     const val FINGERPRINTING_PROTECTION_OVERRIDES =
-        "+CanvasRandomization,-WebGLRendererConstant,-WebGLVendorSanitize,-WebGLRenderInfo,-PdfjsSpoof,-NavigatorBuildID,-NetworkConnection"
+        "+CanvasRandomization,+WebGLRandomization,-WebGLRendererConstant,-WebGLVendorSanitize,-WebGLRenderInfo,-PdfjsSpoof,-NavigatorBuildID,-NetworkConnection"
 
     private val languageTagPattern = Regex("^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$")
 
