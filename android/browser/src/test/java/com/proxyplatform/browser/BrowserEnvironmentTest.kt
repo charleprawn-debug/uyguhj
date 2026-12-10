@@ -3,6 +3,7 @@ package com.proxyplatform.browser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BrowserEnvironmentTest {
@@ -51,5 +52,19 @@ class BrowserEnvironmentTest {
         assertEquals("America/Toronto", BrowserEnvironment.proxyTimeZone("America/Toronto"))
         assertEquals("UTC", BrowserEnvironment.proxyTimeZone("not/a-zone"))
         assertEquals("UTC", BrowserEnvironment.proxyTimeZone(""))
+    }
+
+    @Test
+    fun fingerprintingOverridesDisableSyntheticGpuPdfBuildIdAndNetInfoTargets() {
+        val tokens = BrowserEnvironment.FINGERPRINTING_PROTECTION_OVERRIDES.split(',')
+        assertTrue("+CanvasRandomization" in tokens)
+        assertTrue("+WebGLRandomization" in tokens)
+        assertTrue("-WebGLRendererConstant" in tokens)
+        assertTrue("-WebGLVendorSanitize" in tokens)
+        assertTrue("-WebGLRenderInfo" in tokens)
+        assertTrue("-PdfjsSpoof" in tokens)
+        assertTrue("-NavigatorBuildID" in tokens)
+        assertTrue("-NetworkConnection" in tokens)
+        assertTrue(BrowserEnvironment.GECKO_BUILD_ID.matches(Regex("^2026\\d{10}$")))
     }
 }

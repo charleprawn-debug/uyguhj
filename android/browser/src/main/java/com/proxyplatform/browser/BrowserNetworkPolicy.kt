@@ -1,8 +1,9 @@
 package com.proxyplatform.browser
 
 /**
- * Native engine policy, not simulated ICE candidates. An HTTP/SOCKS proxy is not
- * a general UDP tunnel: fail closed for WebRTC unless direct mode is explicit.
+ * Native engine policy, not simulated ICE candidates. Keep WebRTC APIs exposed
+ * like a standard Android browser while forcing ICE through the configured proxy
+ * and blocking host/LAN IP leaks in proxy modes.
  * Keep this pure so every launch mode can be covered without an Android device.
  */
 internal object BrowserNetworkPolicy {
@@ -24,8 +25,9 @@ internal object BrowserNetworkPolicy {
     fun preferences(mode: String): Map<String, Boolean> {
         val direct = mode == "direct"
         return linkedMapOf(
-            "media.peerconnection.enabled" to direct,
+            "media.peerconnection.enabled" to true,
             "media.peerconnection.ice.proxy_only" to !direct,
+            "media.peerconnection.ice.proxy_only_if_behind_proxy" to !direct,
             "media.peerconnection.ice.no_host" to true,
             "media.peerconnection.ice.default_address_only" to true,
             "media.peerconnection.ice.obfuscate_host_addresses" to true,

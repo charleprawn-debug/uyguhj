@@ -235,9 +235,9 @@ internal class BrowserController(private var activity: BrowserActivity) {
         launchConfig = config
         configSignature = config.signature()
         try {
-            // Validate/preserve legacy identity state, but do not expose its synthetic
-            // hardware or UA. Native Gecko owns identity in documents and workers.
-            BrowserIdentity.load(profileDirectory(config.profileId), config.profileId)
+            // Load and verify deterministic per-profile Android identity, then apply it
+            // natively through Gecko runtime prefs so HTTP, DOM, iframes, and workers match.
+            val identity = BrowserIdentity.load(profileDirectory(config.profileId), config.profileId)
             libraryStore = BrowserLibraryStore(profileDirectory(config.profileId), config.profileId)
             library = libraryStore?.load() ?: BrowserLibrary(
                 bookmarks = preferences.getStringSet("bookmarks_${config.profileId}", emptySet()).orEmpty()
@@ -252,13 +252,13 @@ internal class BrowserController(private var activity: BrowserActivity) {
                     .also { socks5Bridge = it }
                     .start()
             } else 0
-            val configFile = writeRuntimeConfig(config, socks5BridgePort)
+            val configFile = writeRuntimeConfig(config, identity, socks5BridgePort)
             val requestedLocales = BrowserEnvironment.requestedLocales(config.language)
             val settings = GeckoRuntimeSettings.Builder()
                 .arguments(arrayOf("-profile", profileDirectory(config.profileId).absolutePath))
                 .configFilePath(configFile.absolutePath)
                 .locales(requestedLocales)
-                .globalPrivacyControlEnabled(true)
+                .globalPrivacyControlEnabled(false)
                 .remoteDebuggingEnabled(false)
                 .consoleOutput(false)
                 .debugLogging(false)
@@ -882,7 +882,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
         selectedTabId = null
     }
 
-    private fun writeRuntimeConfig(config: BrowserLaunchConfig, socks5BridgePort: Int): File {
+    private fun writeRuntimeConfig(config: BrowserLaunchConfig, identity: BrowserIdentity, socks5BridgePort: Int): File {
         val directory = profileDirectory(config.profileId)
         val file = File(directory, "gecko-runtime.yaml")
         val safeLanguage = config.language.filter { it.isLetterOrDigit() || it in "-_, " }.ifBlank { "en-US,en" }
@@ -930,8 +930,23 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 "env:",
                 "  TZ: ${yamlString(safeTimeZone)}",
                 "prefs:",
-                // No UA/platform overrides: HTTP, documents and workers use native Gecko values.
+                // Per-profile native Gecko identity: applied uniformly across HTTP headers,
+                // documents, iframes, Web Workers, and WebGL without JS page-realm tampering.
+                "  general.useragent.override: ${yamlString(identity.userAgent)}",
+                "  general.appversion.override: ${yamlString(identity.firefoxAppVersion)}",
+                "  general.platform.override: ${yamlString(identity.platform)}",
+                "  general.oscpu.override: ${yamlString(identity.platform)}",
+                "  webgl.vendor-string-override: ${yamlString(identity.vendor)}",
+                "  webgl.renderer-string-override: ${yamlString(identity.renderer)}",
                 "  intl.accept_languages: ${yamlString(safeLanguage)}",
+                // Match standard Android mobile browser defaults: no Sec-GPC header, no desktop PDF
+                // plugin list, native Gecko 157 buildID, and native Network Information API.
+                "  privacy.globalprivacycontrol.enabled: false",
+                "  privacy.globalprivacycontrol.pbmode.enabled: false",
+                "  privacy.globalprivacycontrol.functionality.enabled: false",
+                "  pdfjs.disabled: true",
+                "  general.buildID.override: ${yamlString(BrowserEnvironment.GECKO_BUILD_ID)}",
+                "  dom.netinfo.enabled: true",
                 // Modern cookie partitioning replaces legacy FPI, which breaks SSO.
                 "  privacy.firstparty.isolate: false",
                 "  browser.cache.disk.parent_directory: ${yamlString(File(directory, "cache").absolutePath)}",

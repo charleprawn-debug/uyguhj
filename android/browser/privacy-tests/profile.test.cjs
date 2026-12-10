@@ -65,13 +65,25 @@ test("does not fabricate WebRTC, Canvas, UA client hints or dynamic script eleme
   }
 });
 
-test("native Gecko fingerprint protection remains enabled without document/session UA overrides", () => {
+test("native Gecko fingerprint protection applies per-profile engine prefs without session-only UA overrides", () => {
   assert.ok(activity.includes("settings.setFingerprintingProtection(true)"));
   assert.ok(activity.includes("settings.setFingerprintingProtectionPrivateBrowsing(true)"));
   assert.ok(activity.includes("settings.setBaselineFingerprintingProtection(true)"));
   assert.equal(activity.includes(".userAgentOverride("), false);
-  assert.equal(activity.includes("general.useragent.override:"), false);
-  assert.equal(activity.includes("general.platform.override:"), false);
+  assert.ok(activity.includes("general.useragent.override:"));
+  assert.ok(activity.includes("general.appversion.override:"));
+  assert.ok(activity.includes("general.platform.override:"));
+  assert.ok(activity.includes("general.oscpu.override:"));
+  assert.ok(activity.includes("webgl.vendor-string-override:"));
+  assert.ok(activity.includes("webgl.renderer-string-override:"));
+});
+
+test("runtime configuration preserves authentic Android mobile browser defaults", () => {
+  assert.ok(activity.includes(".globalPrivacyControlEnabled(false)"));
+  assert.ok(activity.includes("privacy.globalprivacycontrol.enabled: false"));
+  assert.ok(activity.includes("pdfjs.disabled: true"));
+  assert.ok(activity.includes("general.buildID.override:"));
+  assert.ok(activity.includes("dom.netinfo.enabled: true"));
 });
 
 test("profile seed and synthetic hardware are not sent to content scripts", () => {
