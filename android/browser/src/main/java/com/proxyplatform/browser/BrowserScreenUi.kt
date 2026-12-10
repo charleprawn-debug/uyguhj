@@ -273,11 +273,11 @@ internal fun BrowserScreen(controller: BrowserController) {
                     MenuRow(Icons.Default.Delete, "إدارة ومسح بيانات الملف", "اختر ما تريد حذفه دون التأثير على بقية الملفات") {
                         panel = null; confirmation = "data"
                     }
-                    Text("البيانات على هذا الجهاز وليست مزامنة سحابية. كلمات مرور البروكسي تبقى في التخزين المشفّر.",
+                    Text("تُشفَّر المحفوظات والسجل والتبويبات والكوكيز والبصمة وتُزامَن مع حساب KUN الخاص بك لتبقى متاحة عند الدخول من أي هاتف.",
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
                 "connection" -> {
-                    SheetHeading("اتصال هذا التبويب", controller.activeProfileName)
+                    SheetHeading("اتصال وهوية هذا الملف", controller.activeProfileName)
                     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         StatusCard(
                             if (tab?.secureConnection == true) "اتصال HTTPS متحقق منه" else if (home) "لم تُفتح صفحة ويب بعد" else "لم يُثبت اتصال HTTPS آمن",
@@ -286,7 +286,23 @@ internal fun BrowserScreen(controller: BrowserController) {
                         )
                         Text(controller.connectionLabel, fontWeight = FontWeight.SemiBold)
                         Text("${controller.languageLabel} · ${controller.timeZoneLabel}", color = colors.onSurfaceVariant)
-                        Text("حماية البصمة من محرك Gecko، بدون تزوير الشاشة أو GPU أو الصوت. السجل والمحفوظات والتبويبات المحفوظة مشفّرة بمفتاح خاص بهذا الملف.",
+                        controller.activeIdentity?.let { id ->
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = colors.surfaceVariant.copy(alpha = 0.55f),
+                                border = BorderStroke(1.dp, colors.outlineVariant),
+                            ) {
+                                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Text("بصمة الملف المقفلة سحابيًا", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                                    Text("الجهاز: ${BrowserIdentity.labelFor(id.vendor, id.renderer)}", style = MaterialTheme.typography.bodySmall)
+                                    Text("معالج الرسوميات (WebGL): ${id.vendor} · ${id.renderer}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                                    Text("الشاشة: ${id.width}×${id.height} (${id.pixelRatio}x) · ${id.platform}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                                    Text("المعرّف: ${id.seed.take(16)}…", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                                    Text(id.userAgent, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                                }
+                            }
+                        }
+                        Text("تُطبَّق البصمة على مستوى محرك Gecko الأصلي (HTTP، DOM، الإطارات، WebGL، والـ Workers) وتبقى مطابقة تمامًا على جميع أجهزتك.",
                             color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                         Text(if (controller.directConnection)
                             "WebRTC مباشر مع حجب مرشّحات الشبكة المحلية. قد تكشف اتصالات STUN/TURN عنوانك العام."
@@ -346,9 +362,12 @@ internal fun BrowserScreen(controller: BrowserController) {
                         }
                         HorizontalDivider(Modifier.padding(vertical = 8.dp), color = colors.outlineVariant)
                         MenuRow(Icons.Default.Settings, "المظهر والإعدادات") { panel = "settings" }
-                        MenuRow(Icons.Default.Info, "الاتصال والخصوصية") { panel = "connection" }
+                        MenuRow(Icons.Default.Info, "الاتصال والبصمة والخصوصية") { panel = "connection" }
+                        MenuRow(Icons.Default.Refresh, "حفظ ومزامنة الكوكيز إلى السحابة", "إغلاق الجلسة بأمان ورفع الكوكيز والبيانات لحسابك") {
+                            panel = null; controller.openProfileManager(syncToCloud = true)
+                        }
                         MenuRow(Icons.Default.AccountCircle, "إدارة ملفات التصفح", "تغيير الملف أو إعداد الاتصال") {
-                            panel = null; controller.openProfileManager()
+                            panel = null; controller.openProfileManager(syncToCloud = true)
                         }
                     }
                 }

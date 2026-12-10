@@ -7,31 +7,39 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -39,24 +47,13 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,12 +66,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -83,12 +83,16 @@ private val Ink: Color @Composable get() = MaterialTheme.colorScheme.onSurface
 private val Muted: Color @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
 private val Canvas: Color @Composable get() = MaterialTheme.colorScheme.background
 private val Primary: Color @Composable get() = MaterialTheme.colorScheme.primary
+private val Secondary: Color @Composable get() = MaterialTheme.colorScheme.secondary
 private val Line: Color @Composable get() = MaterialTheme.colorScheme.outlineVariant
 
 private enum class PortalPage { AUTH, HOME, EDIT }
 
 class BrowserHomeActivity : ComponentActivity() {
     private var profileCleanupResult: ((Boolean) -> Unit)? = null
+    private var pendingAutoSyncProfileId by mutableStateOf<String?>(null)
+    private var lastOpenedProfileId: String? = null
+
     private val cleanupLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         profileCleanupResult?.invoke(result.resultCode == android.app.Activity.RESULT_OK)
         profileCleanupResult = null
@@ -97,10 +101,18 @@ class BrowserHomeActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        intent.getStringExtra(EXTRA_SYNC_PROFILE_ID)?.takeIf(String::isNotBlank)?.let {
+            pendingAutoSyncProfileId = it
+        }
         setContent {
             BrowserTheme("dark") {
                 androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     BrowserPortalApp(
+                        pendingAutoSyncProfileId = pendingAutoSyncProfileId,
+                        onConsumeAutoSync = { pendingAutoSyncProfileId = null },
+                        onStopEngine = { afterStop ->
+                            BrowserEngineLauncher.stopEngine(this, afterStop)
+                        },
                         onOpen = { profile -> openProfile(profile) },
                         onClearProfileData = { profileId, completion ->
                             val intent = Intent(this, BrowserCleanupActivity::class.java).apply {
@@ -116,6 +128,24 @@ class BrowserHomeActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(EXTRA_SYNC_PROFILE_ID)?.takeIf(String::isNotBlank)?.let {
+            lastOpenedProfileId = null
+            pendingAutoSyncProfileId = it
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val recentlyOpened = lastOpenedProfileId
+        if (!recentlyOpened.isNullOrBlank()) {
+            lastOpenedProfileId = null
+            pendingAutoSyncProfileId = recentlyOpened
         }
     }
 
@@ -150,19 +180,28 @@ class BrowserHomeActivity : ComponentActivity() {
             putExtra("kun.browser.longitude", longitude)
             putExtra("kun.browser.profile_name", profile.name)
             putExtra("kun.browser.profile_id", profile.id)
+            putExtra(EXTRA_FINGERPRINT_JSON, profile.resolvedFingerprint.toJson().toString())
         }
+        lastOpenedProfileId = profile.id
         launchEngine(intent)
     }
 
     private fun launchEngine(intent: Intent) {
         BrowserEngineLauncher.launch(this, intent, onFailure = { message ->
+            lastOpenedProfileId = null
             android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
         })
     }
 }
 
 @Composable
-private fun BrowserPortalApp(onOpen: (BrowserProfile) -> Unit, onClearProfileData: (String, (Boolean) -> Unit) -> Unit) {
+private fun BrowserPortalApp(
+    pendingAutoSyncProfileId: String?,
+    onConsumeAutoSync: () -> Unit,
+    onStopEngine: (() -> Unit) -> Unit,
+    onOpen: (BrowserProfile) -> Unit,
+    onClearProfileData: (String, (Boolean) -> Unit) -> Unit,
+) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val api = remember { BrowserApi(context) }
     val scope = rememberCoroutineScope()
@@ -176,6 +215,9 @@ private fun BrowserPortalApp(onOpen: (BrowserProfile) -> Unit, onClearProfileDat
     var notice by remember { mutableStateOf<String?>(null) }
     var proxies by remember { mutableStateOf<List<AccountProxy>>(emptyList()) }
     var proxiesLoading by remember { mutableStateOf(false) }
+    var cloudSyncing by remember { mutableStateOf(false) }
+    var syncingProfileId by remember { mutableStateOf<String?>(null) }
+    var launchOverlayMessage by remember { mutableStateOf<String?>(null) }
     var profileStore by remember { mutableStateOf<BrowserProfileStore?>(null) }
     val profiles = remember { mutableStateListOf<BrowserProfile>() }
     var editing by remember { mutableStateOf<BrowserProfile?>(null) }
@@ -183,6 +225,11 @@ private fun BrowserPortalApp(onOpen: (BrowserProfile) -> Unit, onClearProfileDat
     var details by remember { mutableStateOf<BrowserProfile?>(null) }
     var deleteTarget by remember { mutableStateOf<BrowserProfile?>(null) }
     var logoutConfirmation by remember { mutableStateOf(false) }
+
+    fun replaceProfilesUi(items: List<BrowserProfile>) {
+        profiles.clear()
+        profiles.addAll(items)
+    }
 
     fun loadAccountData() {
         val owner = api.email
@@ -194,20 +241,157 @@ private fun BrowserPortalApp(onOpen: (BrowserProfile) -> Unit, onClearProfileDat
             return
         }
         profileStore = store
-        profiles.clear()
-        profiles.addAll(local.getOrThrow())
+        replaceProfilesUi(local.getOrThrow())
         proxiesLoading = true
+        cloudSyncing = true
         scope.launch {
-            val result = runCatching { withContext(Dispatchers.IO) { api.loadProxies() } }
+            val cloudResult = runCatching {
+                withContext(Dispatchers.IO) { BrowserCloudSync.syncAccountProfiles(context, api, store) }
+            }
             if (!api.isSignedIn || api.email != owner) return@launch
-            proxies = result.getOrDefault(emptyList())
-            notice = if (result.isFailure) "تعذر تحميل بروكسيات الحساب الآن؛ تستطيع إضافة بروكسي يدويًا." else null
+            cloudResult.onSuccess { synced ->
+                replaceProfilesUi(synced)
+                notice = if (synced.any { it.needsCloudDownload }) {
+                    "تمت استعادة ${synced.size} ملفًا من حسابك. ستُحمَّل الكوكيز تلقائيًا عند فتح أي ملف."
+                } else {
+                    null
+                }
+            }.onFailure {
+                notice = "تعذرت المزامنة السحابية الآن؛ تُعرض ملفاتك المحلية ويمكنك إعادة المحاولة."
+            }
+            cloudSyncing = false
+
+            val proxyResult = runCatching { withContext(Dispatchers.IO) { api.loadProxies() } }
+            if (!api.isSignedIn || api.email != owner) return@launch
+            proxies = proxyResult.getOrDefault(emptyList())
+            if (proxyResult.isFailure && notice == null) {
+                notice = "تعذر تحميل بروكسيات الحساب الآن؛ تستطيع إضافة بروكسي يدويًا."
+            }
             proxiesLoading = false
+        }
+    }
+
+    fun syncAllNow() {
+        val store = profileStore ?: return
+        if (cloudSyncing || syncingProfileId != null) return
+        val owner = api.email
+        cloudSyncing = true
+        notice = "جارٍ مزامنة جميع الملفات والكوكيز والبصمات مع السحابة…"
+        onStopEngine {
+            scope.launch {
+                val result = runCatching {
+                    withContext(Dispatchers.IO) { BrowserCloudSync.syncAllProfiles(context, api, store) }
+                }
+                if (!api.isSignedIn || api.email != owner) return@launch
+                cloudSyncing = false
+                result.onSuccess { summary ->
+                    replaceProfilesUi(summary.profiles)
+                    notice = when {
+                        summary.errorCount > 0 -> "اكتملت المزامنة مع ${summary.errorCount} أخطاء (رفع ${summary.uploadedCount}، تحميل ${summary.downloadedCount})."
+                        summary.downloadedCount > 0 || summary.uploadedCount > 0 ->
+                            "تمت المزامنة السحابية بنجاح (تم رفع ${summary.uploadedCount} وتحميل ${summary.downloadedCount})."
+                        else -> "جميع ملفاتك وكوكيزك وبصماتك محدّثة بالكامل على السحابة."
+                    }
+                }.onFailure {
+                    notice = it.message ?: "تعذرت المزامنة السحابية. تحقق من الاتصال وحاول مجددًا."
+                }
+            }
+        }
+    }
+
+    fun syncSingleProfileNow(profile: BrowserProfile) {
+        val store = profileStore ?: return
+        if (cloudSyncing || syncingProfileId != null) return
+        val owner = api.email
+        syncingProfileId = profile.id
+        onStopEngine {
+            scope.launch {
+                val result = runCatching {
+                    withContext(Dispatchers.IO) { BrowserCloudSync.syncSingleProfile(context, api, store, profile) }
+                }
+                if (!api.isSignedIn || api.email != owner) return@launch
+                syncingProfileId = null
+                result.onSuccess { (_, message) ->
+                    replaceProfilesUi(store.load())
+                    notice = "${profile.name}: $message"
+                }.onFailure {
+                    notice = "${profile.name}: ${it.message ?: "تعذرت مزامنة هذا الملف."}"
+                }
+            }
+        }
+    }
+
+    fun openProfileWithCloudRestore(profile: BrowserProfile) {
+        val store = profileStore ?: run {
+            onOpen(profile)
+            return
+        }
+        val dir = BrowserCloudSync.profileDirectory(context, profile.id)
+        val hasLocalState = java.io.File(dir, "cookies.sqlite").exists() || java.io.File(dir, "privacy-identity-v2.properties").exists()
+        val needsRestore = profile.needsCloudDownload || (profile.stateRevision > 0L && !hasLocalState)
+        if (!needsRestore) {
+            onOpen(profile)
+            return
+        }
+        val owner = api.email
+        launchOverlayMessage = "جارٍ استعادة الكوكيز والبيانات والبصمة لملف «${profile.name}» من السحابة…"
+        onStopEngine {
+            scope.launch {
+                val result = runCatching {
+                    withContext(Dispatchers.IO) {
+                        BrowserCloudSync.prepareProfileForLaunch(context, api, store, profile)
+                    }
+                }
+                if (!api.isSignedIn || api.email != owner) {
+                    launchOverlayMessage = null
+                    return@launch
+                }
+                launchOverlayMessage = null
+                result.onSuccess { readyProfile ->
+                    replaceProfilesUi(store.load())
+                    onOpen(readyProfile)
+                }.onFailure {
+                    notice = "تعذرت استعادة النسخة السحابية لملف ${profile.name}: ${it.message ?: "خطأ في الاتصال"}."
+                }
+            }
         }
     }
 
     LaunchedEffect(api.isSignedIn, page) {
         if (api.isSignedIn && page == PortalPage.HOME && profileStore == null) loadAccountData()
+    }
+
+    // Automatically upload updated cookies, storage, and tabs when returning from a browser session.
+    LaunchedEffect(pendingAutoSyncProfileId, profileStore, api.isSignedIn) {
+        val targetId = pendingAutoSyncProfileId ?: return@LaunchedEffect
+        val store = profileStore ?: return@LaunchedEffect
+        if (!api.isSignedIn) {
+            onConsumeAutoSync()
+            return@LaunchedEffect
+        }
+        onConsumeAutoSync()
+        val target = profiles.firstOrNull { it.id == targetId } ?: return@LaunchedEffect
+        val owner = api.email
+        syncingProfileId = target.id
+        onStopEngine {
+            scope.launch {
+                val result = runCatching {
+                    withContext(Dispatchers.IO) {
+                        BrowserCloudSync.uploadProfileState(context, api, store, target, force = false)
+                    }
+                }
+                if (!api.isSignedIn || api.email != owner) return@launch
+                syncingProfileId = null
+                result.onSuccess { (_, uploaded) ->
+                    replaceProfilesUi(store.load())
+                    if (uploaded) {
+                        notice = "تم حفظ ومزامنة كوكيز وبيانات «${target.name}» إلى السحابة تلقائيًا."
+                    }
+                }.onFailure {
+                    notice = "تم حفظ «${target.name}» محليًا؛ تعذر الرفع السحابي التلقائي (${it.message ?: "تحقق من الإنترنت"})."
+                }
+            }
+        }
     }
 
     Surface(Modifier.fillMaxSize().safeDrawingPadding(), color = Canvas) {
@@ -252,15 +436,17 @@ private fun BrowserPortalApp(onOpen: (BrowserProfile) -> Unit, onClearProfileDat
                 email = api.email,
                 profiles = profiles,
                 loadingProxies = proxiesLoading,
+                cloudSyncing = cloudSyncing,
+                syncingProfileId = syncingProfileId,
                 notice = notice,
                 onCreate = { error = null; editing = null; showEditor = true; page = PortalPage.EDIT },
                 onDetails = { details = it },
                 onEdit = { error = null; editing = it; showEditor = true; page = PortalPage.EDIT },
                 onDelete = { deleteTarget = it },
-                onOpen = onOpen,
-                onLogout = {
-                    logoutConfirmation = true
-                },
+                onOpen = { openProfileWithCloudRestore(it) },
+                onSyncProfile = { syncSingleProfileNow(it) },
+                onSyncAll = { syncAllNow() },
+                onLogout = { logoutConfirmation = true },
                 onReloadProxies = { loadAccountData() },
             )
             PortalPage.EDIT -> BrowserProfileEditor(
@@ -272,74 +458,148 @@ private fun BrowserPortalApp(onOpen: (BrowserProfile) -> Unit, onClearProfileDat
                 onCancel = { showEditor = false; page = PortalPage.HOME },
                 onSave = { profile ->
                     if (!busy) {
-                    busy = true
-                    scope.launch {
-                    val result = runCatching { withContext(Dispatchers.IO) {
-                        profileStore?.save(profile) ?: throw IllegalStateException("تعذّر فتح تخزين الملفات؛ عد إلى القائمة وأعد المحاولة.")
-                    } }
-                    busy = false
-                    result
-                        .onSuccess { error = null; profiles.clear(); profiles.addAll(it); showEditor = false; editing = null; page = PortalPage.HOME; notice = "تم حفظ ملف التصفح على هذا الجهاز." }
-                        .onFailure { error = it.message ?: "تعذر حفظ الملف." }
-                    }
+                        busy = true
+                        scope.launch {
+                            val result = runCatching {
+                                withContext(Dispatchers.IO) {
+                                    val store = profileStore
+                                        ?: throw IllegalStateException("تعذّر فتح تخزين الملفات؛ عد إلى القائمة وأعد المحاولة.")
+                                    store.save(profile)
+                                    val cloudSaved = runCatching { api.upsertBrowserProfile(profile) }
+                                    if (cloudSaved.isSuccess) {
+                                        store.save(cloudSaved.getOrThrow()) to true
+                                    } else {
+                                        store.load() to false
+                                    }
+                                }
+                            }
+                            busy = false
+                            result.onSuccess { (updatedList, syncedToCloud) ->
+                                error = null
+                                replaceProfilesUi(updatedList)
+                                showEditor = false
+                                editing = null
+                                page = PortalPage.HOME
+                                notice = if (syncedToCloud) {
+                                    "تم حفظ الملف وبصمته ومزامنتهما سحابيًا مع حسابك."
+                                } else {
+                                    "تم حفظ الملف محليًا؛ ستتم مزامنته تلقائيًا عند توفر الاتصال."
+                                }
+                            }.onFailure { error = it.message ?: "تعذر حفظ الملف." }
+                        }
                     }
                 },
             )
         }
     }
 
+    launchOverlayMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("استعادة سحابية") },
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                    Text(message, style = MaterialTheme.typography.bodyMedium)
+                }
+            },
+            confirmButton = { },
+        )
+    }
+
     if (logoutConfirmation) AlertDialog(
         onDismissRequest = { logoutConfirmation = false },
         title = { Text("تسجيل الخروج؟") },
-        text = { Text("ستبقى ملفاتك وبياناتها على هذا الجهاز، وستظهر عند الدخول إلى الحساب نفسه. تسجيل الخروج لا يحذفها.") },
-        confirmButton = { TextButton(onClick = {
-            api.signOut(); profileStore = null; profiles.clear(); proxies = emptyList()
-            error = null; notice = null; page = PortalPage.AUTH; isRegister = false; logoutConfirmation = false
-        }) { Text("تسجيل الخروج") } },
+        text = { Text("ملفاتك وكوكيزك وبصماتك المتزامنة محفوظة في حسابك السحابي، ويمكنك استعادتها عند الدخول من أي هاتف.") },
+        confirmButton = {
+            TextButton(onClick = {
+                api.signOut(); profileStore = null; profiles.clear(); proxies = emptyList()
+                error = null; notice = null; page = PortalPage.AUTH; isRegister = false; logoutConfirmation = false
+            }) { Text("تسجيل الخروج") }
+        },
         dismissButton = { TextButton(onClick = { logoutConfirmation = false }) { Text("إلغاء") } },
     )
+
     details?.let { profile ->
+        val fp = profile.resolvedFingerprint
         AlertDialog(
             onDismissRequest = { details = null },
             title = { Text(profile.name, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (profile.groupName.isNotBlank()) {
+                        Text("المجموعة: ${profile.groupName}", fontWeight = FontWeight.SemiBold, color = Primary)
+                    }
                     Text("الاتصال: ${if (profile.proxyId == "direct") "مباشر بدون بروكسي" else "${profile.protocol.uppercase()} • ${profile.host}:${profile.port}"}")
                     Text("لغة الويب: ${if (profile.languageMode == "auto") BrowserEnvironment.proxyAcceptLanguages(profile.detectedCountryCode) else BrowserEnvironment.normalizeAcceptLanguages(profile.language) ?: "en-US"}")
                     Text("منطقة وقت صفحات الويب: ${if (profile.proxyId == "direct") BrowserEnvironment.DEFAULT_TIME_ZONE else BrowserEnvironment.proxyTimeZone(profile.detectedTimeZone)}")
                     Text("الموقع: ${when (profile.locationMode) { "custom" -> "مخصص (${profile.latitude}, ${profile.longitude})"; "off" -> "غير محدد"; else -> if (profile.proxyId == "direct") "الموقع مغلق" else "تلقائي حسب عنوان خروج البروكسي" }}")
-                    Text("كلمة مرور البروكسي محفوظة مشفّرة على هذا الجهاز.", style = MaterialTheme.typography.bodySmall, color = Muted)
+                    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                        Column(Modifier.fillMaxWidth().padding(11.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("البصمة المقفلة سحابيًا", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge, color = Ink)
+                            Text("الجهاز: ${fp.deviceLabel.ifBlank { BrowserIdentity.labelFor(fp.vendor, fp.renderer) }}", style = MaterialTheme.typography.bodySmall)
+                            Text("WebGL: ${fp.vendor} · ${fp.renderer}", style = MaterialTheme.typography.bodySmall, color = Muted)
+                            Text("الشاشة: ${fp.width}×${fp.height} (${fp.pixelRatio}x) · ${fp.platform}", style = MaterialTheme.typography.bodySmall, color = Muted)
+                            Text("بصمة البذرة: ${fp.seed.take(16)}…", style = MaterialTheme.typography.bodySmall, color = Muted)
+                            Text(fp.userAgent, style = MaterialTheme.typography.labelSmall, color = Muted)
+                        }
+                    }
+                    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)) {
+                        Column(Modifier.fillMaxWidth().padding(11.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("حالة المزامنة السحابية", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge, color = Ink)
+                            Text(
+                                if (profile.stateRevision > 0L) {
+                                    "النسخة السحابية: v${profile.stateRevision} · ${BrowserCloudSync.formatBytes(profile.stateSizeBytes)}"
+                                } else {
+                                    "الإعدادات والبصمة متزامنة؛ لم تُرفع كوكيز بعد."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            if (profile.lastDeviceName.isNotBlank()) {
+                                Text("آخر جهاز مزامن: ${profile.lastDeviceName}", style = MaterialTheme.typography.bodySmall, color = Muted)
+                            }
+                        }
+                    }
+                    if (profile.notes.isNotBlank()) {
+                        Text("ملاحظات: ${profile.notes}", style = MaterialTheme.typography.bodySmall, color = Muted)
+                    }
+                    Text("كلمات مرور البروكسي وملفات الكوكيز تُشفَّر عند التخزين والمزامنة.", style = MaterialTheme.typography.bodySmall, color = Muted)
                 }
             },
             confirmButton = { TextButton(onClick = { details = null }) { Text("إغلاق") } },
         )
     }
+
     deleteTarget?.let { profile ->
         AlertDialog(
             onDismissRequest = { if (!busy) deleteTarget = null },
             title = { Text("حذف ملف التصفح؟") },
-            text = { Text("سيُحذف الملف وإعداداته المحفوظة من هذا الجهاز. لا يمكن التراجع عن ذلك.") },
+            text = { Text("سيُحذف الملف والكوكيز والبصمة من هذا الجهاز ومن السحابة نهائيًا. لا يمكن التراجع عن ذلك.") },
             confirmButton = {
                 TextButton(onClick = {
                     if (!busy) {
                         busy = true
                         onClearProfileData(profile.id) { cleared ->
-                        if (cleared) scope.launch {
-                            val result = runCatching { withContext(Dispatchers.IO) {
-                                checkNotNull(profileStore).delete(profile.id)
-                            } }
-                            busy = false
-                            result.onSuccess {
-                                profiles.clear(); profiles.addAll(it)
-                                deleteTarget = null
-                            }.onFailure {
-                                deleteTarget = null
-                                notice = "مُسحت بيانات التصفح لكن تعذّر حذف إعداد الملف؛ أعد محاولة حذفه."
+                            if (cleared) scope.launch {
+                                val result = runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        runCatching { api.deleteBrowserProfile(profile.id) }
+                                        checkNotNull(profileStore).delete(profile.id)
+                                    }
+                                }
+                                busy = false
+                                result.onSuccess {
+                                    replaceProfilesUi(it)
+                                    deleteTarget = null
+                                    notice = "تم حذف الملف وبياناته من الجهاز والسحابة."
+                                }.onFailure {
+                                    deleteTarget = null
+                                    notice = "مُسحت بيانات التصفح لكن تعذّر حذف إعداد الملف؛ أعد محاولة حذفه."
+                                }
+                            } else {
+                                busy = false; deleteTarget = null
+                                notice = "تعذّر تأكيد مسح بيانات الملف. أبقينا إعداداته كي تتمكن من إعادة المحاولة."
                             }
-                        } else {
-                            busy = false; deleteTarget = null
-                            notice = "تعذّر تأكيد مسح بيانات الملف. أبقينا إعداداته كي تتمكن من إعادة المحاولة."
-                        }
                         }
                     }
                 }, enabled = !busy) { Text(if (busy) "جارٍ الحذف…" else "حذف") }
@@ -364,13 +624,13 @@ internal fun AuthPortal(
             }
             Spacer(Modifier.height(10.dp))
             Text(stringResource(R.string.app_name), color = Ink, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold)
-            Text("مساحة مستقلة لكل جانب من يومك", color = Muted, style = MaterialTheme.typography.bodyMedium)
+            Text("متصفح ملفات معزولة ومزامنة سحابية كاملة", color = Muted, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(26.dp))
             Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
+                border = BorderStroke(1.dp, Line)) {
                 Column(Modifier.fillMaxWidth().padding(22.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
                     Text(if (register) "إنشاء حساب KUN" else "أهلًا بعودتك", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Ink)
-                    Text("استخدم حساب KUN نفسه الذي تستعمله في التطبيق الأساسي.", color = Muted, style = MaterialTheme.typography.bodyMedium)
+                    Text("سجّل دخولك لاستعادة جميع ملفاتك وكوكيزك وبصماتك على أي هاتف.", color = Muted, style = MaterialTheme.typography.bodyMedium)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = !register, onClick = { onToggle(false) }, enabled = !busy, label = { Text("تسجيل الدخول") })
                         FilterChip(selected = register, onClick = { onToggle(true) }, enabled = !busy, label = { Text("حساب جديد") })
@@ -396,56 +656,167 @@ internal fun AuthPortal(
 
 @Composable
 private fun BrowserDashboard(
-    email: String, profiles: List<BrowserProfile>, loadingProxies: Boolean, notice: String?,
-    onCreate: () -> Unit, onDetails: (BrowserProfile) -> Unit, onEdit: (BrowserProfile) -> Unit,
-    onDelete: (BrowserProfile) -> Unit, onOpen: (BrowserProfile) -> Unit, onLogout: () -> Unit, onReloadProxies: () -> Unit,
+    email: String,
+    profiles: List<BrowserProfile>,
+    loadingProxies: Boolean,
+    cloudSyncing: Boolean,
+    syncingProfileId: String?,
+    notice: String?,
+    onCreate: () -> Unit,
+    onDetails: (BrowserProfile) -> Unit,
+    onEdit: (BrowserProfile) -> Unit,
+    onDelete: (BrowserProfile) -> Unit,
+    onOpen: (BrowserProfile) -> Unit,
+    onSyncProfile: (BrowserProfile) -> Unit,
+    onSyncAll: () -> Unit,
+    onLogout: () -> Unit,
+    onReloadProxies: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
-    val filtered = profiles.filter { it.name.contains(query, true) || it.host.contains(query, true) }
-    Column(Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 18.dp)) {
+    var selectedGroup by remember { mutableStateOf("") }
+    val groups = remember(profiles.toList()) {
+        profiles.map { it.groupName.trim() }.filter(String::isNotBlank).distinct().sorted()
+    }
+    val filtered = profiles.filter { p ->
+        val matchesGroup = selectedGroup.isBlank() || p.groupName.equals(selectedGroup, ignoreCase = true)
+        val matchesQuery = query.isBlank() ||
+            p.name.contains(query, true) ||
+            p.host.contains(query, true) ||
+            p.groupName.contains(query, true) ||
+            p.notes.contains(query, true)
+        matchesGroup && matchesQuery
+    }
+    val syncedWithStateCount = profiles.count { it.stateRevision > 0L }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("مساحاتك", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold, color = Ink)
-                Text(email, style = MaterialTheme.typography.bodySmall, color = Muted)
+                Text("مساحاتك السحابية", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold, color = Ink)
+                Text(email, style = MaterialTheme.typography.bodySmall, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             TextButton(onClick = onLogout) { Text("خروج") }
         }
-        Spacer(Modifier.height(14.dp))
-        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(26.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-            Row(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.surfaceVariant))).padding(22.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("كل شيء في مكانه.", color = Ink, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    Text("افصل العمل عن الشخصي، واختر لكل ملف اتصاله وإعداداته.", color = Muted, style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(12.dp))
+        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .background(Brush.horizontalGradient(listOf(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.surfaceVariant)))
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("مزامنة سحابية كاملة", color = Ink, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "${profiles.size} ملف · $syncedWithStateCount بنسخة كوكيز وجلسات محفوظة",
+                            color = Muted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Surface(Modifier.size(46.dp), shape = RoundedCornerShape(15.dp), color = Canvas) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text("${profiles.size}", color = Primary, fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleMedium)
+                        }
+                    }
                 }
-                Surface(Modifier.size(48.dp), shape = RoundedCornerShape(16.dp), color = Canvas) { Box(contentAlignment = Alignment.Center) { Text("${profiles.size}", color = Primary, fontWeight = FontWeight.Bold) } }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onCreate,
+                        modifier = Modifier.weight(1.15f).height(46.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Primary),
+                    ) {
+                        Icon(Icons.Default.Add, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("ملف جديد", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = onSyncAll,
+                        enabled = !cloudSyncing && syncingProfileId == null,
+                        modifier = Modifier.weight(1f).height(46.dp),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        if (cloudSyncing) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text("مزامنة…")
+                        } else {
+                            Icon(Icons.Default.Refresh, null, Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("مزامنة الكل")
+                        }
+                    }
+                }
             }
         }
-        Spacer(Modifier.height(12.dp))
-        Button(onClick = onCreate, modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Primary)) {
-            Icon(Icons.Default.Add, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp))
-            Text("إنشاء مساحة تصفح", fontWeight = FontWeight.Bold)
+        OutlinedTextField(
+            query, { query = it },
+            Modifier.fillMaxWidth().padding(top = 10.dp),
+            placeholder = { Text("ابحث بالاسم أو المجموعة أو البروكسي") },
+            leadingIcon = { Icon(Icons.Default.Search, null) },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+        )
+        if (groups.isNotEmpty()) {
+            LazyRow(
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                item {
+                    FilterChip(
+                        selected = selectedGroup.isBlank(),
+                        onClick = { selectedGroup = "" },
+                        label = { Text("الكل (${profiles.size})") },
+                    )
+                }
+                items(groups) { group ->
+                    FilterChip(
+                        selected = selectedGroup.equals(group, ignoreCase = true),
+                        onClick = { selectedGroup = if (selectedGroup.equals(group, true)) "" else group },
+                        label = { Text(group) },
+                    )
+                }
+            }
         }
-        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(top = 12.dp),
-            placeholder = { Text("ابحث عن ملف أو بروكسي") }, leadingIcon = { Icon(Icons.Default.Search, null) },
-            singleLine = true, shape = RoundedCornerShape(18.dp))
-        if (loadingProxies) Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)); Text("جارٍ تحميل بروكسيات حسابك", color = Muted, style = MaterialTheme.typography.bodySmall) }
-        if (notice != null) Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(notice, Modifier.weight(1f), color = Muted, style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = onReloadProxies) { Text("تحديث") }
+        if (loadingProxies) {
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("جارٍ تحديث البروكسيات والملفات السحابية…", color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
         }
-        Spacer(Modifier.height(12.dp))
+        if (notice != null) {
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(notice, Modifier.weight(1f), color = Muted, style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = onReloadProxies) { Text("تحديث") }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
         if (filtered.isEmpty()) {
-            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
+            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, Line)) {
                 Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (profiles.isEmpty()) "مساحتك الأولى بانتظارك" else "لا توجد نتائج مطابقة", color = Ink, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                    Text(if (profiles.isEmpty()) "سمّها واختر الاتصال. إعداداتك وبيانات تصفحك تبقى منفصلة." else "جرّب اسم الملف أو عنوان البروكسي.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        if (profiles.isEmpty()) "أنشئ ملف تصفح مع بروكسي وبصمة مستقلة، وستُحفظ بياناته وكوكيزه في حسابك السحابي."
+                        else "جرّب اسم الملف أو المجموعة أو عنوان البروكسي.",
+                        color = Muted, style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
         } else {
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(filtered, key = { it.id }) { profile ->
-                    ProfileCard(profile, onDetails, onEdit, onDelete, onOpen)
+                    ProfileCard(
+                        profile = profile,
+                        isSyncing = syncingProfileId == profile.id,
+                        anyBusy = cloudSyncing || syncingProfileId != null,
+                        onDetails = onDetails,
+                        onEdit = onEdit,
+                        onDelete = onDelete,
+                        onOpen = onOpen,
+                        onSync = onSyncProfile,
+                    )
                 }
             }
         }
@@ -453,23 +824,86 @@ private fun BrowserDashboard(
 }
 
 @Composable
-private fun ProfileCard(profile: BrowserProfile, onDetails: (BrowserProfile) -> Unit, onEdit: (BrowserProfile) -> Unit, onDelete: (BrowserProfile) -> Unit, onOpen: (BrowserProfile) -> Unit) {
-    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
+private fun ProfileCard(
+    profile: BrowserProfile,
+    isSyncing: Boolean,
+    anyBusy: Boolean,
+    onDetails: (BrowserProfile) -> Unit,
+    onEdit: (BrowserProfile) -> Unit,
+    onDelete: (BrowserProfile) -> Unit,
+    onOpen: (BrowserProfile) -> Unit,
+    onSync: (BrowserProfile) -> Unit,
+) {
+    val fp = profile.resolvedFingerprint
+    Card(
+        Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, Line),
+    ) {
         Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Surface(Modifier.size(48.dp), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.primaryContainer) { Box(contentAlignment = Alignment.Center) { Text(profile.name.take(1), color = Primary, fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleLarge) } }
+                Surface(Modifier.size(46.dp), shape = RoundedCornerShape(15.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(profile.name.take(1), color = Primary, fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleLarge)
+                    }
+                }
                 Spacer(Modifier.width(11.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(profile.name, color = Ink, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, maxLines = 2)
-                    Text(if (profile.proxyId == "direct") "مباشر · بدون بروكسي" else "${profile.protocol.uppercase()}  ·  ${profile.host}:${profile.port}", color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(profile.name, color = Ink, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        if (profile.groupName.isNotBlank()) {
+                            Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                                Text(profile.groupName, Modifier.padding(horizontal = 7.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall, color = Primary, maxLines = 1)
+                            }
+                        }
+                    }
+                    Text(
+                        if (profile.proxyId == "direct") "مباشر · بدون بروكسي" else "${profile.protocol.uppercase()} · ${profile.host}:${profile.port}",
+                        color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 TextButton(onClick = { onDetails(profile) }) { Text("التفاصيل") }
             }
-            ProfileInfoPills(profile)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                Button(onClick = { onOpen(profile) }, modifier = Modifier.weight(1.25f).heightIn(min = 48.dp), shape = RoundedCornerShape(15.dp)) { Text("ابدأ التصفح", fontWeight = FontWeight.Bold) }
-                OutlinedButton(onClick = { onEdit(profile) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp), shape = RoundedCornerShape(15.dp)) { Text("تعديل") }
-                TextButton(onClick = { onDelete(profile) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("حذف", color = MaterialTheme.colorScheme.error) }
+            ProfileInfoPills(profile, fp)
+            if (profile.notes.isNotBlank()) {
+                Text(profile.notes, color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    onClick = { onOpen(profile) },
+                    enabled = !anyBusy,
+                    modifier = Modifier.weight(1.3f).heightIn(min = 46.dp),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text(if (profile.needsCloudDownload) "استعادة وفتح" else "ابدأ التصفح", fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = { onSync(profile) },
+                    enabled = !anyBusy,
+                    modifier = Modifier.heightIn(min = 46.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                ) {
+                    if (isSyncing) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Default.Refresh, contentDescription = "مزامنة الملف", modifier = Modifier.size(18.dp))
+                    }
+                }
+                OutlinedButton(
+                    onClick = { onEdit(profile) },
+                    enabled = !anyBusy,
+                    modifier = Modifier.heightIn(min = 46.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                ) { Text("تعديل") }
+                TextButton(
+                    onClick = { onDelete(profile) },
+                    enabled = !anyBusy,
+                    modifier = Modifier.heightIn(min = 46.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) { Text("حذف", color = MaterialTheme.colorScheme.error) }
             }
         }
     }
@@ -477,22 +911,56 @@ private fun ProfileCard(profile: BrowserProfile, onDetails: (BrowserProfile) -> 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ProfileInfoPills(profile: BrowserProfile) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                InfoPill(if (profile.languageMode == "auto") BrowserEnvironment.proxyAcceptLanguages(profile.detectedCountryCode) else BrowserEnvironment.normalizeAcceptLanguages(profile.language) ?: "en-US")
-                InfoPill(if (profile.proxyId == "direct") "UTC" else BrowserEnvironment.proxyTimeZone(profile.detectedTimeZone))
-                InfoPill(when (profile.locationMode) { "custom" -> "موقع مخصص"; "off" -> "الموقع مغلق"; else -> if (profile.proxyId == "direct") "الموقع مغلق" else "موقع تلقائي" })
+private fun ProfileInfoPills(profile: BrowserProfile, fp: ProfileFingerprint) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val syncText = when {
+            profile.needsCloudDownload -> "سحابة v${profile.stateRevision} · جاهز للاستعادة"
+            profile.stateRevision > 0L -> "متزامن v${profile.stateRevision} · ${BrowserCloudSync.formatBytes(profile.stateSizeBytes)}"
+            else -> "سحابي · بلا كوكيز بعد"
+        }
+        val syncTint = when {
+            profile.needsCloudDownload -> MaterialTheme.colorScheme.primaryContainer
+            profile.stateRevision > 0L -> Secondary.copy(alpha = 0.16f)
+            else -> MaterialTheme.colorScheme.surfaceVariant
+        }
+        val syncColor = when {
+            profile.needsCloudDownload -> Primary
+            profile.stateRevision > 0L -> Secondary
+            else -> Muted
+        }
+        Surface(shape = RoundedCornerShape(10.dp), color = syncTint) {
+            Row(Modifier.padding(horizontal = 9.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Icon(if (profile.stateRevision > 0L) Icons.Default.Check else Icons.Default.Lock, null, Modifier.size(13.dp), tint = syncColor)
+                Text(syncText, style = MaterialTheme.typography.labelSmall, color = syncColor, maxLines = 1)
             }
+        }
+        InfoPill(fp.deviceLabel.ifBlank { BrowserIdentity.labelFor(fp.vendor, fp.renderer) })
+        InfoPill(if (profile.languageMode == "auto") BrowserEnvironment.proxyAcceptLanguages(profile.detectedCountryCode) else BrowserEnvironment.normalizeAcceptLanguages(profile.language) ?: "en-US")
+        InfoPill(if (profile.proxyId == "direct") "UTC" else BrowserEnvironment.proxyTimeZone(profile.detectedTimeZone))
+    }
 }
 
 @Composable
 private fun InfoPill(text: String) {
-    Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant) { Text(text, Modifier.padding(horizontal = 9.dp, vertical = 6.dp), style = MaterialTheme.typography.labelSmall, color = Muted, maxLines = 1) }
+    Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+        Text(text, Modifier.padding(horizontal = 9.dp, vertical = 5.dp), style = MaterialTheme.typography.labelSmall, color = Muted, maxLines = 1)
+    }
 }
 
 @Composable
-private fun BrowserProfileEditor(initial: BrowserProfile?, accountProxies: List<AccountProxy>, proxiesLoading: Boolean, saveError: String?, saving: Boolean, onCancel: () -> Unit, onSave: (BrowserProfile) -> Unit) {
+private fun BrowserProfileEditor(
+    initial: BrowserProfile?,
+    accountProxies: List<AccountProxy>,
+    proxiesLoading: Boolean,
+    saveError: String?,
+    saving: Boolean,
+    onCancel: () -> Unit,
+    onSave: (BrowserProfile) -> Unit,
+) {
+    val profileId = remember(initial?.id) { initial?.id ?: java.util.UUID.randomUUID().toString() }
     var name by remember(initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
+    var groupName by remember(initial?.id) { mutableStateOf(initial?.groupName.orEmpty()) }
+    var notes by remember(initial?.id) { mutableStateOf(initial?.notes.orEmpty()) }
     var proxyId by remember(initial?.id) { mutableStateOf(initial?.proxyId ?: "manual") }
     var protocol by remember(initial?.id) { mutableStateOf(initial?.protocol ?: "socks5") }
     var host by remember(initial?.id) { mutableStateOf(initial?.host.orEmpty()) }
@@ -506,6 +974,9 @@ private fun BrowserProfileEditor(initial: BrowserProfile?, accountProxies: List<
     }
     var latitude by remember(initial?.id) { mutableStateOf(initial?.latitude.orEmpty()) }
     var longitude by remember(initial?.id) { mutableStateOf(initial?.longitude.orEmpty()) }
+    var fingerprint by remember(initial?.id) {
+        mutableStateOf(initial?.resolvedFingerprint ?: BrowserIdentity.createFingerprint(profileId, "auto", randomizeSeed = false))
+    }
     var formError by remember(initial?.id) { mutableStateOf<String?>(null) }
     var detected by remember(initial?.id) {
         mutableStateOf(
@@ -518,13 +989,17 @@ private fun BrowserProfileEditor(initial: BrowserProfile?, accountProxies: List<
     var probeError by remember(initial?.id) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     var discard by remember { mutableStateOf(false) }
-    val dirty = name != initial?.name.orEmpty() || host != initial?.host.orEmpty() ||
+    val dirty = name != initial?.name.orEmpty() ||
+        groupName != initial?.groupName.orEmpty() ||
+        notes != initial?.notes.orEmpty() ||
+        host != initial?.host.orEmpty() ||
         port != initial?.port?.takeIf { it > 0 }?.toString().orEmpty() ||
         username != initial?.username.orEmpty() || password != initial?.password.orEmpty() ||
         proxyId != (initial?.proxyId ?: "manual") || languageMode != (initial?.languageMode ?: "auto") ||
         language != initial?.language.orEmpty() || latitude != initial?.latitude.orEmpty() ||
         longitude != initial?.longitude.orEmpty() || locationMode != (initial?.locationMode ?: "auto") ||
-        protocol != (initial?.protocol ?: "socks5")
+        protocol != (initial?.protocol ?: "socks5") ||
+        (initial != null && fingerprint != initial.resolvedFingerprint)
     fun cancel() { if (!saving) { if (dirty) discard = true else onCancel() } }
     BackHandler { cancel() }
     if (discard) AlertDialog(
@@ -537,12 +1012,51 @@ private fun BrowserProfileEditor(initial: BrowserProfile?, accountProxies: List<
     Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 18.dp, vertical = 10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = ::cancel, enabled = !saving) { Text("رجوع") }
-            Text(if (initial == null) "إنشاء ملف" else "تعديل الملف", Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center, color = Ink, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+            Text(if (initial == null) "إنشاء ملف احترافي" else "تعديل الملف", Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center, color = Ink, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.width(54.dp))
         }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
-            OutlinedTextField(value = name, onValueChange = { name = it; formError = null }, modifier = Modifier.fillMaxWidth(), label = { Text("اسم الملف") }, placeholder = { Text("مثال: عمل، شخصي، متجر") }, singleLine = true, shape = RoundedCornerShape(14.dp))
-            Text("البروكسي", color = Ink, fontWeight = FontWeight.Bold)
+            OutlinedTextField(value = name, onValueChange = { name = it; formError = null }, modifier = Modifier.fillMaxWidth(), label = { Text("اسم الملف") }, placeholder = { Text("مثال: حساب إعلانات 1، متجر أمريكا") }, singleLine = true, shape = RoundedCornerShape(14.dp))
+            OutlinedTextField(value = groupName, onValueChange = { groupName = it.take(60) }, modifier = Modifier.fillMaxWidth(), label = { Text("المجموعة (اختياري)") }, placeholder = { Text("مثال: إعلانات، عمل، متجر، شخصي") }, singleLine = true, shape = RoundedCornerShape(14.dp))
+            ChoiceRow(listOf("عمل" to "عمل", "إعلانات" to "إعلانات", "متجر" to "متجر", "شخصي" to "شخصي"), groupName) {
+                groupName = if (groupName == it) "" else it
+            }
+            OutlinedTextField(value = notes, onValueChange = { notes = it.take(500) }, modifier = Modifier.fillMaxWidth(), label = { Text("ملاحظات (اختياري)") }, placeholder = { Text("مثال: البريد المرتبط أو ملاحظات الحساب") }, maxLines = 3, shape = RoundedCornerShape(14.dp))
+
+            SectionRule("بصمة الجهاز والمتصفح")
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, Line),
+            ) {
+                Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(fingerprint.deviceLabel.ifBlank { BrowserIdentity.labelFor(fingerprint.vendor, fingerprint.renderer) }, color = Ink, fontWeight = FontWeight.Bold)
+                    Text("WebGL: ${fingerprint.vendor} · ${fingerprint.renderer}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    Text("الشاشة: ${fingerprint.width}×${fingerprint.height} (${fingerprint.pixelRatio}x) · ${fingerprint.platform}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    Text("بذرة البصمة: ${fingerprint.seed.take(16)}…", color = Muted, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            if (initial == null) {
+                ChoiceRow(
+                    listOf("تلقائي" to "auto") + BrowserIdentity.presets.map { it.model to it.id },
+                    fingerprint.devicePresetId,
+                ) { presetId ->
+                    fingerprint = BrowserIdentity.createFingerprint(profileId, presetId, randomizeSeed = false)
+                }
+                OutlinedButton(
+                    onClick = { fingerprint = BrowserIdentity.createFingerprint(profileId, fingerprint.devicePresetId, randomizeSeed = true) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(13.dp),
+                ) {
+                    Icon(Icons.Default.Refresh, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("توليد بصمة جديدة ومستقلة")
+                }
+            } else {
+                Text("البصمة مقفلة لهذا الملف وتُزامَن كما هي على كل هاتف لمنع كشف تغيير الجهاز.", style = MaterialTheme.typography.bodySmall, color = Muted)
+            }
+
+            SectionRule("البروكسي")
             Text("استخدم بروكسي KUN، أدخل بروكسيًا خارجيًا، أو اختر اتصالًا مباشرًا.", color = Muted, style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 FilterChip(selected = proxyId == "direct", onClick = { proxyId = "direct"; protocol = "direct"; host = ""; port = ""; username = ""; password = ""; detected = null; probeError = null; if (locationMode == "auto") locationMode = "off" }, label = { Text("بدون بروكسي") })
@@ -575,55 +1089,55 @@ private fun BrowserProfileEditor(initial: BrowserProfile?, accountProxies: List<
                 OutlinedTextField(value = password, onValueChange = { password = it; detected = null }, modifier = Modifier.fillMaxWidth(), label = { Text("كلمة مرور البروكسي (اختياري)") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), shape = RoundedCornerShape(16.dp))
             }
             if (proxyId != "direct") {
-            OutlinedButton(
-                onClick = {
-                    val portNumber = port.toIntOrNull()
-                    if (host.isBlank() || portNumber == null || portNumber !in 1..65535) {
-                        probeError = "أدخل عنوان البروكسي ومنفذًا صالحًا أولًا."
-                    } else {
-                        probing = true
-                        probeError = null
-                        val candidate = BrowserProfile(
-                            id = "probe", name = name.ifBlank { "فحص" }, proxyId = proxyId, protocol = protocol,
-                            host = host.trim(), port = portNumber, username = username, password = password,
-                        )
-                        scope.launch {
-                            val result = runCatching { withContext(Dispatchers.IO) { ProxyGeoProbe.detect(candidate) } }
-                            probing = false
-                            if (candidate.host != host.trim() || candidate.port != port.toIntOrNull() ||
-                                candidate.protocol != protocol || candidate.proxyId != proxyId ||
-                                candidate.username != username || candidate.password != password) {
-                                probeError = "تغيّرت إعدادات الاتصال أثناء الفحص. افحص الإعدادات الحالية مجددًا."
-                                return@launch
+                OutlinedButton(
+                    onClick = {
+                        val portNumber = port.toIntOrNull()
+                        if (host.isBlank() || portNumber == null || portNumber !in 1..65535) {
+                            probeError = "أدخل عنوان البروكسي ومنفذًا صالحًا أولًا."
+                        } else {
+                            probing = true
+                            probeError = null
+                            val candidate = BrowserProfile(
+                                id = "probe", name = name.ifBlank { "فحص" }, proxyId = proxyId, protocol = protocol,
+                                host = host.trim(), port = portNumber, username = username, password = password,
+                            )
+                            scope.launch {
+                                val result = runCatching { withContext(Dispatchers.IO) { ProxyGeoProbe.detect(candidate) } }
+                                probing = false
+                                if (candidate.host != host.trim() || candidate.port != port.toIntOrNull() ||
+                                    candidate.protocol != protocol || candidate.proxyId != proxyId ||
+                                    candidate.username != username || candidate.password != password
+                                ) {
+                                    probeError = "تغيّرت إعدادات الاتصال أثناء الفحص. افحص الإعدادات الحالية مجددًا."
+                                    return@launch
+                                }
+                                result.onSuccess { detected = it }.onFailure { probeError = it.message ?: "فشل اتصال البروكسي." }
                             }
-                            result.onSuccess { detected = it }.onFailure { probeError = it.message ?: "فشل اتصال البروكسي." }
+                        }
+                    },
+                    enabled = !probing && !saving,
+                    modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(13.dp),
+                ) {
+                    if (probing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text("فحص البروكسي ومطابقة إعداداته")
+                }
+                Text("يُرسل الفحص طلب HTTPS إلى ipwho.is عبر البروكسي فقط؛ ستشاهد الخدمة عنوان خروج البروكسي لتقدير البلد والوقت.", style = MaterialTheme.typography.bodySmall, color = Muted)
+                detected?.let { geo ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Secondary.copy(alpha = .12f)), shape = RoundedCornerShape(18.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("تم اكتشاف خروج البروكسي", color = Secondary, fontWeight = FontWeight.Bold)
+                            Text("${geo.country} • ${geo.timeZone} • ${geo.suggestedLanguage}", color = Ink, style = MaterialTheme.typography.bodySmall)
+                            Text("إحداثيات تقديرية من موقع IP: ${geo.latitude}, ${geo.longitude}", color = Muted, style = MaterialTheme.typography.bodySmall)
                         }
                     }
-                },
-                enabled = !probing && !saving,
-                modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(13.dp),
-            ) {
-                if (probing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Text("فحص البروكسي ومطابقة إعداداته")
-            }
-            Text("يُرسل الفحص طلب HTTPS إلى ipwho.is عبر البروكسي فقط؛ ستشاهد الخدمة عنوان خروج البروكسي لتقدير البلد والوقت.", style = MaterialTheme.typography.bodySmall, color = Muted)
-            Text("في SOCKS5 تُحل أسماء المواقع عبر البروكسي؛ قد يحتاج اسم خادم البروكسي نفسه إلى DNS الجهاز.", style = MaterialTheme.typography.bodySmall, color = Muted)
-            detected?.let { geo ->
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondary.copy(alpha = .12f)), shape = RoundedCornerShape(18.dp)) {
-                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("تم اكتشاف خروج البروكسي", color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.Bold)
-                        Text("${geo.country} • ${geo.timeZone} • ${geo.suggestedLanguage}", color = Ink, style = MaterialTheme.typography.bodySmall)
-                        Text("إحداثيات تقديرية من موقع IP: ${geo.latitude}, ${geo.longitude}", color = Muted, style = MaterialTheme.typography.bodySmall)
-                    }
                 }
-            }
-            if (probeError != null) Text(probeError.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                if (probeError != null) Text(probeError.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
             SectionRule("اللغة")
             ChoiceRow(listOf("مطابقة البروكسي" to "auto", "مخصص" to "custom"), languageMode) { languageMode = it }
             if (languageMode == "auto") Text(if (proxyId == "direct") "يستخدم المتصفح en-US بدلاً من قراءة لغات الهاتف." else "تُشتق اللغة من بلد خروج البروكسي، مع en-US كخيار ثابت إذا لم تتوفر بيانات البلد.", style = MaterialTheme.typography.bodySmall, color = Muted)
             if (languageMode == "custom") OutlinedTextField(value = language, onValueChange = { language = it }, modifier = Modifier.fillMaxWidth(), label = { Text("رمز اللغة") }, placeholder = { Text("ar-SA أو en-US") }, singleLine = true, shape = RoundedCornerShape(14.dp))
             SectionRule("المنطقة الزمنية")
-            Text("يُمرَّر توقيت IANA المكتشف عبر البروكسي إلى بيئة Gecko لكل ملف متصفح؛ إذا لم ينجح الفحص يستخدم UTC. لا يقرأ هذا الخيار منطقة الهاتف ولا يغيّر إعداد Android.", style = MaterialTheme.typography.bodySmall, color = Muted)
+            Text("يُمرَّر توقيت IANA المكتشف عبر البروكسي إلى بيئة Gecko لكل ملف متصفح؛ إذا لم ينجح الفحص يستخدم UTC.", style = MaterialTheme.typography.bodySmall, color = Muted)
             SectionRule("الموقع")
             ChoiceRow(if (proxyId == "direct") listOf("موقع مخصص" to "custom", "إيقاف" to "off") else listOf("تلقائي عبر IP" to "auto", "موقع مخصص" to "custom", "إيقاف" to "off"), locationMode) { locationMode = it }
             if (locationMode == "auto" && proxyId != "direct") Text("يُستخدم موقع IP التقريبي المكتشف عبر البروكسي. وهو لا يمثل GPS دقيقًا.", style = MaterialTheme.typography.bodySmall, color = Muted)
@@ -634,7 +1148,7 @@ private fun BrowserProfileEditor(initial: BrowserProfile?, accountProxies: List<
                     OutlinedTextField(value = longitude, onValueChange = { longitude = it }, modifier = Modifier.weight(1f), label = { Text("خط الطول") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, shape = RoundedCornerShape(14.dp))
                 }
             }
-            Text("ملفات التصفح محفوظة على هذا الجهاز. كلمات مرور البروكسي ورموز الجلسة مشفّرة بمفتاح Android Keystore؛ الملفات لا تُرفع إلى حساب KUN.", color = Muted, style = MaterialTheme.typography.bodySmall)
+            Text("تُشفَّر بيانات البروكسي والبصمة والكوكيز وتُزامَن مع حساب KUN الخاص بك لتبقى متاحة على أي هاتف تسجّل الدخول منه.", color = Muted, style = MaterialTheme.typography.bodySmall)
             if (formError != null || saveError != null) Text(formError ?: saveError.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             Button(
                 onClick = {
@@ -648,26 +1162,50 @@ private fun BrowserProfileEditor(initial: BrowserProfile?, accountProxies: List<
                         locationMode == "custom" && (latitude.toDoubleOrNull()?.let { it !in -90.0..90.0 } != false || longitude.toDoubleOrNull()?.let { it !in -180.0..180.0 } != false) -> "أدخل خطي عرض وطول ضمن الحدود الصحيحة."
                         else -> null
                     }
-                    if (formError == null) onSave(BrowserProfile(
-                        id = initial?.id ?: java.util.UUID.randomUUID().toString(), name = name.trim(), proxyId = proxyId,
-                        protocol = if (direct) "direct" else protocol, host = if (direct) "" else host.trim(), port = if (direct) 0 else portNumber!!,
-                        username = if (direct) "" else username, password = if (direct) "" else password,
-                        languageMode = languageMode,
-                        language = BrowserEnvironment.normalizeAcceptLanguages(language).orEmpty(),
-                        timeZoneMode = "auto",
-                        timeZone = detected?.timeZone.orEmpty(),
-                        locationMode = if (direct && locationMode == "auto") "off" else locationMode, latitude = latitude.trim(), longitude = longitude.trim(),
-                        detectedCountry = detected?.country.orEmpty(), detectedCountryCode = detected?.countryCode.orEmpty(),
-                        detectedLocale = detected?.suggestedLanguage.orEmpty(), detectedTimeZone = detected?.timeZone.orEmpty(),
-                        detectedLatitude = detected?.latitude?.takeIf { it.isFinite() }?.toString().orEmpty(),
-                        detectedLongitude = detected?.longitude?.takeIf { it.isFinite() }?.toString().orEmpty(),
-                    ))
+                    if (formError == null) onSave(
+                        BrowserProfile(
+                            id = profileId,
+                            name = name.trim(),
+                            proxyId = proxyId,
+                            protocol = if (direct) "direct" else protocol,
+                            host = if (direct) "" else host.trim(),
+                            port = if (direct) 0 else portNumber!!,
+                            username = if (direct) "" else username,
+                            password = if (direct) "" else password,
+                            languageMode = languageMode,
+                            language = BrowserEnvironment.normalizeAcceptLanguages(language).orEmpty(),
+                            timeZoneMode = "auto",
+                            timeZone = detected?.timeZone.orEmpty(),
+                            locationMode = if (direct && locationMode == "auto") "off" else locationMode,
+                            latitude = latitude.trim(),
+                            longitude = longitude.trim(),
+                            detectedCountry = detected?.country.orEmpty(),
+                            detectedCountryCode = detected?.countryCode.orEmpty(),
+                            detectedLocale = detected?.suggestedLanguage.orEmpty(),
+                            detectedTimeZone = detected?.timeZone.orEmpty(),
+                            detectedLatitude = detected?.latitude?.takeIf { it.isFinite() }?.toString().orEmpty(),
+                            detectedLongitude = detected?.longitude?.takeIf { it.isFinite() }?.toString().orEmpty(),
+                            groupName = groupName.trim(),
+                            notes = notes.trim(),
+                            tags = initial?.tags ?: emptyList(),
+                            fingerprint = fingerprint,
+                            syncVersion = initial?.syncVersion ?: 1L,
+                            stateRevision = initial?.stateRevision ?: 0L,
+                            localStateRevision = initial?.localStateRevision ?: 0L,
+                            stateSha256 = initial?.stateSha256.orEmpty(),
+                            stateSizeBytes = initial?.stateSizeBytes ?: 0L,
+                            stateCookieCount = initial?.stateCookieCount ?: 0,
+                            stateSyncedAt = initial?.stateSyncedAt.orEmpty(),
+                            lastDeviceName = initial?.lastDeviceName.orEmpty(),
+                            updatedAt = System.currentTimeMillis(),
+                        ),
+                    )
                 },
                 enabled = !saving && !probing,
                 modifier = Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(18.dp),
             ) {
                 if (saving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                else Text(if (initial == null) "إنشاء الملف وحفظه" else "حفظ التغييرات", fontWeight = FontWeight.Bold)
+                else Text(if (initial == null) "إنشاء الملف ومزامنته" else "حفظ ومزامنة التغييرات", fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -686,6 +1224,12 @@ private fun SectionRule(title: String) {
 @Composable
 private fun ChoiceRow(choices: List<Pair<String, String>>, selected: String, onSelected: (String) -> Unit) {
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        choices.forEach { (label, value) -> FilterChip(selected = selected == value, onClick = { onSelected(value) }, label = { Text(label, style = MaterialTheme.typography.labelSmall) }) }
+        choices.forEach { (label, value) ->
+            FilterChip(
+                selected = selected == value,
+                onClick = { onSelected(value) },
+                label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+            )
+        }
     }
 }
