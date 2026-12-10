@@ -6,11 +6,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BrowserNetworkPolicyTest {
-    @Test fun proxyAndUnknownModesFailClosedForWebRtcAndQuic() {
+    @Test fun proxyAndUnknownModesExposeWebRtcWithProxyOnlyIceAndFailClosedQuic() {
         for (mode in listOf("profile", "vpn", "advanced", "", "DIRECT", "invalid")) {
             val prefs = BrowserNetworkPolicy.preferences(mode)
-            assertEquals(false, prefs["media.peerconnection.enabled"])
+            assertEquals(true, prefs["media.peerconnection.enabled"])
             assertEquals(true, prefs["media.peerconnection.ice.proxy_only"])
+            assertEquals(true, prefs["media.peerconnection.ice.proxy_only_if_behind_proxy"])
+            assertEquals(true, prefs["media.peerconnection.ice.no_host"])
+            assertEquals(true, prefs["media.peerconnection.ice.default_address_only"])
+            assertEquals(true, prefs["media.peerconnection.ice.obfuscate_host_addresses"])
             assertEquals(false, prefs["network.http.http3.enable"])
             assertEquals(false, prefs["network.proxy.failover_direct"])
             assertEquals(false, prefs["network.proxy.allow_bypass"])
@@ -50,6 +54,7 @@ class BrowserNetworkPolicyTest {
         val prefs = BrowserNetworkPolicy.preferences("direct")
         assertTrue(prefs.getValue("media.peerconnection.enabled"))
         assertFalse(prefs.getValue("media.peerconnection.ice.proxy_only"))
+        assertFalse(prefs.getValue("media.peerconnection.ice.proxy_only_if_behind_proxy"))
         assertTrue(prefs.getValue("network.http.http3.enable"))
         assertTrue(prefs.getValue("media.peerconnection.ice.no_host"))
         assertTrue(prefs.getValue("media.peerconnection.ice.obfuscate_host_addresses"))

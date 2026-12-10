@@ -258,7 +258,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 .arguments(arrayOf("-profile", profileDirectory(config.profileId).absolutePath))
                 .configFilePath(configFile.absolutePath)
                 .locales(requestedLocales)
-                .globalPrivacyControlEnabled(true)
+                .globalPrivacyControlEnabled(false)
                 .remoteDebuggingEnabled(false)
                 .consoleOutput(false)
                 .debugLogging(false)
@@ -932,6 +932,14 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 "prefs:",
                 // No UA/platform overrides: HTTP, documents and workers use native Gecko values.
                 "  intl.accept_languages: ${yamlString(safeLanguage)}",
+                // Match standard Android mobile browser defaults: no Sec-GPC header, no desktop PDF
+                // plugin list, native Gecko 157 buildID, and native Network Information API.
+                "  privacy.globalprivacycontrol.enabled: false",
+                "  privacy.globalprivacycontrol.pbmode.enabled: false",
+                "  privacy.globalprivacycontrol.functionality.enabled: false",
+                "  pdfjs.disabled: true",
+                "  general.buildID.override: ${yamlString(BrowserEnvironment.GECKO_BUILD_ID)}",
+                "  dom.netinfo.enabled: true",
                 // Modern cookie partitioning replaces legacy FPI, which breaks SSO.
                 "  privacy.firstparty.isolate: false",
                 "  browser.cache.disk.parent_directory: ${yamlString(File(directory, "cache").absolutePath)}",

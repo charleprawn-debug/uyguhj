@@ -74,6 +74,14 @@ test("native Gecko fingerprint protection remains enabled without document/sessi
   assert.equal(activity.includes("general.platform.override:"), false);
 });
 
+test("runtime configuration preserves authentic Android mobile browser defaults", () => {
+  assert.ok(activity.includes(".globalPrivacyControlEnabled(false)"));
+  assert.ok(activity.includes("privacy.globalprivacycontrol.enabled: false"));
+  assert.ok(activity.includes("pdfjs.disabled: true"));
+  assert.ok(activity.includes("general.buildID.override:"));
+  assert.ok(activity.includes("dom.netinfo.enabled: true"));
+});
+
 test("profile seed and synthetic hardware are not sent to content scripts", () => {
   for (const name of ["seed", "userAgent", "appVersion", "platform", "renderer", "vendor", "pixelRatio", "width", "height"]) {
     assert.equal(activity.includes(`.put("${name}",`), false, name);
