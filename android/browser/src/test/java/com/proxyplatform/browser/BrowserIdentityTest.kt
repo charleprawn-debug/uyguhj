@@ -107,4 +107,20 @@ class BrowserIdentityTest {
             BrowserIdentity.load(directory, "profile-default")
         } finally { directory.deleteRecursively() }
     }
+
+    @Test fun cloudLockedFingerprintSurvivesJsonRoundTripAndAppliesIdentically() {
+        val directory = Files.createTempDirectory("kun-cloud-fp").toFile()
+        try {
+            val fp = BrowserIdentity.createFingerprint("cloud-prof-1", devicePresetId = "galaxy-s23-ultra", randomizeSeed = true)
+            assertTrue(fp.isLocked)
+            val restored = ProfileFingerprint.fromJson(fp.toJson())
+            assertEquals(fp, restored)
+            val loaded = BrowserIdentity.load(directory, "cloud-prof-1", restored)
+            assertEquals(fp.seed, loaded.seed)
+            assertEquals(fp.userAgent, loaded.userAgent)
+            assertEquals(fp.vendor, loaded.vendor)
+            assertEquals(fp.renderer, loaded.renderer)
+            assertEquals(loaded, BrowserIdentity.load(directory, "cloud-prof-1", restored))
+        } finally { directory.deleteRecursively() }
+    }
 }

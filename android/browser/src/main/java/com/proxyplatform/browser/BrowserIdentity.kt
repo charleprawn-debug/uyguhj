@@ -1,8 +1,71 @@
 package com.proxyplatform.browser
 
+import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 import java.util.Properties
+import java.util.UUID
+
+/**
+ * Cloud-portable, locked device fingerprint attached to a BrowserProfile.
+ * Persisting the exact identity in the cloud guarantees every phone renders the
+ * exact same User-Agent, WebGL GPU, screen metrics, and seed for that profile.
+ */
+internal data class ProfileFingerprint(
+    val version: Int = BrowserIdentity.VERSION,
+    val seed: String = "",
+    val devicePresetId: String = "auto",
+    val deviceLabel: String = "",
+    val userAgent: String = "",
+    val vendor: String = "",
+    val renderer: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+    val pixelRatio: Double = 0.0,
+    val platform: String = "Linux armv8l",
+) {
+    val isLocked: Boolean
+        get() = seed.matches(Regex("[0-9a-f]{64}")) &&
+            userAgent.startsWith("Mozilla/5.0 (Android ") &&
+            vendor.isNotBlank() &&
+            renderer.isNotBlank() &&
+            width in 240..1440 &&
+            height in 320..3200 &&
+            pixelRatio in 1.0..5.0
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("version", version)
+        .put("seed", seed)
+        .put("devicePresetId", devicePresetId)
+        .put("deviceLabel", deviceLabel)
+        .put("userAgent", userAgent)
+        .put("vendor", vendor)
+        .put("renderer", renderer)
+        .put("width", width)
+        .put("height", height)
+        .put("pixelRatio", pixelRatio)
+        .put("platform", platform)
+
+    companion object {
+        fun fromJson(json: JSONObject?): ProfileFingerprint? {
+            if (json == null || json.length() == 0) return null
+            val fp = ProfileFingerprint(
+                version = json.optInt("version", BrowserIdentity.VERSION),
+                seed = json.optString("seed"),
+                devicePresetId = json.optString("devicePresetId", "auto").ifBlank { "auto" },
+                deviceLabel = json.optString("deviceLabel"),
+                userAgent = json.optString("userAgent"),
+                vendor = json.optString("vendor"),
+                renderer = json.optString("renderer"),
+                width = json.optInt("width", 0),
+                height = json.optInt("height", 0),
+                pixelRatio = json.optDouble("pixelRatio", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                platform = json.optString("platform", "Linux armv8l").ifBlank { "Linux armv8l" },
+            )
+            return fp.takeIf { it.isLocked || it.devicePresetId != "auto" || it.seed.isNotBlank() }
+        }
+    }
+}
 
 /**
  * Deterministic per-profile Android device identity applied natively at the Gecko
@@ -22,42 +85,131 @@ internal data class BrowserIdentity(
     val firefoxAppVersion: String get() = "5.0 (${userAgent.substringAfter('(').substringBefore(';')})"
     val platform: String get() = "Linux armv8l"
 
+    fun toProfileFingerprint(devicePresetId: String = "auto", deviceLabel: String = ""): ProfileFingerprint =
+        ProfileFingerprint(
+            version = VERSION,
+            seed = seed,
+            devicePresetId = devicePresetId,
+            deviceLabel = deviceLabel.ifBlank { labelFor(vendor, renderer) },
+            userAgent = userAgent,
+            vendor = vendor,
+            renderer = renderer,
+            width = width,
+            height = height,
+            pixelRatio = pixelRatio,
+            platform = platform,
+        )
+
     companion object {
         const val VERSION = 2
         // Must match the pinned GeckoView dependency; never claim a different engine.
         private const val GECKO_MAJOR = 157
 
-        private data class Device(
-            val android: Int, val model: String, val build: String,
-            val vendor: String, val renderer: String,
-            val width: Int, val height: Int, val ratio: Double,
-        )
+        internal data class DevicePreset(
+            val id: String,
+            val label: String,
+            val android: Int,
+            val model: String,
+            val build: String,
+            val vendor: String,
+            val renderer: String,
+            val width: Int,
+            val height: Int,
+            val ratio: Double,
+        ) {
+            val userAgent: String
+                get() = "Mozilla/5.0 (Android $android; Mobile; rv:$GECKO_MAJOR.0) Gecko/$GECKO_MAJOR.0 Firefox/$GECKO_MAJOR.0"
+        }
 
-        private val devices = listOf(
-            Device(13, "Pixel 7", "TQ3A.230805.001", "ARM", "Mali-G710", 412, 915, 2.625),
-            Device(14, "Pixel 8", "UP1A.231005.007", "ARM", "Mali-G715", 412, 915, 2.625),
-            Device(13, "SM-S918B", "TP1A.220624.014", "Qualcomm", "Adreno (TM) 740", 384, 824, 3.75),
-            Device(12, "SM-S901B", "SP1A.210812.016", "Samsung", "Samsung Xclipse 920", 360, 780, 3.0),
-            Device(13, "CPH2449", "TP1A.220905.001", "Qualcomm", "Adreno (TM) 740", 412, 919, 3.5),
-            Device(12, "Pixel 6", "SQ3A.220705.003", "ARM", "Mali-G78", 412, 915, 2.625),
+        // Preserve exact ordering of the first 6 entries so existing profileId derivations never shift.
+        val presets: List<DevicePreset> = listOf(
+            DevicePreset("pixel-7", "Pixel 7 · Android 13", 13, "Pixel 7", "TQ3A.230805.001", "ARM", "Mali-G710", 412, 915, 2.625),
+            DevicePreset("pixel-8", "Pixel 8 · Android 14", 14, "Pixel 8", "UP1A.231005.007", "ARM", "Mali-G715", 412, 915, 2.625),
+            DevicePreset("galaxy-s23-ultra", "Galaxy S23 Ultra · Android 13", 13, "SM-S918B", "TP1A.220624.014", "Qualcomm", "Adreno (TM) 740", 384, 824, 3.75),
+            DevicePreset("galaxy-s22", "Galaxy S22 · Android 12", 12, "SM-S901B", "SP1A.210812.016", "Samsung", "Samsung Xclipse 920", 360, 780, 3.0),
+            DevicePreset("oneplus-11", "OnePlus 11 · Android 13", 13, "CPH2449", "TP1A.220905.001", "Qualcomm", "Adreno (TM) 740", 412, 919, 3.5),
+            DevicePreset("pixel-6", "Pixel 6 · Android 12", 12, "Pixel 6", "SQ3A.220705.003", "ARM", "Mali-G78", 412, 915, 2.625),
         )
 
         fun derive(profileId: String): BrowserIdentity {
             require(profileId.isNotBlank() && profileId.length <= 256)
             val seed = digest("kun/privacy/v1/$profileId")
-            val device = devices[seed.take(8).toLong(16).rem(devices.size).toInt()]
+            val device = presets[seed.take(8).toLong(16).rem(presets.size).toInt()]
             return BrowserIdentity(
                 seed,
                 // A UA is a compatibility identifier, not a per-profile tracking ID.
                 // Use Firefox Android syntax; do not claim Chromium or expose model/build.
-                "Mozilla/5.0 (Android ${device.android}; Mobile; rv:$GECKO_MAJOR.0) Gecko/$GECKO_MAJOR.0 Firefox/$GECKO_MAJOR.0",
+                device.userAgent,
                 device.vendor, device.renderer, device.width, device.height, device.ratio,
             )
         }
 
+        /** Resolve a profile's exact identity, preferring its cloud-locked fingerprint when present. */
+        fun fromProfile(profileId: String, fingerprint: ProfileFingerprint?): BrowserIdentity {
+            if (fingerprint != null && fingerprint.isLocked) {
+                return BrowserIdentity(
+                    seed = fingerprint.seed,
+                    userAgent = fingerprint.userAgent,
+                    vendor = fingerprint.vendor,
+                    renderer = fingerprint.renderer,
+                    width = fingerprint.width,
+                    height = fingerprint.height,
+                    pixelRatio = fingerprint.pixelRatio,
+                )
+            }
+            val preset = fingerprint?.devicePresetId?.let { id -> presets.firstOrNull { it.id == id } }
+            if (preset != null) {
+                val seed = fingerprint.seed.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+                    ?: digest("kun/privacy/v1/$profileId")
+                return BrowserIdentity(
+                    seed = seed,
+                    userAgent = preset.userAgent,
+                    vendor = preset.vendor,
+                    renderer = preset.renderer,
+                    width = preset.width,
+                    height = preset.height,
+                    pixelRatio = preset.ratio,
+                )
+            }
+            return derive(profileId)
+        }
+
+        /** Build a fresh locked ProfileFingerprint for a new profile or explicit regeneration. */
+        fun createFingerprint(
+            profileId: String,
+            devicePresetId: String = "auto",
+            randomizeSeed: Boolean = false,
+        ): ProfileFingerprint {
+            val seedSource = if (randomizeSeed) "kun/privacy/v2/$profileId/${UUID.randomUUID()}" else "kun/privacy/v1/$profileId"
+            val seed = digest(seedSource)
+            val preset = presets.firstOrNull { it.id == devicePresetId }
+                ?: presets[seed.take(8).toLong(16).rem(presets.size).toInt()]
+            return ProfileFingerprint(
+                version = VERSION,
+                seed = seed,
+                devicePresetId = if (devicePresetId == "auto") "auto" else preset.id,
+                deviceLabel = preset.label,
+                userAgent = preset.userAgent,
+                vendor = preset.vendor,
+                renderer = preset.renderer,
+                width = preset.width,
+                height = preset.height,
+                pixelRatio = preset.ratio,
+                platform = "Linux armv8l",
+            )
+        }
+
+        fun labelFor(vendor: String, renderer: String): String =
+            presets.firstOrNull { it.vendor == vendor && it.renderer == renderer }?.label
+                ?: "$vendor · $renderer"
+
         /** Commit before starting Gecko. Missing/corrupt state must never trigger random rotation. */
-        fun load(directory: File, profileId: String): BrowserIdentity {
-            val identity = derive(profileId)
+        fun load(directory: File, profileId: String): BrowserIdentity =
+            load(directory, profileId, null)
+
+        /** Commit before starting Gecko using an optional cloud-locked fingerprint. */
+        fun load(directory: File, profileId: String, fingerprint: ProfileFingerprint?): BrowserIdentity {
+            val identity = fromProfile(profileId, fingerprint)
             val file = File(directory, "privacy-identity-v2.properties")
             if (file.exists()) {
                 val saved = Properties().apply { file.inputStream().use { load(it) } }
@@ -82,6 +234,11 @@ internal data class BrowserIdentity(
                     setProperty("version", VERSION.toString())
                     setProperty("seed", identity.seed)
                     setProperty("userAgent", identity.userAgent)
+                    setProperty("vendor", identity.vendor)
+                    setProperty("renderer", identity.renderer)
+                    setProperty("width", identity.width.toString())
+                    setProperty("height", identity.height.toString())
+                    setProperty("pixelRatio", identity.pixelRatio.toString())
                 }
                 val temporary = File(directory, "privacy-identity-v2.tmp")
                 java.io.FileOutputStream(temporary).use {
@@ -94,7 +251,7 @@ internal data class BrowserIdentity(
         }
 
         private fun legacyUserAgent(seed: String): String {
-            val device = devices[seed.take(8).toLong(16).rem(devices.size).toInt()]
+            val device = presets[seed.take(8).toLong(16).rem(presets.size).toInt()]
             val build = "${device.build}.${digest("ua/$seed").take(16)}"
             return "Mozilla/5.0 (Android ${device.android}; Mobile; ${device.model} Build/$build; rv:157.0) Gecko/157.0 Firefox/157.0"
         }

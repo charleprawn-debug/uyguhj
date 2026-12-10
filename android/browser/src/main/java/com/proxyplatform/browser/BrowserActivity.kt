@@ -90,6 +90,8 @@ private const val EXTRA_PROXY_USERNAME = "kun.browser.proxy_username"
 private const val EXTRA_PROXY_PASSWORD = "kun.browser.proxy_password"
 private const val EXTRA_PROFILE_NAME = "kun.browser.profile_name"
 internal const val EXTRA_PROFILE_ID = "kun.browser.profile_id"
+internal const val EXTRA_FINGERPRINT_JSON = "kun.browser.fingerprint_json"
+internal const val EXTRA_SYNC_PROFILE_ID = "kun.browser.sync_profile_id"
 private const val EXTRA_LOCATION_MODE = "kun.browser.location_mode"
 private const val EXTRA_LATITUDE = "kun.browser.latitude"
 private const val EXTRA_LONGITUDE = "kun.browser.longitude"
@@ -111,13 +113,19 @@ internal data class BrowserLaunchConfig(
     val locationMode: String,
     val latitude: String,
     val longitude: String,
+    val fingerprintJson: String = "",
 ) {
     val connectionReady: Boolean
         get() = mode == "direct" ||
             (mode in setOf("vpn", "advanced") && localPort in 1024..65535) ||
             (mode == "profile" && proxyHost.isNotBlank() && localPort in 1..65535 && proxyProtocol in setOf("http", "socks5"))
 
-    fun signature(): String = "$mode|$localPort|$proxyProtocol|$proxyHost|$proxyUsername|$proxyPassword|$language|$timeZone|$profileId|$locationMode|$latitude|$longitude"
+    fun signature(): String = "$mode|$localPort|$proxyProtocol|$proxyHost|$proxyUsername|$proxyPassword|$language|$timeZone|$profileId|$locationMode|$latitude|$longitude|$fingerprintJson"
+
+    fun parsedFingerprint(): ProfileFingerprint? =
+        fingerprintJson.takeIf(String::isNotBlank)?.let { raw ->
+            runCatching { ProfileFingerprint.fromJson(org.json.JSONObject(raw)) }.getOrNull()
+        }
 
     companion object {
         fun from(intent: Intent?): BrowserLaunchConfig = BrowserLaunchConfig(
@@ -136,6 +144,7 @@ internal data class BrowserLaunchConfig(
             locationMode = intent?.getStringExtra(EXTRA_LOCATION_MODE).orEmpty().ifBlank { "auto" },
             latitude = intent?.getStringExtra(EXTRA_LATITUDE).orEmpty(),
             longitude = intent?.getStringExtra(EXTRA_LONGITUDE).orEmpty(),
+            fingerprintJson = intent?.getStringExtra(EXTRA_FINGERPRINT_JSON).orEmpty(),
         )
     }
 }
@@ -178,6 +187,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
     var timeZoneLabel by mutableStateOf(BrowserEnvironment.DEFAULT_TIME_ZONE)
         private set
     var configError by mutableStateOf<String?>(null)
+        private set
+    var activeIdentity by mutableStateOf<BrowserIdentity?>(null)
         private set
     var library by mutableStateOf(BrowserLibrary())
         private set
@@ -235,9 +246,10 @@ internal class BrowserController(private var activity: BrowserActivity) {
         launchConfig = config
         configSignature = config.signature()
         try {
-            // Load and verify deterministic per-profile Android identity, then apply it
+            // Load and verify deterministic or cloud-locked per-profile Android identity, then apply it
             // natively through Gecko runtime prefs so HTTP, DOM, iframes, and workers match.
-            val identity = BrowserIdentity.load(profileDirectory(config.profileId), config.profileId)
+            val identity = BrowserIdentity.load(profileDirectory(config.profileId), config.profileId, config.parsedFingerprint())
+            activeIdentity = identity
             libraryStore = BrowserLibraryStore(profileDirectory(config.profileId), config.profileId)
             library = libraryStore?.load() ?: BrowserLibrary(
                 bookmarks = preferences.getStringSet("bookmarks_${config.profileId}", emptySet()).orEmpty()
@@ -582,9 +594,14 @@ internal class BrowserController(private var activity: BrowserActivity) {
         persistLibrary(immediate = true)
     }
 
-    fun openProfileManager() {
+    fun openProfileManager(syncToCloud: Boolean = true) {
         persistLibrary(immediate = true)
-        activity.startActivity(Intent(activity, BrowserHomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        val intent = Intent(activity, BrowserHomeActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        if (syncToCloud && activeProfileId.isNotBlank()) {
+            intent.putExtra(EXTRA_SYNC_PROFILE_ID, activeProfileId)
+        }
+        activity.startActivity(intent)
         activity.finish()
     }
 

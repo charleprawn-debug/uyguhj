@@ -1,6 +1,7 @@
 package com.proxyplatform.browser
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -11,7 +12,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.KeyStore
+import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -50,18 +53,76 @@ internal data class BrowserProfile(
     val detectedTimeZone: String = "",
     val detectedLatitude: String = "",
     val detectedLongitude: String = "",
+    val groupName: String = "",
+    val notes: String = "",
+    val tags: List<String> = emptyList(),
+    val fingerprint: ProfileFingerprint? = null,
+    val syncVersion: Long = 1L,
+    val stateRevision: Long = 0L,
+    val localStateRevision: Long = 0L,
+    val stateSha256: String = "",
+    val stateSizeBytes: Long = 0L,
+    val stateCookieCount: Int = 0,
+    val stateSyncedAt: String = "",
+    val lastDeviceName: String = "",
+    val updatedAt: Long = 0L,
 ) {
     val authenticated: Boolean get() = username.isNotBlank() || password.isNotBlank()
+    val resolvedFingerprint: ProfileFingerprint
+        get() = fingerprint?.takeIf { it.isLocked }
+            ?: BrowserIdentity.fromProfile(id, fingerprint)
+                .toProfileFingerprint(fingerprint?.devicePresetId ?: "auto", fingerprint?.deviceLabel.orEmpty())
+    val needsCloudDownload: Boolean get() = stateRevision > 0L && stateRevision > localStateRevision
 }
 
-/** Auth and account proxy calls share KUN's production API, but keep a separate app-scoped session. */
+internal data class CloudProfilesPayload(
+    val profiles: List<BrowserProfile>,
+    val libraries: Map<String, BrowserLibrary>,
+    val deletedIds: Set<String>,
+)
+
+internal data class CloudStateReceipt(
+    val profileId: String,
+    val revision: Long,
+    val checksumSha256: String,
+    val compressedSizeBytes: Long,
+    val uncompressedSizeBytes: Long,
+    val cookieCount: Int,
+    val syncedAt: String,
+)
+
+internal data class CloudStateDownload(
+    val profileId: String,
+    val revision: Long,
+    val unchanged: Boolean,
+    val checksumSha256: String,
+    val compressedSizeBytes: Long,
+    val uncompressedSizeBytes: Long,
+    val cookieCount: Int,
+    val deviceName: String,
+    val updatedAt: String,
+    val archiveBytes: ByteArray?,
+)
+
+/** Auth, account proxy, and cloud browser-profile sync calls share KUN's production API. */
 internal class BrowserApi(context: Context) {
     private val prefs = context.getSharedPreferences("kun_browser_account", Context.MODE_PRIVATE)
-    private val client = OkHttpClient()
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .build()
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
     val isSignedIn: Boolean get() = !accessToken().isNullOrBlank()
     val email: String get() = prefs.getString("email", "").orEmpty()
+
+    fun deviceName(): String = listOf(Build.MANUFACTURER, Build.MODEL)
+        .filter { !it.isNullOrBlank() }
+        .distinct()
+        .joinToString(" ")
+        .take(120)
+        .ifBlank { "Android" }
 
     fun signIn(email: String, password: String) {
         val data = request("/auth/login", "POST", JSONObject().put("email", email.trim()).put("password", password), authenticated = false)
@@ -105,7 +166,167 @@ internal class BrowserApi(context: Context) {
         }
     }
 
+    fun fetchBrowserProfiles(): CloudProfilesPayload {
+        val data = request("/me/browser-profiles").optJSONObject("data") ?: JSONObject()
+        val rows = data.optJSONArray("profiles") ?: JSONArray()
+        val profiles = mutableListOf<BrowserProfile>()
+        val libraries = linkedMapOf<String, BrowserLibrary>()
+        for (i in 0 until rows.length()) {
+            val row = rows.getJSONObject(i)
+            val profile = decodeCloudProfile(row)
+            profiles.add(profile)
+            val libObj = row.optJSONObject("library")
+            if (libObj != null && libObj.length() > 0) {
+                runCatching { BrowserLibraryCodec.decode(profile.id, libObj.toString()) }
+                    .getOrNull()?.let { libraries[profile.id] = it }
+            }
+        }
+        val deletedArray = data.optJSONArray("deletedIds") ?: JSONArray()
+        val deletedIds = (0 until deletedArray.length()).mapNotNull {
+            deletedArray.optString(it).takeIf(String::isNotBlank)
+        }.toSet()
+        return CloudProfilesPayload(profiles, libraries, deletedIds)
+    }
+
+    fun upsertBrowserProfile(profile: BrowserProfile, library: BrowserLibrary? = null): BrowserProfile {
+        val fp = profile.resolvedFingerprint
+        val body = JSONObject()
+            .put("name", profile.name)
+            .put("groupName", profile.groupName)
+            .put("notes", profile.notes)
+            .put("tags", JSONArray(profile.tags))
+            .put("proxyId", profile.proxyId)
+            .put("protocol", profile.protocol)
+            .put("host", profile.host)
+            .put("port", profile.port)
+            .put("username", profile.username)
+            .put("password", profile.password)
+            .put("languageMode", profile.languageMode)
+            .put("language", profile.language)
+            .put("timeZoneMode", profile.timeZoneMode)
+            .put("timeZone", profile.timeZone)
+            .put("locationMode", profile.locationMode)
+            .put("latitude", profile.latitude)
+            .put("longitude", profile.longitude)
+            .put("detectedCountry", profile.detectedCountry)
+            .put("detectedCountryCode", profile.detectedCountryCode)
+            .put("detectedLocale", profile.detectedLocale)
+            .put("detectedTimeZone", profile.detectedTimeZone)
+            .put("detectedLatitude", profile.detectedLatitude)
+            .put("detectedLongitude", profile.detectedLongitude)
+            .put("fingerprint", fp.toJson())
+            .put("deviceName", deviceName())
+        if (library != null) {
+            body.put("library", JSONObject(BrowserLibraryCodec.encode(profile.id, library)))
+        }
+        val saved = request("/me/browser-profiles/${encodeSegment(profile.id)}", "PUT", body)
+            .getJSONObject("data")
+        return decodeCloudProfile(saved).copy(localStateRevision = profile.localStateRevision)
+    }
+
+    fun deleteBrowserProfile(profileId: String) {
+        request("/me/browser-profiles/${encodeSegment(profileId)}", "DELETE")
+    }
+
+    fun uploadProfileState(
+        profileId: String,
+        packed: PackedProfileState,
+        library: BrowserLibrary?,
+    ): CloudStateReceipt {
+        val body = JSONObject()
+            .put("payloadBase64", Base64.encodeToString(packed.bytes, Base64.NO_WRAP))
+            .put("checksumSha256", packed.sha256)
+            .put("format", ProfileStateArchive.FORMAT)
+            .put("uncompressedSizeBytes", packed.uncompressedSizeBytes)
+            .put("cookieCount", packed.fileCount)
+            .put("deviceName", deviceName())
+        if (library != null) {
+            body.put("library", JSONObject(BrowserLibraryCodec.encode(profileId, library)))
+        }
+        val data = request("/me/browser-profiles/${encodeSegment(profileId)}/state", "PUT", body)
+            .getJSONObject("data")
+        return CloudStateReceipt(
+            profileId = data.optString("profileId", profileId),
+            revision = data.optLong("revision", 1L),
+            checksumSha256 = data.optString("checksumSha256", packed.sha256),
+            compressedSizeBytes = data.optLong("compressedSizeBytes", packed.bytes.size.toLong()),
+            uncompressedSizeBytes = data.optLong("uncompressedSizeBytes", packed.uncompressedSizeBytes),
+            cookieCount = data.optInt("cookieCount", packed.fileCount),
+            syncedAt = data.optString("syncedAt"),
+        )
+    }
+
+    fun downloadProfileState(profileId: String, knownRevision: Long = 0L): CloudStateDownload? {
+        val query = if (knownRevision > 0L) "?knownRevision=$knownRevision" else ""
+        val path = "/me/browser-profiles/${encodeSegment(profileId)}/state$query"
+        return try {
+            val data = request(path, "GET").getJSONObject("data")
+            val unchanged = data.optBoolean("unchanged", false)
+            val b64 = data.optString("payloadBase64")
+            CloudStateDownload(
+                profileId = data.optString("profileId", profileId),
+                revision = data.optLong("revision", knownRevision),
+                unchanged = unchanged,
+                checksumSha256 = data.optString("checksumSha256"),
+                compressedSizeBytes = data.optLong("compressedSizeBytes", 0L),
+                uncompressedSizeBytes = data.optLong("uncompressedSizeBytes", 0L),
+                cookieCount = data.optInt("cookieCount", 0),
+                deviceName = data.optString("deviceName"),
+                updatedAt = data.optString("updatedAt"),
+                archiveBytes = if (!unchanged && b64.isNotBlank()) Base64.decode(b64, Base64.DEFAULT) else null,
+            )
+        } catch (error: ApiHttpException) {
+            if (error.statusCode == 404) null else throw error
+        }
+    }
+
     fun signOut() { prefs.edit().clear().apply() }
+
+    private fun encodeSegment(value: String): String =
+        java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+    private fun decodeCloudProfile(j: JSONObject): BrowserProfile {
+        val tagsArray = j.optJSONArray("tags") ?: JSONArray()
+        val tags = (0 until tagsArray.length()).mapNotNull { tagsArray.optString(it).takeIf(String::isNotBlank) }
+        val updatedIso = j.optString("updatedAt")
+        val updatedMs = runCatching { if (updatedIso.isNotBlank()) Instant.parse(updatedIso).toEpochMilli() else 0L }.getOrDefault(0L)
+        return BrowserProfile(
+            id = j.getString("id"),
+            name = j.getString("name"),
+            proxyId = j.optString("proxyId", "manual"),
+            protocol = j.optString("protocol", "socks5"),
+            host = j.optString("host"),
+            port = j.optInt("port", 0),
+            username = j.optString("username"),
+            password = j.optString("password"),
+            languageMode = j.optString("languageMode", "auto"),
+            language = j.optString("language"),
+            timeZoneMode = j.optString("timeZoneMode", "auto"),
+            timeZone = j.optString("timeZone"),
+            locationMode = j.optString("locationMode", "auto"),
+            latitude = j.optString("latitude"),
+            longitude = j.optString("longitude"),
+            detectedCountry = j.optString("detectedCountry"),
+            detectedCountryCode = j.optString("detectedCountryCode"),
+            detectedLocale = j.optString("detectedLocale"),
+            detectedTimeZone = j.optString("detectedTimeZone"),
+            detectedLatitude = j.optString("detectedLatitude"),
+            detectedLongitude = j.optString("detectedLongitude"),
+            groupName = j.optString("groupName"),
+            notes = j.optString("notes"),
+            tags = tags,
+            fingerprint = ProfileFingerprint.fromJson(j.optJSONObject("fingerprint")),
+            syncVersion = j.optLong("syncVersion", 1L),
+            stateRevision = j.optLong("stateRevision", 0L),
+            localStateRevision = 0L,
+            stateSha256 = j.optString("stateSha256"),
+            stateSizeBytes = j.optLong("stateSizeBytes", 0L),
+            stateCookieCount = j.optInt("stateCookieCount", 0),
+            stateSyncedAt = j.optString("stateSyncedAt"),
+            lastDeviceName = j.optString("lastDeviceName"),
+            updatedAt = updatedMs,
+        )
+    }
 
     private fun accessToken(): String? {
         val encrypted = prefs.getString("access_token_enc", null)
@@ -136,7 +357,7 @@ internal class BrowserApi(context: Context) {
                 result.first == 400 && path == "/auth/register" -> "تحقق من البريد الإلكتروني وكلمة المرور (8 أحرف على الأقل)."
                 else -> serverMessage.ifBlank { "تعذر الاتصال بالخادم (${result.first}). حاول مجددًا." }
             }
-            throw IllegalStateException(message)
+            throw ApiHttpException(result.first, message)
         }
         return result.third
     }
@@ -156,6 +377,8 @@ internal class BrowserApi(context: Context) {
         true
     }.getOrDefault(false)
 }
+
+internal class ApiHttpException(val statusCode: Int, message: String) : IllegalStateException(message)
 
 /** Per-account profile storage; proxy secrets are encrypted with a device-bound Android Keystore key. */
 internal class BrowserProfileStore(context: Context, accountEmail: String) {
@@ -177,9 +400,18 @@ internal class BrowserProfileStore(context: Context, accountEmail: String) {
         }
         val rows = load().toMutableList()
         val index = rows.indexOfFirst { it.id == profile.id }
-        if (index >= 0) rows[index] = profile else rows.add(0, profile)
+        val stamped = profile.copy(
+            fingerprint = profile.resolvedFingerprint,
+            updatedAt = if (profile.updatedAt > 0L) profile.updatedAt else System.currentTimeMillis(),
+        )
+        if (index >= 0) rows[index] = stamped else rows.add(0, stamped)
         persist(rows)
         return rows
+    }
+
+    @Synchronized fun replaceAll(profiles: List<BrowserProfile>): List<BrowserProfile> {
+        persist(profiles)
+        return profiles
     }
 
     @Synchronized fun delete(id: String): List<BrowserProfile> {
@@ -205,17 +437,45 @@ internal class BrowserProfileStore(context: Context, accountEmail: String) {
         .put("locationMode", p.locationMode).put("latitude", p.latitude).put("longitude", p.longitude)
         .put("detectedCountry", p.detectedCountry).put("detectedCountryCode", p.detectedCountryCode).put("detectedLocale", p.detectedLocale)
         .put("detectedTimeZone", p.detectedTimeZone).put("detectedLatitude", p.detectedLatitude).put("detectedLongitude", p.detectedLongitude)
+        .put("groupName", p.groupName).put("notes", p.notes).put("tags", JSONArray(p.tags))
+        .put("fingerprint", p.resolvedFingerprint.toJson())
+        .put("syncVersion", p.syncVersion)
+        .put("stateRevision", p.stateRevision)
+        .put("localStateRevision", p.localStateRevision)
+        .put("stateSha256", p.stateSha256)
+        .put("stateSizeBytes", p.stateSizeBytes)
+        .put("stateCookieCount", p.stateCookieCount)
+        .put("stateSyncedAt", p.stateSyncedAt)
+        .put("lastDeviceName", p.lastDeviceName)
+        .put("updatedAt", p.updatedAt)
 
-    private fun decode(j: JSONObject) = BrowserProfile(
-        id = j.getString("id"), name = j.getString("name"), proxyId = j.optString("proxyId", "manual"),
-        protocol = j.optString("protocol", "socks5"), host = j.getString("host"), port = j.getInt("port"),
-        username = SecretCipher.decrypt(j.optString("username")), password = SecretCipher.decrypt(j.optString("password")),
-        languageMode = j.optString("languageMode", "auto"), language = j.optString("language"),
-        timeZoneMode = j.optString("timeZoneMode", "auto"), timeZone = j.optString("timeZone"),
-        locationMode = j.optString("locationMode", "auto"), latitude = j.optString("latitude"), longitude = j.optString("longitude"),
-        detectedCountry = j.optString("detectedCountry"), detectedCountryCode = j.optString("detectedCountryCode"), detectedLocale = j.optString("detectedLocale"),
-        detectedTimeZone = j.optString("detectedTimeZone"), detectedLatitude = j.optString("detectedLatitude"), detectedLongitude = j.optString("detectedLongitude"),
-    )
+    private fun decode(j: JSONObject): BrowserProfile {
+        val tagsArr = j.optJSONArray("tags") ?: JSONArray()
+        val tags = (0 until tagsArr.length()).mapNotNull { tagsArr.optString(it).takeIf(String::isNotBlank) }
+        return BrowserProfile(
+            id = j.getString("id"), name = j.getString("name"), proxyId = j.optString("proxyId", "manual"),
+            protocol = j.optString("protocol", "socks5"), host = j.getString("host"), port = j.getInt("port"),
+            username = SecretCipher.decrypt(j.optString("username")), password = SecretCipher.decrypt(j.optString("password")),
+            languageMode = j.optString("languageMode", "auto"), language = j.optString("language"),
+            timeZoneMode = j.optString("timeZoneMode", "auto"), timeZone = j.optString("timeZone"),
+            locationMode = j.optString("locationMode", "auto"), latitude = j.optString("latitude"), longitude = j.optString("longitude"),
+            detectedCountry = j.optString("detectedCountry"), detectedCountryCode = j.optString("detectedCountryCode"), detectedLocale = j.optString("detectedLocale"),
+            detectedTimeZone = j.optString("detectedTimeZone"), detectedLatitude = j.optString("detectedLatitude"), detectedLongitude = j.optString("detectedLongitude"),
+            groupName = j.optString("groupName"),
+            notes = j.optString("notes"),
+            tags = tags,
+            fingerprint = ProfileFingerprint.fromJson(j.optJSONObject("fingerprint")),
+            syncVersion = j.optLong("syncVersion", 1L),
+            stateRevision = j.optLong("stateRevision", 0L),
+            localStateRevision = j.optLong("localStateRevision", 0L),
+            stateSha256 = j.optString("stateSha256"),
+            stateSizeBytes = j.optLong("stateSizeBytes", 0L),
+            stateCookieCount = j.optInt("stateCookieCount", 0),
+            stateSyncedAt = j.optString("stateSyncedAt"),
+            lastDeviceName = j.optString("lastDeviceName"),
+            updatedAt = j.optLong("updatedAt", 0L),
+        )
+    }
 }
 
 private object SecretCipher {

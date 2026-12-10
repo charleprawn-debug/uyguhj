@@ -1,0 +1,214 @@
+package com.proxyplatform.browser
+
+import android.content.Context
+import java.io.File
+
+internal data class SyncSummary(
+    val profiles: List<BrowserProfile>,
+    val downloadedCount: Int = 0,
+    val uploadedCount: Int = 0,
+    val errorCount: Int = 0,
+)
+
+/**
+ * Coordinates end-to-end cloud synchronization of browser profiles, locked fingerprints,
+ * encrypted proxy settings, bookmarks/history/tabs, and full Gecko session archives
+ * (cookies, localStorage, IndexedDB, permissions, NSS certs).
+ */
+internal object BrowserCloudSync {
+    fun profileDirectory(context: Context, profileId: String): File =
+        File(context.noBackupFilesDir, "browser-profiles/${BrowserPolicy.profileKey(profileId)}")
+
+    fun syncAccountProfiles(
+        context: Context,
+        api: BrowserApi,
+        store: BrowserProfileStore,
+    ): List<BrowserProfile> {
+        val localList = store.load()
+        val localById = localList.associateBy { it.id }
+        val cloud = api.fetchBrowserProfiles()
+        val cloudById = cloud.profiles.associateBy { it.id }
+
+        val merged = mutableListOf<BrowserProfile>()
+
+        // 1. Merge cloud profiles (cloud is authoritative for metadata, fingerprint, and state revision).
+        for (remote in cloud.profiles) {
+            val local = localById[remote.id]
+            val localRev = if (local != null && local.stateSha256 == remote.stateSha256 && remote.stateSha256.isNotBlank()) {
+                remote.stateRevision
+            } else {
+                local?.localStateRevision ?: 0L
+            }
+            val combined = remote.copy(
+                localStateRevision = localRev,
+                fingerprint = remote.fingerprint ?: local?.fingerprint ?: remote.resolvedFingerprint,
+            )
+            merged.add(combined)
+
+            // Restore lightweight library metadata immediately if this device has none yet.
+            val remoteLib = cloud.libraries[remote.id]
+            if (remoteLib != null) {
+                val dir = profileDirectory(context, remote.id)
+                if (dir.isDirectory || dir.mkdirs()) {
+                    val libStore = BrowserLibraryStore(dir, remote.id)
+                    val existingLib = runCatching { libStore.load() }.getOrNull()
+                    if (existingLib == null) {
+                        runCatching { libStore.save(remoteLib) }
+                    }
+                }
+            }
+        }
+
+        // 2. Push any local-only profiles that are not on the cloud and were not remotely deleted.
+        for (local in localList) {
+            if (local.id in cloudById || local.id in cloud.deletedIds) continue
+            val dir = profileDirectory(context, local.id)
+            val localLib = if (dir.isDirectory) runCatching { BrowserLibraryStore(dir, local.id).load() }.getOrNull() else null
+            val pushed = runCatching { api.upsertBrowserProfile(local, localLib) }.getOrElse { local }
+            merged.add(pushed)
+        }
+
+        return store.replaceAll(merged)
+    }
+
+    /**
+     * Ensures the local Gecko directory has the latest cloud cookies, storage, and identity
+     * before launching GeckoView. Must only be called when the profile's engine is stopped.
+     */
+    fun prepareProfileForLaunch(
+        context: Context,
+        api: BrowserApi,
+        store: BrowserProfileStore,
+        profile: BrowserProfile,
+    ): BrowserProfile {
+        val dir = profileDirectory(context, profile.id)
+        val hasLocalState = File(dir, "cookies.sqlite").exists() || File(dir, "privacy-identity-v2.properties").exists()
+        val needsPull = profile.needsCloudDownload || (profile.stateRevision > 0L && !hasLocalState)
+        if (!needsPull) return profile
+
+        val knownRev = if (hasLocalState) profile.localStateRevision else 0L
+        val download = api.downloadProfileState(profile.id, knownRevision = knownRev) ?: return profile
+        if (download.unchanged || download.archiveBytes == null) {
+            val updated = profile.copy(
+                stateRevision = download.revision,
+                localStateRevision = download.revision,
+                stateSha256 = download.checksumSha256.ifBlank { profile.stateSha256 },
+            )
+            store.save(updated)
+            return updated
+        }
+
+        val restored = ProfileStateArchive.unpack(dir, profile.id, download.archiveBytes, download.checksumSha256)
+        if (restored.library != null) {
+            BrowserLibraryStore(dir, profile.id).save(restored.library)
+        }
+
+        val updated = profile.copy(
+            stateRevision = download.revision,
+            localStateRevision = download.revision,
+            stateSha256 = download.checksumSha256,
+            stateSizeBytes = download.compressedSizeBytes,
+            stateCookieCount = download.cookieCount,
+            stateSyncedAt = download.updatedAt,
+            lastDeviceName = download.deviceName.ifBlank { profile.lastDeviceName },
+        )
+        store.save(updated)
+        return updated
+    }
+
+    /**
+     * Packs and uploads the profile's cookies, localStorage, IndexedDB, permissions,
+     * identity, and decrypted BrowserLibrary to the cloud. Skips upload if SHA-256 is unchanged.
+     */
+    fun uploadProfileState(
+        context: Context,
+        api: BrowserApi,
+        store: BrowserProfileStore,
+        profile: BrowserProfile,
+        force: Boolean = false,
+    ): Pair<BrowserProfile, Boolean> {
+        val dir = profileDirectory(context, profile.id)
+        val library = if (dir.isDirectory) runCatching { BrowserLibraryStore(dir, profile.id).load() }.getOrNull() else null
+        val packed = ProfileStateArchive.pack(dir, profile.id, library)
+
+        if (!force && packed.fileCount == 0 && library == null) {
+            return profile to false
+        }
+        if (!force && profile.stateRevision > 0L && packed.sha256.equals(profile.stateSha256, ignoreCase = true)) {
+            return profile to false
+        }
+
+        // Make sure the profile record exists on the server before uploading its state blob.
+        val syncedMeta = runCatching { api.upsertBrowserProfile(profile, library) }.getOrElse { profile }
+        val receipt = api.uploadProfileState(profile.id, packed, library)
+        val updated = syncedMeta.copy(
+            stateRevision = receipt.revision,
+            localStateRevision = receipt.revision,
+            stateSha256 = receipt.checksumSha256,
+            stateSizeBytes = receipt.compressedSizeBytes,
+            stateCookieCount = receipt.cookieCount,
+            stateSyncedAt = receipt.syncedAt,
+            lastDeviceName = api.deviceName(),
+        )
+        store.save(updated)
+        return updated to true
+    }
+
+    /** Syncs one profile bidirectionally: pulls if cloud is newer, otherwise pushes local changes. */
+    fun syncSingleProfile(
+        context: Context,
+        api: BrowserApi,
+        store: BrowserProfileStore,
+        profile: BrowserProfile,
+    ): Pair<BrowserProfile, String> {
+        if (profile.needsCloudDownload) {
+            val updated = prepareProfileForLaunch(context, api, store, profile)
+            return updated to "تمت استعادة الكوكيز والبيانات من السحابة."
+        }
+        val (updated, uploaded) = uploadProfileState(context, api, store, profile, force = false)
+        return updated to if (uploaded) "تم رفع الكوكيز والبصمة والبيانات إلى السحابة." else "الملف متزامن مسبقًا مع السحابة."
+    }
+
+    /** Full account sync: reconciles profile list, downloads newer states, and uploads local changes. */
+    fun syncAllProfiles(
+        context: Context,
+        api: BrowserApi,
+        store: BrowserProfileStore,
+    ): SyncSummary {
+        val reconciled = syncAccountProfiles(context, api, store).toMutableList()
+        var downloaded = 0
+        var uploaded = 0
+        var errors = 0
+
+        for (i in reconciled.indices) {
+            val profile = reconciled[i]
+            runCatching {
+                if (profile.needsCloudDownload) {
+                    reconciled[i] = prepareProfileForLaunch(context, api, store, profile)
+                    downloaded++
+                } else {
+                    val dir = profileDirectory(context, profile.id)
+                    if (dir.isDirectory) {
+                        val (updated, didUpload) = uploadProfileState(context, api, store, profile, force = false)
+                        reconciled[i] = updated
+                        if (didUpload) uploaded++
+                    }
+                }
+            }.onFailure { errors++ }
+        }
+
+        return SyncSummary(
+            profiles = store.load(),
+            downloadedCount = downloaded,
+            uploadedCount = uploaded,
+            errorCount = errors,
+        )
+    }
+
+    fun formatBytes(bytes: Long): String = when {
+        bytes <= 0L -> "0 KB"
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> "${(bytes / 1024.0).let { "%.1f".format(it) }} KB"
+        else -> "${(bytes / (1024.0 * 1024.0)).let { "%.2f".format(it) }} MB"
+    }
+}

@@ -20,6 +20,10 @@ import android.os.Process
 internal object BrowserEngineLauncher {
     private var opening = false
 
+    fun stopEngine(activity: Activity, onStopped: () -> Unit) {
+        launch(activity, Intent(), onFailure = { onStopped() }, onLaunch = onStopped)
+    }
+
     fun launch(activity: Activity, intent: Intent, onFailure: (String) -> Unit,
                onLaunch: (() -> Unit)? = null) {
         if (opening) {
