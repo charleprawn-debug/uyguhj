@@ -540,6 +540,10 @@ private fun BrowserPortalApp(
                             Text("الجهاز: ${fp.deviceLabel.ifBlank { BrowserIdentity.labelFor(fp.vendor, fp.renderer) }}", style = MaterialTheme.typography.bodySmall)
                             Text("WebGL: ${fp.vendor} · ${fp.renderer}", style = MaterialTheme.typography.bodySmall, color = Muted)
                             Text("الشاشة: ${fp.width}×${fp.height} (${fp.pixelRatio}x) · ${fp.platform}", style = MaterialTheme.typography.bodySmall, color = Muted)
+                            Text(
+                                "نوع الشبكة: ${when (fp.normalizedNetworkType) { "cellular" -> "شريحة موبايل (4G/5G)"; "wifi" -> "واي فاي (Wi-Fi)"; else -> "تلقائي (حسب الهاتف)" }}",
+                                style = MaterialTheme.typography.bodySmall, color = Muted,
+                            )
                             Text("بصمة البذرة: ${fp.seed.take(16)}…", style = MaterialTheme.typography.bodySmall, color = Muted)
                             Text(fp.userAgent, style = MaterialTheme.typography.labelSmall, color = Muted)
                         }
@@ -1041,10 +1045,10 @@ private fun BrowserProfileEditor(
                     listOf("تلقائي" to "auto") + BrowserIdentity.presets.map { it.model to it.id },
                     fingerprint.devicePresetId,
                 ) { presetId ->
-                    fingerprint = BrowserIdentity.createFingerprint(profileId, presetId, randomizeSeed = false)
+                    fingerprint = BrowserIdentity.createFingerprint(profileId, presetId, randomizeSeed = false, networkType = fingerprint.normalizedNetworkType)
                 }
                 OutlinedButton(
-                    onClick = { fingerprint = BrowserIdentity.createFingerprint(profileId, fingerprint.devicePresetId, randomizeSeed = true) },
+                    onClick = { fingerprint = BrowserIdentity.createFingerprint(profileId, fingerprint.devicePresetId, randomizeSeed = true, networkType = fingerprint.normalizedNetworkType) },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(13.dp),
                 ) {
@@ -1055,6 +1059,14 @@ private fun BrowserProfileEditor(
             } else {
                 Text("البصمة مقفلة لهذا الملف وتُزامَن كما هي على كل هاتف لمنع كشف تغيير الجهاز.", style = MaterialTheme.typography.bodySmall, color = Muted)
             }
+            SectionRule("نوع اتصال الشبكة (navigator.connection)")
+            ChoiceRow(
+                listOf("شريحة 4G/5G" to "cellular", "واي فاي (Wi-Fi)" to "wifi", "تلقائي" to "auto"),
+                fingerprint.normalizedNetworkType,
+            ) { selectedNet ->
+                fingerprint = fingerprint.copy(networkType = selectedNet)
+            }
+            Text("اختر شريحة 4G/5G عند استخدام بروكسي موبايل لمطابقة navigator.connection.type مع شبكة البروكسي.", style = MaterialTheme.typography.bodySmall, color = Muted)
 
             SectionRule("البروكسي")
             Text("استخدم بروكسي KUN، أدخل بروكسيًا خارجيًا، أو اختر اتصالًا مباشرًا.", color = Muted, style = MaterialTheme.typography.bodySmall)

@@ -23,6 +23,7 @@ internal data class ProfileFingerprint(
     val height: Int = 0,
     val pixelRatio: Double = 0.0,
     val platform: String = "Linux armv8l",
+    val networkType: String = "cellular",
 ) {
     val isLocked: Boolean
         get() = seed.matches(Regex("[0-9a-f]{64}")) &&
@@ -32,6 +33,9 @@ internal data class ProfileFingerprint(
             width in 240..1440 &&
             height in 320..3200 &&
             pixelRatio in 1.0..5.0
+
+    val normalizedNetworkType: String
+        get() = networkType.lowercase().takeIf { it in setOf("cellular", "wifi", "auto") } ?: "cellular"
 
     fun toJson(): JSONObject = JSONObject()
         .put("version", version)
@@ -45,6 +49,7 @@ internal data class ProfileFingerprint(
         .put("height", height)
         .put("pixelRatio", pixelRatio)
         .put("platform", platform)
+        .put("networkType", normalizedNetworkType)
 
     companion object {
         fun fromJson(json: JSONObject?): ProfileFingerprint? {
@@ -61,6 +66,8 @@ internal data class ProfileFingerprint(
                 height = json.optInt("height", 0),
                 pixelRatio = json.optDouble("pixelRatio", 0.0).takeIf { it.isFinite() } ?: 0.0,
                 platform = json.optString("platform", "Linux armv8l").ifBlank { "Linux armv8l" },
+                networkType = json.optString("networkType", "cellular").lowercase()
+                    .takeIf { it in setOf("cellular", "wifi", "auto") } ?: "cellular",
             )
             return fp.takeIf { it.isLocked || it.devicePresetId != "auto" || it.seed.isNotBlank() }
         }
@@ -84,8 +91,14 @@ internal data class BrowserIdentity(
     val appVersion: String get() = userAgent.removePrefix("Mozilla/")
     val firefoxAppVersion: String get() = "5.0 (${userAgent.substringAfter('(').substringBefore(';')})"
     val platform: String get() = "Linux armv8l"
+    val canvasNoiseSeed: Int get() = seed.substring(0, 8).toLong(16).toInt()
+    val webglNoiseSeed: Int get() = seed.substring(8, 16).toLong(16).toInt()
 
-    fun toProfileFingerprint(devicePresetId: String = "auto", deviceLabel: String = ""): ProfileFingerprint =
+    fun toProfileFingerprint(
+        devicePresetId: String = "auto",
+        deviceLabel: String = "",
+        networkType: String = "cellular",
+    ): ProfileFingerprint =
         ProfileFingerprint(
             version = VERSION,
             seed = seed,
@@ -98,6 +111,7 @@ internal data class BrowserIdentity(
             height = height,
             pixelRatio = pixelRatio,
             platform = platform,
+            networkType = networkType,
         )
 
     companion object {
@@ -179,6 +193,7 @@ internal data class BrowserIdentity(
             profileId: String,
             devicePresetId: String = "auto",
             randomizeSeed: Boolean = false,
+            networkType: String = "cellular",
         ): ProfileFingerprint {
             val seedSource = if (randomizeSeed) "kun/privacy/v2/$profileId/${UUID.randomUUID()}" else "kun/privacy/v1/$profileId"
             val seed = digest(seedSource)
@@ -196,6 +211,7 @@ internal data class BrowserIdentity(
                 height = preset.height,
                 pixelRatio = preset.ratio,
                 platform = "Linux armv8l",
+                networkType = networkType,
             )
         }
 

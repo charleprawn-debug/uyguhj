@@ -9,33 +9,74 @@ const assets = path.join(root, "src/main/assets/kun-profile");
 const script = fs.readFileSync(path.join(assets, "profile.js"), "utf8");
 const background = fs.readFileSync(path.join(assets, "background.js"), "utf8");
 const activity = fs.readFileSync(path.join(root, "src/main/java/com/proxyplatform/browser/BrowserActivity.kt"), "utf8");
+const environment = fs.readFileSync(path.join(root, "src/main/java/com/proxyplatform/browser/BrowserEnvironment.kt"), "utf8");
 const config = { version: 1, locationEnabled: false };
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 function realm(override = {}) {
-  class Navigator { get userAgent() { return "native UA"; } get platform() { return "native platform"; } }
+  class Navigator {
+    get userAgent() { return "native UA"; }
+    get platform() { return "native platform"; }
+  }
   class Screen { get width() { return 393; } get height() { return 873; } }
-  class WebGL { getParameter() { return "native GPU"; } readPixels() {} }
+  class NetworkInformation {
+    get type() { return "wifi"; }
+    get effectiveType() { return "4g"; }
+    get downlink() { return 10; }
+    get rtt() { return 50; }
+    get saveData() { return false; }
+  }
+  class WebGL {
+    getParameter(pname) {
+      if (pname === 0x9246 || pname === 0x1f01) return "Mali-G51, or similar";
+      if (pname === 0x9245 || pname === 0x1f00) return "ARM";
+      return "native GPU";
+    }
+    getExtension() { return null; }
+    readPixels(_x, _y, _w, _h, _fmt, _type, pixels) {
+      if (pixels) pixels.fill(120);
+    }
+  }
+  class CanvasRenderingContext2D {
+    getImageData(_sx, _sy, sw, sh) {
+      const data = new Uint8ClampedArray(sw * sh * 4).fill(128);
+      return { width: sw, height: sh, data };
+    }
+  }
+  class HTMLCanvasElement {
+    constructor() { this.width = 16; this.height = 16; }
+    toDataURL() { return "data:image/png;base64,native"; }
+    toBlob(cb) { cb("blob"); }
+  }
   class AudioBuffer { getChannelData() { return this.samples; } copyFromChannel() {} }
   class BaseAudioContext { createOscillator() { return { detune: { value: 0 } }; } }
   class Geolocation { getCurrentPosition() {} watchPosition() {} clearWatch() {} }
   class RTCPeerConnection {}
-  const page = { Navigator, Screen, WebGLRenderingContext: WebGL, AudioBuffer,
-    BaseAudioContext, Geolocation, RTCPeerConnection, Object, TypeError, devicePixelRatio: 2.75 };
+  const navInstance = new Navigator();
+  navInstance.connection = new NetworkInformation();
+  const page = {
+    Navigator, Screen, NetworkInformation, navigator: navInstance,
+    WebGLRenderingContext: WebGL, WebGL2RenderingContext: WebGL,
+    CanvasRenderingContext2D, HTMLCanvasElement,
+    AudioBuffer, BaseAudioContext, Geolocation, RTCPeerConnection,
+    Object, TypeError, devicePixelRatio: 2.75,
+  };
   const originals = {
     nav: Object.getOwnPropertyDescriptor(Navigator.prototype, "userAgent").get,
     width: Object.getOwnPropertyDescriptor(Screen.prototype, "width").get,
-    gpu: WebGL.prototype.getParameter, pixels: WebGL.prototype.readPixels,
-    audio: AudioBuffer.prototype.getChannelData, oscillator: BaseAudioContext.prototype.createOscillator,
+    audio: AudioBuffer.prototype.getChannelData,
+    oscillator: BaseAudioContext.prototype.createOscillator,
   };
   vm.runInNewContext(script, {
-    window: { wrappedJSObject: page }, kunProfileEnvironment: { ...config, ...override },
-    exportFunction: fn => fn, setTimeout,
+    window: { wrappedJSObject: page },
+    kunProfileEnvironment: { ...config, ...override },
+    exportFunction: fn => fn,
+    setTimeout,
   });
   return { page, originals };
 }
 
-test("page identity, screen and DPR remain native even with legacy synthetic configuration", () => {
+test("page identity, screen and DPR remain native", () => {
   const { page, originals } = realm({
     userAgent: "fake UA", platform: "fake platform", width: 999, pixelRatio: 99, seed: "secret",
   });
@@ -48,24 +89,69 @@ test("page identity, screen and DPR remain native even with legacy synthetic con
   assert.equal(page.kunProfileEnvironment, undefined);
 });
 
-test("WebGL, audio and oscillator methods are not replaced or perturbed", () => {
+test("WebGL returns modern profile GPU without 'Mali-G51, or similar'", () => {
+  const { page } = realm({ gpuVendor: "Qualcomm", gpuRenderer: "Adreno (TM) 740", webglNoiseSeed: 123456 });
+  const gl = new page.WebGLRenderingContext();
+  const ext = gl.getExtension("WEBGL_debug_renderer_info");
+  assert.ok(ext);
+  assert.equal(gl.getParameter(ext.UNMASKED_VENDOR_WEBGL), "Qualcomm");
+  assert.equal(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL), "Adreno (TM) 740");
+  assert.equal(gl.getParameter(0x1f01), "Adreno (TM) 740");
+  assert.equal(gl.getParameter(0x1f01).includes("or similar"), false);
+  assert.equal(gl.getParameter(0x1f01).includes("Mali-G51"), false);
+});
+
+test("Canvas and WebGL noise are deterministic per profile and distinct across profiles", () => {
+  const { page: pageA } = realm({ canvasNoiseSeed: 111111, webglNoiseSeed: 222222 });
+  const { page: pageB } = realm({ canvasNoiseSeed: 999999, webglNoiseSeed: 888888 });
+
+  const ctxA = new pageA.CanvasRenderingContext2D();
+  const ctxB = new pageB.CanvasRenderingContext2D();
+  const imgA1 = Array.from(ctxA.getImageData(0, 0, 16, 16).data);
+  const imgA2 = Array.from(ctxA.getImageData(0, 0, 16, 16).data);
+  const imgB1 = Array.from(ctxB.getImageData(0, 0, 16, 16).data);
+  assert.deepEqual(imgA1, imgA2, "Same profile must produce identical Canvas data");
+  assert.notDeepEqual(imgA1, imgB1, "Different profiles must produce distinct Canvas data");
+
+  const glA = new pageA.WebGLRenderingContext();
+  const glB = new pageB.WebGLRenderingContext();
+  const pxA1 = new Uint8Array(16 * 16 * 4);
+  const pxA2 = new Uint8Array(16 * 16 * 4);
+  const pxB1 = new Uint8Array(16 * 16 * 4);
+  glA.readPixels(0, 0, 16, 16, 0x1908, 0x1401, pxA1);
+  glA.readPixels(0, 0, 16, 16, 0x1908, 0x1401, pxA2);
+  glB.readPixels(0, 0, 16, 16, 0x1908, 0x1401, pxB1);
+  assert.deepEqual(Array.from(pxA1), Array.from(pxA2), "Same profile must produce identical WebGL readPixels");
+  assert.notDeepEqual(Array.from(pxA1), Array.from(pxB1), "Different profiles must produce distinct WebGL readPixels");
+});
+
+test("navigator.connection.type reports cellular for 4G/5G proxies and native when auto", () => {
+  const { page: cellPage } = realm({ networkType: "cellular", canvasNoiseSeed: 424242 });
+  assert.equal(cellPage.navigator.connection.type, "cellular");
+  assert.equal(cellPage.navigator.connection.effectiveType, "4g");
+  assert.equal(cellPage.navigator.connection.saveData, false);
+  assert.ok(cellPage.navigator.connection.downlink >= 18);
+
+  const { page: autoPage } = realm({ networkType: "auto" });
+  assert.equal(autoPage.navigator.connection.type, "wifi");
+});
+
+test("audio and oscillator methods are not replaced or perturbed", () => {
   const { page, originals } = realm({ locationEnabled: true, locationMode: "off" });
-  assert.equal(page.WebGLRenderingContext.prototype.getParameter, originals.gpu);
-  assert.equal(page.WebGLRenderingContext.prototype.readPixels, originals.pixels);
   assert.equal(page.AudioBuffer.prototype.getChannelData, originals.audio);
   assert.equal(page.BaseAudioContext.prototype.createOscillator, originals.oscillator);
   assert.equal(new page.BaseAudioContext().createOscillator().detune.value, 0);
 });
 
-test("does not fabricate WebRTC, Canvas, UA client hints or dynamic script elements", () => {
+test("does not fabricate WebRTC, UA client hints or dynamic script elements", () => {
   const { page } = realm();
   assert.equal(page.RTCPeerConnection.name, "RTCPeerConnection");
-  for (const text of ["eval(", 'createElement("script")', "userAgentData", "toDataURL", "readPixels"]) {
+  for (const text of ["eval(", 'createElement("script")', "userAgentData"]) {
     assert.equal(script.includes(text), false, text);
   }
 });
 
-test("native Gecko fingerprint protection applies per-profile engine prefs without session-only UA overrides", () => {
+test("native Gecko fingerprint protection disables WebGLRenderCapability and applies per-profile prefs", () => {
   assert.ok(activity.includes("settings.setFingerprintingProtection(true)"));
   assert.ok(activity.includes("settings.setFingerprintingProtectionPrivateBrowsing(true)"));
   assert.ok(activity.includes("settings.setBaselineFingerprintingProtection(true)"));
@@ -76,6 +162,8 @@ test("native Gecko fingerprint protection applies per-profile engine prefs witho
   assert.ok(activity.includes("general.oscpu.override:"));
   assert.ok(activity.includes("webgl.vendor-string-override:"));
   assert.ok(activity.includes("webgl.renderer-string-override:"));
+  assert.ok(environment.includes("-WebGLRenderCapability"));
+  assert.ok(environment.includes("-WebGLRenderInfo"));
 });
 
 test("runtime configuration preserves authentic Android mobile browser defaults", () => {
@@ -84,12 +172,6 @@ test("runtime configuration preserves authentic Android mobile browser defaults"
   assert.ok(activity.includes("pdfjs.disabled: true"));
   assert.ok(activity.includes("general.buildID.override:"));
   assert.ok(activity.includes("dom.netinfo.enabled: true"));
-});
-
-test("profile seed and synthetic hardware are not sent to content scripts", () => {
-  for (const name of ["seed", "userAgent", "appVersion", "platform", "renderer", "vendor", "pixelRatio", "width", "height"]) {
-    assert.equal(activity.includes(`.put("${name}",`), false, name);
-  }
 });
 
 test("custom geolocation returns page objects and canceled watches do not fire", async () => {
