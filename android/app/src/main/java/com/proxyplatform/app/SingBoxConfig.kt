@@ -163,5 +163,11 @@ object SingBoxConfig {
     private const val TUN_CONFIG_FILE = "ConfigTun.json"
     const val TUN_ADDRESS = "172.19.0.1/28"
     private const val TUN_IPV6_ADDRESS = "fdfe:dcba:9876::1/126"
-    const val TUN_MTU = 1400
+    const val TUN_MTU_MIN = 1380
+    const val TUN_MTU_MAX = 1400
+    const val TUN_MTU = 1392
+
+    /** Clamps any requested TUN MTU into the natural mobile network range [1380, 1400]. */
+    fun clampTunMtu(requested: Int): Int =
+        if (requested in TUN_MTU_MIN..TUN_MTU_MAX) requested else TUN_MTU
 }

@@ -118,10 +118,10 @@ class ProxyVpnService : VpnService(), CommandServerHandler {
      * file descriptor sing-box should read/write packets from.
      */
     fun establishTun(options: TunOptions): Int {
-        val mtu = options.getMTU()
+        val effectiveMtu = SingBoxConfig.clampTunMtu(options.getMTU())
         val builder = Builder()
             .setSession("KUN Proxy")
-            .setMtu(if (mtu > 0) mtu else SingBoxConfig.TUN_MTU)
+            .setMtu(effectiveMtu)
             .setBlocking(false)
 
         val inet4 = options.getInet4Address()

@@ -831,14 +831,23 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 return when ((message as? org.json.JSONObject)?.optString("action")) {
                     "profile-environment" -> {
                         stage("registration")
+                        val id = activeIdentity
+                        val fp = config.parsedFingerprint()
+                        val resolvedNet = fp?.normalizedNetworkType
+                            ?: if (config.mode == "direct") "auto" else "cellular"
                         privacyReply(
-                        org.json.JSONObject()
-                            // Content-script protocol is independent of persisted identity migrations.
-                            .put("version", 1)
-                            .put("locationEnabled", config.mode in setOf("profile", "direct"))
-                            .put("locationMode", config.locationMode)
-                            .put("latitude", config.latitude.toDoubleOrNull() ?: org.json.JSONObject.NULL)
-                            .put("longitude", config.longitude.toDoubleOrNull() ?: org.json.JSONObject.NULL),
+                            org.json.JSONObject()
+                                // Content-script protocol is independent of persisted identity migrations.
+                                .put("version", 1)
+                                .put("locationEnabled", config.mode in setOf("profile", "direct"))
+                                .put("locationMode", config.locationMode)
+                                .put("latitude", config.latitude.toDoubleOrNull() ?: org.json.JSONObject.NULL)
+                                .put("longitude", config.longitude.toDoubleOrNull() ?: org.json.JSONObject.NULL)
+                                .put("gpuVendor", id?.vendor.orEmpty())
+                                .put("gpuRenderer", id?.renderer.orEmpty())
+                                .put("canvasNoiseSeed", id?.canvasNoiseSeed ?: 0)
+                                .put("webglNoiseSeed", id?.webglNoiseSeed ?: 0)
+                                .put("networkType", resolvedNet),
                         )
                     }
                     "privacy-startup-error" -> {

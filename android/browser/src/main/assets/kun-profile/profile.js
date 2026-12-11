@@ -1,22 +1,227 @@
 /* global kunProfileEnvironment, exportFunction */
-/* Location policy only. Fingerprinting protection belongs to the native engine:
- * never fabricate navigator, screen, WebGL or audio values in the page realm.
- */
+/* Per-profile WebGL GPU, deterministic Canvas/WebGL noise, NetworkInformation, and Geolocation. */
 (() => {
   "use strict";
   const cfg = kunProfileEnvironment;
   const page = window.wrappedJSObject;
-  if (!page || !cfg || cfg.version !== 1 || !cfg.locationEnabled) return;
-  const geo = page.Geolocation && page.Geolocation.prototype;
-  const replace = (name, fn) => {
-    if (!geo || typeof geo[name] !== "function") return;
-    Object.defineProperty(geo, name, {
-      configurable: true, writable: true, value: exportFunction(fn, page),
+  if (!page || !cfg || cfg.version !== 1) return;
+
+  const defineMethod = (target, name, fn) => {
+    if (!target || typeof target[name] !== "function") return;
+    Object.defineProperty(target, name, {
+      configurable: true,
+      writable: true,
+      value: exportFunction(fn, page),
     });
   };
+
+  const defineGetter = (target, name, getter) => {
+    if (!target) return;
+    try {
+      Object.defineProperty(target, name, {
+        configurable: true,
+        enumerable: true,
+        get: exportFunction(getter, page),
+      });
+    } catch (_) {
+      // Ignore non-configurable properties on restricted realms.
+    }
+  };
+
+  // Deterministic Mulberry32 PRNG for reproducible per-profile pixel perturbation.
+  const mulberry32 = (seed) => {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  };
+
+  // Imperceptible +-1 LSB perturbation on a deterministic sparse set of non-transparent pixels.
+  const perturbRgbaBytes = (data, width, height, baseSeed) => {
+    if (!data || !data.length || !baseSeed) return;
+    const pixelCount = Math.floor(data.length / 4);
+    if (pixelCount <= 0) return;
+    const rng = mulberry32((baseSeed ^ Math.imul(width | 0, 374761393) ^ Math.imul(height | 0, 668265263)) >>> 0);
+    // Touch up to 16 deterministic pixel positions so the visual output is indistinguishable
+    // while every profile produces a distinct, stable fingerprint hash.
+    const samples = Math.min(16, pixelCount);
+    let touched = 0;
+    for (let attempt = 0; attempt < samples * 4 && touched < samples; attempt++) {
+      const idx = Math.floor(rng() * pixelCount) * 4;
+      const alpha = data[idx + 3];
+      if (alpha === 0 && (data[idx] | data[idx + 1] | data[idx + 2]) === 0) continue;
+      const channel = Math.floor(rng() * 3);
+      const delta = rng() < 0.5 ? -1 : 1;
+      const current = data[idx + channel];
+      const next = current + delta;
+      data[idx + channel] = next < 0 ? 1 : next > 255 ? 254 : next;
+      touched++;
+    }
+    // Fallback for completely blank/uniform canvases so two profiles still differ deterministically.
+    if (touched === 0 && data.length >= 4) {
+      const pos = Math.floor(rng() * pixelCount) * 4;
+      const ch = Math.floor(rng() * 3);
+      const val = data[pos + ch];
+      data[pos + ch] = val < 255 ? val + 1 : val - 1;
+    }
+  };
+
+  // 1. WebGL GPU Vendor/Renderer & Deterministic readPixels Noise
+  const gpuVendor = typeof cfg.gpuVendor === "string" ? cfg.gpuVendor.trim() : "";
+  const gpuRenderer = typeof cfg.gpuRenderer === "string" ? cfg.gpuRenderer.trim() : "";
+  const webglSeed = typeof cfg.webglNoiseSeed === "number" ? (cfg.webglNoiseSeed | 0) : 0;
+
+  const UNMASKED_VENDOR_WEBGL = 0x9245;
+  const UNMASKED_RENDERER_WEBGL = 0x9246;
+  const GL_VENDOR = 0x1f00;
+  const GL_RENDERER = 0x1f01;
+
+  const patchWebGL = (ctor) => {
+    const proto = ctor && ctor.prototype;
+    if (!proto) return;
+
+    if (gpuVendor && gpuRenderer) {
+      const origGetParameter = proto.getParameter;
+      if (typeof origGetParameter === "function") {
+        defineMethod(proto, "getParameter", function (pname) {
+          if (pname === UNMASKED_VENDOR_WEBGL) return gpuVendor;
+          if (pname === UNMASKED_RENDERER_WEBGL) return gpuRenderer;
+          const result = origGetParameter.apply(this, arguments);
+          if (pname === GL_VENDOR && typeof result === "string" && /or similar|mali-g51|mozilla/i.test(result)) {
+            return gpuVendor;
+          }
+          if (pname === GL_RENDERER && typeof result === "string" && /or similar|mali-g51|mozilla/i.test(result)) {
+            return gpuRenderer;
+          }
+          return result;
+        });
+      }
+      const origGetExtension = proto.getExtension;
+      if (typeof origGetExtension === "function") {
+        defineMethod(proto, "getExtension", function (name) {
+          const ext = origGetExtension.apply(this, arguments);
+          if (!ext && name === "WEBGL_debug_renderer_info") {
+            const info = new page.Object();
+            info.UNMASKED_VENDOR_WEBGL = UNMASKED_VENDOR_WEBGL;
+            info.UNMASKED_RENDERER_WEBGL = UNMASKED_RENDERER_WEBGL;
+            return info;
+          }
+          return ext;
+        });
+      }
+    }
+
+    if (webglSeed !== 0) {
+      const origReadPixels = proto.readPixels;
+      if (typeof origReadPixels === "function") {
+        defineMethod(proto, "readPixels", function (x, y, width, height, format, type, pixels) {
+          const res = origReadPixels.apply(this, arguments);
+          try {
+            if (pixels && typeof pixels.length === "number" && pixels.BYTES_PER_ELEMENT === 1) {
+              perturbRgbaBytes(pixels, width || 0, height || 0, webglSeed);
+            }
+          } catch (_) {
+            // Never break WebGL rendering on unsupported pixel formats.
+          }
+          return res;
+        });
+      }
+    }
+  };
+
+  patchWebGL(page.WebGLRenderingContext);
+  patchWebGL(page.WebGL2RenderingContext);
+
+  // 2. Deterministic Per-Profile Canvas 2D Noise (getImageData, toDataURL, toBlob)
+  const canvasSeed = typeof cfg.canvasNoiseSeed === "number" ? (cfg.canvasNoiseSeed | 0) : 0;
+  if (canvasSeed !== 0) {
+    const ctx2dProto = page.CanvasRenderingContext2D && page.CanvasRenderingContext2D.prototype;
+    const origGetImageData = ctx2dProto && ctx2dProto.getImageData;
+    if (ctx2dProto && typeof origGetImageData === "function") {
+      defineMethod(ctx2dProto, "getImageData", function (sx, sy, sw, sh) {
+        const imageData = origGetImageData.apply(this, arguments);
+        try {
+          if (imageData && imageData.data) {
+            perturbRgbaBytes(imageData.data, imageData.width || sw || 0, imageData.height || sh || 0, canvasSeed);
+          }
+        } catch (_) {}
+        return imageData;
+      });
+    }
+
+    const canvasProto = page.HTMLCanvasElement && page.HTMLCanvasElement.prototype;
+    const cloneWithNoise = (sourceCanvas) => {
+      const w = sourceCanvas.width | 0;
+      const h = sourceCanvas.height | 0;
+      if (w <= 0 || h <= 0 || !page.document || typeof page.document.createElement !== "function") return null;
+      const clone = page.document.createElement("canvas");
+      clone.width = w;
+      clone.height = h;
+      const ctx = clone.getContext && clone.getContext("2d");
+      if (!ctx || typeof origGetImageData !== "function") return null;
+      ctx.drawImage(sourceCanvas, 0, 0);
+      const imageData = origGetImageData.call(ctx, 0, 0, w, h);
+      if (imageData && imageData.data) {
+        perturbRgbaBytes(imageData.data, w, h, canvasSeed);
+        ctx.putImageData(imageData, 0, 0);
+      }
+      return clone;
+    };
+
+    if (canvasProto && typeof canvasProto.toDataURL === "function") {
+      const origToDataURL = canvasProto.toDataURL;
+      defineMethod(canvasProto, "toDataURL", function () {
+        try {
+          const noisy = cloneWithNoise(this);
+          if (noisy) return origToDataURL.apply(noisy, arguments);
+        } catch (_) {}
+        return origToDataURL.apply(this, arguments);
+      });
+    }
+
+    if (canvasProto && typeof canvasProto.toBlob === "function") {
+      const origToBlob = canvasProto.toBlob;
+      defineMethod(canvasProto, "toBlob", function () {
+        try {
+          const noisy = cloneWithNoise(this);
+          if (noisy) return origToBlob.apply(noisy, arguments);
+        } catch (_) {}
+        return origToBlob.apply(this, arguments);
+      });
+    }
+  }
+
+  // 3. Network Information API alignment (cellular 4G/5G vs wifi)
+  const netType = typeof cfg.networkType === "string" ? cfg.networkType.toLowerCase() : "auto";
+  if (netType === "cellular" || netType === "wifi") {
+    const netRng = mulberry32((canvasSeed ^ 0x4e455431) >>> 0);
+    const cellularDownlink = Math.round((18 + netRng() * 24) * 10) / 10; // 18.0 - 42.0 Mbps
+    const cellularRtt = netRng() < 0.6 ? 50 : 100;
+    const values = netType === "cellular"
+      ? { type: "cellular", effectiveType: "4g", downlink: cellularDownlink, rtt: cellularRtt, saveData: false }
+      : { type: "wifi", effectiveType: "4g", downlink: 10, rtt: 50, saveData: false };
+
+    const netInfoProto = page.NetworkInformation && page.NetworkInformation.prototype;
+    const connObj = page.navigator && page.navigator.connection;
+    const target = netInfoProto || (connObj && Object.getPrototypeOf(connObj)) || connObj;
+    if (target) {
+      defineGetter(target, "type", () => values.type);
+      defineGetter(target, "effectiveType", () => values.effectiveType);
+      defineGetter(target, "downlink", () => values.downlink);
+      defineGetter(target, "rtt", () => values.rtt);
+      defineGetter(target, "saveData", () => values.saveData);
+    }
+  }
+
+  // 4. Geolocation policy
+  if (!cfg.locationEnabled) return;
+  const geo = page.Geolocation && page.Geolocation.prototype;
   if (cfg.locationMode === "off") {
     // Deny on the native side as well; this supplies a consistent page error.
-    replace("getCurrentPosition", function (success, failure) {
+    defineMethod(geo, "getCurrentPosition", function (success, failure) {
       if (typeof success !== "function") throw new page.TypeError("A callback is required.");
       if (typeof failure === "function") {
         const error = new page.Object();
@@ -25,7 +230,7 @@
         setTimeout(() => failure(error), 0);
       }
     });
-    replace("watchPosition", function (success, failure) {
+    defineMethod(geo, "watchPosition", function (success, failure) {
       if (typeof success !== "function") throw new page.TypeError("A callback is required.");
       if (typeof failure === "function") {
         const error = new page.Object();
@@ -52,17 +257,17 @@
       position.timestamp = Date.now();
       callback(position);
     }, 0);
-    replace("getCurrentPosition", function (success) {
+    defineMethod(geo, "getCurrentPosition", function (success) {
       if (typeof success !== "function") throw new page.TypeError("A callback is required.");
       deliver(success);
     });
-    replace("watchPosition", function (success) {
+    defineMethod(geo, "watchPosition", function (success) {
       if (typeof success !== "function") throw new page.TypeError("A callback is required.");
       const id = nextWatch++;
       watchers.add(id);
       deliver(success, id);
       return id;
     });
-    replace("clearWatch", function (id) { watchers.delete(id); });
+    defineMethod(geo, "clearWatch", function (id) { watchers.delete(id); });
   }
 })();
