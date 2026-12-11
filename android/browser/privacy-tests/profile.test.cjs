@@ -139,7 +139,11 @@ test("GeckoView Xray compartment: toDataURL, toBlob, getImageData, WebGL1 & WebG
     class WebGL1 {
       getParameter(pname) {
         if (pname === 0x0d33) return 16384; // MAX_TEXTURE_SIZE
-        if (pname === 0x0d3a) return new Int32Array([16384, 16384]); // MAX_VIEWPORT_DIMS
+        if (pname === 0x0d3a) {
+          const arr = new Int32Array([16384, 16384]);
+          arr._realm = "xray";
+          return arr;
+        }
         if (pname === 0x1f02) return "WebGL 1.0";
         if (pname === 0x1f01) return "Adreno (TM) 750";
         if (pname === 0x1f00) return "Qualcomm";
@@ -147,7 +151,7 @@ test("GeckoView Xray compartment: toDataURL, toBlob, getImageData, WebGL1 & WebG
       }
       getExtension(name) {
         return name === "WEBGL_debug_renderer_info"
-          ? { UNMASKED_VENDOR_WEBGL: 37445, UNMASKED_RENDERER_WEBGL: 37446 }
+          ? { UNMASKED_VENDOR_WEBGL: 37445, UNMASKED_RENDERER_WEBGL: 37446, _realm: "xray" }
           : null;
       }
       readPixels(_x, _y, _w, _h, _fmt, _type, pixels) {
@@ -167,7 +171,13 @@ test("GeckoView Xray compartment: toDataURL, toBlob, getImageData, WebGL1 & WebG
         this.canvas._pixels = new Uint8ClampedArray(src._pixels);
       }
       getImageData(_sx, _sy, sw, sh) {
-        return { width: sw, height: sh, data: new Uint8ClampedArray(this.canvas._pixels) };
+        // Content-script Xray getImageData allocates data in the content-script realm:
+        // accessing .buffer from the page must fail just like SpiderMonkey.
+        const data = new Uint8ClampedArray(this.canvas._pixels);
+        Object.defineProperty(data, "buffer", {
+          get() { throw new Error('Permission denied to access property "buffer"'); },
+        });
+        return { width: sw, height: sh, data, _realm: "xray" };
       }
       putImageData(imageData) {
         this.canvas._pixels = new Uint8ClampedArray(imageData.data);
@@ -188,30 +198,51 @@ test("GeckoView Xray compartment: toDataURL, toBlob, getImageData, WebGL1 & WebG
         return `data:${type};base64,${Buffer.from(this._pixels).toString("base64")}`;
       }
       toBlob(cb, type = "image/png") {
-        cb({ type, data: Buffer.from(this._pixels).toString("base64") });
+        cb({ type, data: Buffer.from(this._pixels).toString("base64"), _realm: "xray" });
       }
     }
 
-    // Wrap page prototypes with strict .apply trap to simulate waived-Xray page functions.
+    // Wrap page prototypes with strict .apply trap to simulate waived-Xray page functions,
+    // returning page-realm objects (accessible .buffer).
     const pageWebGL1Proto = {
-      getParameter: makePageMethod(WebGL1.prototype.getParameter),
-      getExtension: makePageMethod(WebGL1.prototype.getExtension),
+      getParameter: makePageMethod(function (pname) {
+        const res = WebGL1.prototype.getParameter.call(this, pname);
+        if (res && typeof res === "object") res._realm = "page";
+        return res;
+      }),
+      getExtension: makePageMethod(function (name) {
+        const res = WebGL1.prototype.getExtension.call(this, name);
+        if (res && typeof res === "object") res._realm = "page";
+        return res;
+      }),
       readPixels: makePageMethod(WebGL1.prototype.readPixels),
     };
     const pageWebGL2Proto = {
-      getParameter: makePageMethod(WebGL2.prototype.getParameter),
-      getExtension: makePageMethod(WebGL2.prototype.getExtension),
+      getParameter: makePageMethod(function (pname) {
+        const res = WebGL2.prototype.getParameter.call(this, pname);
+        if (res && typeof res === "object") res._realm = "page";
+        return res;
+      }),
+      getExtension: makePageMethod(function (name) {
+        const res = WebGL2.prototype.getExtension.call(this, name);
+        if (res && typeof res === "object") res._realm = "page";
+        return res;
+      }),
       readPixels: makePageMethod(WebGL2.prototype.readPixels),
     };
     const pageCtx2dProto = {
       drawImage: makePageMethod(Canvas2D.prototype.drawImage),
-      getImageData: makePageMethod(Canvas2D.prototype.getImageData),
+      getImageData: makePageMethod(function (_sx, _sy, sw, sh) {
+        return { width: sw, height: sh, data: new Uint8ClampedArray(this.canvas._pixels), _realm: "page" };
+      }),
       putImageData: makePageMethod(Canvas2D.prototype.putImageData),
     };
     const pageCanvasProto = {
       getContext: makePageMethod(CanvasEl.prototype.getContext),
       toDataURL: makePageMethod(CanvasEl.prototype.toDataURL),
-      toBlob: makePageMethod(CanvasEl.prototype.toBlob),
+      toBlob: makePageMethod(function (cb, type = "image/png") {
+        cb({ type, data: Buffer.from(this._pixels).toString("base64"), _realm: "page" });
+      }),
     };
 
     const page = {
@@ -300,10 +331,18 @@ test("GeckoView Xray compartment: toDataURL, toBlob, getImageData, WebGL1 & WebG
   const blobB = await new Promise(resolve =>
     realmB.page.HTMLCanvasElement.prototype.toBlob.call(canvasB, resolve, "image/png"),
   );
+  assert.equal(blobA._realm, "page");
   assert.notEqual(blobA.data, blobB.data);
 
+  // 2b. getImageData returns page-realm ImageData so imageData.data.buffer is accessible
+  //     (prevents BrowserLeaks "Permission denied to access property 'buffer'" error).
+  const ctxA = canvasA.getContext("2d");
+  const imgDataA = realmA.page.CanvasRenderingContext2D.prototype.getImageData.call(ctxA, 0, 0, 16, 16);
+  assert.equal(imgDataA._realm, "page");
+  assert.doesNotThrow(() => new Uint32Array(imgDataA.data.buffer));
+
   // 3. WebGL1 & WebGL2 getParameter intercept 37445/37446 cleanly (stripping ", or similar")
-  //    and forward all other parameters (numbers, TypedArrays, strings, null) without crashing.
+  //    and forward all other parameters (numbers, TypedArrays, strings, null) in the page realm.
   for (const [proto, gl, version] of [
     [realmA.page.WebGLRenderingContext.prototype, new realmA.WebGL1(), "WebGL 1.0"],
     [realmA.page.WebGL2RenderingContext.prototype, new realmA.WebGL2(), "WebGL 2.0"],
@@ -311,7 +350,9 @@ test("GeckoView Xray compartment: toDataURL, toBlob, getImageData, WebGL1 & WebG
     assert.equal(proto.getParameter.call(gl, 37445), "Qualcomm");
     assert.equal(proto.getParameter.call(gl, 37446), "Adreno (TM) 750");
     assert.equal(proto.getParameter.call(gl, 0x0d33), 16384);
-    assert.deepEqual(Array.from(proto.getParameter.call(gl, 0x0d3a)), [16384, 16384]);
+    const viewportDims = proto.getParameter.call(gl, 0x0d3a);
+    assert.equal(viewportDims._realm, "page");
+    assert.deepEqual(Array.from(viewportDims), [16384, 16384]);
     assert.equal(proto.getParameter.call(gl, 0x1f02), version);
     assert.equal(proto.getParameter.call(gl, 0xffff), null);
     // Numeric PBO offset overload on readPixels must not throw
