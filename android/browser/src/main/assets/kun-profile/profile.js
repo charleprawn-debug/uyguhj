@@ -8,11 +8,15 @@
 
   const defineMethod = (target, name, fn) => {
     if (!target || typeof target[name] !== "function") return;
-    Object.defineProperty(target, name, {
-      configurable: true,
-      writable: true,
-      value: exportFunction(fn, page),
-    });
+    const exported = exportFunction(fn, target, { defineAs: name });
+    if (target[name] !== exported) {
+      Object.defineProperty(target, name, {
+        configurable: true,
+        enumerable: true,
+        writable: true,
+        value: exported,
+      });
+    }
   };
 
   const defineGetter = (target, name, getter) => {
@@ -70,26 +74,31 @@
   };
 
   // 1. WebGL GPU Vendor/Renderer & Deterministic readPixels Noise
-  const gpuVendor = typeof cfg.gpuVendor === "string" ? cfg.gpuVendor.trim() : "";
-  const gpuRenderer = typeof cfg.gpuRenderer === "string" ? cfg.gpuRenderer.trim() : "";
+  const sanitizeGpuString = (value) =>
+    typeof value === "string" ? value.replace(/,?\s*or similar\b/gi, "").trim() : "";
+  const gpuVendor = sanitizeGpuString(cfg.gpuVendor);
+  const gpuRenderer = sanitizeGpuString(cfg.gpuRenderer);
   const webglSeed = typeof cfg.webglNoiseSeed === "number" ? (cfg.webglNoiseSeed | 0) : 0;
 
   const UNMASKED_VENDOR_WEBGL = 0x9245;
   const UNMASKED_RENDERER_WEBGL = 0x9246;
   const GL_VENDOR = 0x1f00;
   const GL_RENDERER = 0x1f01;
+  const patchedWebGLProtos = new WeakSet();
 
-  const patchWebGL = (ctor) => {
-    const proto = ctor && ctor.prototype;
-    if (!proto) return;
+  const patchWebGL = (pageCtor, xrayCtor) => {
+    const proto = pageCtor && pageCtor.prototype;
+    const xrayProto = (xrayCtor && xrayCtor.prototype) || proto;
+    if (!proto || !xrayProto || patchedWebGLProtos.has(proto)) return;
+    patchedWebGLProtos.add(proto);
 
     if (gpuVendor && gpuRenderer) {
-      const origGetParameter = proto.getParameter;
+      const origGetParameter = xrayProto.getParameter;
       if (typeof origGetParameter === "function") {
         defineMethod(proto, "getParameter", function (pname) {
           if (pname === UNMASKED_VENDOR_WEBGL) return gpuVendor;
           if (pname === UNMASKED_RENDERER_WEBGL) return gpuRenderer;
-          const result = origGetParameter.apply(this, arguments);
+          const result = Reflect.apply(origGetParameter, this, arguments);
           if (pname === GL_VENDOR && typeof result === "string" && /or similar|mali-g51|mozilla/i.test(result)) {
             return gpuVendor;
           }
@@ -99,10 +108,10 @@
           return result;
         });
       }
-      const origGetExtension = proto.getExtension;
+      const origGetExtension = xrayProto.getExtension;
       if (typeof origGetExtension === "function") {
         defineMethod(proto, "getExtension", function (name) {
-          const ext = origGetExtension.apply(this, arguments);
+          const ext = Reflect.apply(origGetExtension, this, arguments);
           if (!ext && name === "WEBGL_debug_renderer_info") {
             const info = new page.Object();
             info.UNMASKED_VENDOR_WEBGL = UNMASKED_VENDOR_WEBGL;
@@ -115,13 +124,15 @@
     }
 
     if (webglSeed !== 0) {
-      const origReadPixels = proto.readPixels;
+      const origReadPixels = xrayProto.readPixels;
       if (typeof origReadPixels === "function") {
-        defineMethod(proto, "readPixels", function (x, y, width, height, format, type, pixels) {
-          const res = origReadPixels.apply(this, arguments);
+        defineMethod(proto, "readPixels", function (x, y, width, height, format, type, pixels, dstOffset) {
+          const res = Reflect.apply(origReadPixels, this, arguments);
           try {
-            if (pixels && typeof pixels.length === "number" && pixels.BYTES_PER_ELEMENT === 1) {
-              perturbRgbaBytes(pixels, width || 0, height || 0, webglSeed);
+            if (pixels && typeof pixels === "object" && typeof pixels.length === "number" && pixels.BYTES_PER_ELEMENT === 1) {
+              const offset = typeof dstOffset === "number" && dstOffset > 0 ? dstOffset : 0;
+              const target = offset > 0 && typeof pixels.subarray === "function" ? pixels.subarray(offset) : pixels;
+              perturbRgbaBytes(target, width || 0, height || 0, webglSeed);
             }
           } catch (_) {
             // Never break WebGL rendering on unsupported pixel formats.
@@ -132,17 +143,21 @@
     }
   };
 
-  patchWebGL(page.WebGLRenderingContext);
-  patchWebGL(page.WebGL2RenderingContext);
+  patchWebGL(page.WebGLRenderingContext, window.WebGLRenderingContext);
+  patchWebGL(page.WebGL2RenderingContext, window.WebGL2RenderingContext);
 
   // 2. Deterministic Per-Profile Canvas 2D Noise (getImageData, toDataURL, toBlob)
   const canvasSeed = typeof cfg.canvasNoiseSeed === "number" ? (cfg.canvasNoiseSeed | 0) : 0;
   if (canvasSeed !== 0) {
     const ctx2dProto = page.CanvasRenderingContext2D && page.CanvasRenderingContext2D.prototype;
-    const origGetImageData = ctx2dProto && ctx2dProto.getImageData;
+    const xrayCtx2dProto = (window.CanvasRenderingContext2D && window.CanvasRenderingContext2D.prototype) || ctx2dProto;
+    const origGetImageData = xrayCtx2dProto && xrayCtx2dProto.getImageData;
+    const origPutImageData = xrayCtx2dProto && xrayCtx2dProto.putImageData;
+    const origDrawImage = xrayCtx2dProto && xrayCtx2dProto.drawImage;
+
     if (ctx2dProto && typeof origGetImageData === "function") {
       defineMethod(ctx2dProto, "getImageData", function (sx, sy, sw, sh) {
-        const imageData = origGetImageData.apply(this, arguments);
+        const imageData = Reflect.apply(origGetImageData, this, arguments);
         try {
           if (imageData && imageData.data) {
             perturbRgbaBytes(imageData.data, imageData.width || sw || 0, imageData.height || sh || 0, canvasSeed);
@@ -153,43 +168,52 @@
     }
 
     const canvasProto = page.HTMLCanvasElement && page.HTMLCanvasElement.prototype;
+    const xrayCanvasProto = (window.HTMLCanvasElement && window.HTMLCanvasElement.prototype) || canvasProto;
+    const origGetContext = xrayCanvasProto && xrayCanvasProto.getContext;
+    const xrayDoc = window.document || page.document;
+
     const cloneWithNoise = (sourceCanvas) => {
+      if (!sourceCanvas) return null;
       const w = sourceCanvas.width | 0;
       const h = sourceCanvas.height | 0;
-      if (w <= 0 || h <= 0 || !page.document || typeof page.document.createElement !== "function") return null;
-      const clone = page.document.createElement("canvas");
+      if (w <= 0 || h <= 0 || !xrayDoc || typeof xrayDoc.createElement !== "function") return null;
+      const clone = xrayDoc.createElement("canvas");
       clone.width = w;
       clone.height = h;
-      const ctx = clone.getContext && clone.getContext("2d");
-      if (!ctx || typeof origGetImageData !== "function") return null;
-      ctx.drawImage(sourceCanvas, 0, 0);
-      const imageData = origGetImageData.call(ctx, 0, 0, w, h);
+      const ctx = typeof origGetContext === "function"
+        ? Reflect.apply(origGetContext, clone, ["2d"])
+        : (clone.getContext && clone.getContext("2d"));
+      if (!ctx || typeof origGetImageData !== "function" || typeof origDrawImage !== "function" || typeof origPutImageData !== "function") {
+        return null;
+      }
+      Reflect.apply(origDrawImage, ctx, [sourceCanvas, 0, 0]);
+      const imageData = Reflect.apply(origGetImageData, ctx, [0, 0, w, h]);
       if (imageData && imageData.data) {
         perturbRgbaBytes(imageData.data, w, h, canvasSeed);
-        ctx.putImageData(imageData, 0, 0);
+        Reflect.apply(origPutImageData, ctx, [imageData, 0, 0]);
       }
       return clone;
     };
 
-    if (canvasProto && typeof canvasProto.toDataURL === "function") {
-      const origToDataURL = canvasProto.toDataURL;
+    const origToDataURL = xrayCanvasProto && xrayCanvasProto.toDataURL;
+    if (canvasProto && typeof origToDataURL === "function") {
       defineMethod(canvasProto, "toDataURL", function () {
         try {
           const noisy = cloneWithNoise(this);
-          if (noisy) return origToDataURL.apply(noisy, arguments);
+          if (noisy) return Reflect.apply(origToDataURL, noisy, arguments);
         } catch (_) {}
-        return origToDataURL.apply(this, arguments);
+        return Reflect.apply(origToDataURL, this, arguments);
       });
     }
 
-    if (canvasProto && typeof canvasProto.toBlob === "function") {
-      const origToBlob = canvasProto.toBlob;
+    const origToBlob = xrayCanvasProto && xrayCanvasProto.toBlob;
+    if (canvasProto && typeof origToBlob === "function") {
       defineMethod(canvasProto, "toBlob", function () {
         try {
           const noisy = cloneWithNoise(this);
-          if (noisy) return origToBlob.apply(noisy, arguments);
+          if (noisy) return Reflect.apply(origToBlob, noisy, arguments);
         } catch (_) {}
-        return origToBlob.apply(this, arguments);
+        return Reflect.apply(origToBlob, this, arguments);
       });
     }
   }

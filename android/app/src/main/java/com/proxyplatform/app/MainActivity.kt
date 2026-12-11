@@ -1090,6 +1090,7 @@ class MainActivity : ComponentActivity() {
                 username,
                 password,
                 includeMockLocationInbound = mockLocation && locationMode == "auto",
+                profileKey = selectedSavedProxyId ?: "$protocol://$host:$port",
             )
         }.onFailure {
             starting = false

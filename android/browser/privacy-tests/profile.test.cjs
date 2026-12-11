@@ -125,6 +125,200 @@ test("Canvas and WebGL noise are deterministic per profile and distinct across p
   assert.notDeepEqual(Array.from(pxA1), Array.from(pxB1), "Different profiles must produce distinct WebGL readPixels");
 });
 
+test("GeckoView Xray compartment: toDataURL, toBlob, getImageData, WebGL1 & WebGL2 work without Permission denied and preserve native toString", async () => {
+  function runXrayRealm(override = {}) {
+    const exportedDefs = [];
+    const makePageMethod = (impl) => {
+      const fn = function (...args) { return impl.apply(this, args); };
+      // Simulate SpiderMonkey's cross-compartment Permission denied when a content-script
+      // calls pageFn.apply(this, contentScriptArguments).
+      fn.apply = () => { throw new Error('Permission denied to access property "length"'); };
+      return fn;
+    };
+
+    class WebGL1 {
+      getParameter(pname) {
+        if (pname === 0x0d33) return 16384; // MAX_TEXTURE_SIZE
+        if (pname === 0x0d3a) return new Int32Array([16384, 16384]); // MAX_VIEWPORT_DIMS
+        if (pname === 0x1f02) return "WebGL 1.0";
+        if (pname === 0x1f01) return "Adreno (TM) 750";
+        if (pname === 0x1f00) return "Qualcomm";
+        return null;
+      }
+      getExtension(name) {
+        return name === "WEBGL_debug_renderer_info"
+          ? { UNMASKED_VENDOR_WEBGL: 37445, UNMASKED_RENDERER_WEBGL: 37446 }
+          : null;
+      }
+      readPixels(_x, _y, _w, _h, _fmt, _type, pixels) {
+        if (pixels && typeof pixels === "object") pixels.fill(90);
+      }
+    }
+    class WebGL2 extends WebGL1 {
+      getParameter(pname) {
+        if (pname === 0x1f02) return "WebGL 2.0";
+        return super.getParameter(pname);
+      }
+    }
+
+    class Canvas2D {
+      constructor(canvas) { this.canvas = canvas; }
+      drawImage(src) {
+        this.canvas._pixels = new Uint8ClampedArray(src._pixels);
+      }
+      getImageData(_sx, _sy, sw, sh) {
+        return { width: sw, height: sh, data: new Uint8ClampedArray(this.canvas._pixels) };
+      }
+      putImageData(imageData) {
+        this.canvas._pixels = new Uint8ClampedArray(imageData.data);
+      }
+    }
+
+    class CanvasEl {
+      constructor(w = 16, h = 16) {
+        this.width = w;
+        this.height = h;
+        this._pixels = new Uint8ClampedArray(w * h * 4).fill(150);
+      }
+      getContext(kind) {
+        if (kind === "2d") return new Canvas2D(this);
+        return null;
+      }
+      toDataURL(type = "image/png") {
+        return `data:${type};base64,${Buffer.from(this._pixels).toString("base64")}`;
+      }
+      toBlob(cb, type = "image/png") {
+        cb({ type, data: Buffer.from(this._pixels).toString("base64") });
+      }
+    }
+
+    // Wrap page prototypes with strict .apply trap to simulate waived-Xray page functions.
+    const pageWebGL1Proto = {
+      getParameter: makePageMethod(WebGL1.prototype.getParameter),
+      getExtension: makePageMethod(WebGL1.prototype.getExtension),
+      readPixels: makePageMethod(WebGL1.prototype.readPixels),
+    };
+    const pageWebGL2Proto = {
+      getParameter: makePageMethod(WebGL2.prototype.getParameter),
+      getExtension: makePageMethod(WebGL2.prototype.getExtension),
+      readPixels: makePageMethod(WebGL2.prototype.readPixels),
+    };
+    const pageCtx2dProto = {
+      drawImage: makePageMethod(Canvas2D.prototype.drawImage),
+      getImageData: makePageMethod(Canvas2D.prototype.getImageData),
+      putImageData: makePageMethod(Canvas2D.prototype.putImageData),
+    };
+    const pageCanvasProto = {
+      getContext: makePageMethod(CanvasEl.prototype.getContext),
+      toDataURL: makePageMethod(CanvasEl.prototype.toDataURL),
+      toBlob: makePageMethod(CanvasEl.prototype.toBlob),
+    };
+
+    const page = {
+      WebGLRenderingContext: { prototype: pageWebGL1Proto },
+      WebGL2RenderingContext: { prototype: pageWebGL2Proto },
+      CanvasRenderingContext2D: { prototype: pageCtx2dProto },
+      HTMLCanvasElement: { prototype: pageCanvasProto },
+      document: { createElement: () => new CanvasEl() },
+      Object, TypeError,
+    };
+
+    const xrayWindow = {
+      wrappedJSObject: page,
+      WebGLRenderingContext: WebGL1,
+      WebGL2RenderingContext: WebGL2,
+      CanvasRenderingContext2D: Canvas2D,
+      HTMLCanvasElement: CanvasEl,
+      document: { createElement: () => new CanvasEl() },
+    };
+
+    const exportFunction = (fn, target, opts = {}) => {
+      const name = opts.defineAs || "";
+      exportedDefs.push({ name, target });
+      const wrapped = function (...args) { return fn.apply(this, args); };
+      Object.defineProperty(wrapped, "name", { value: name, configurable: true });
+      wrapped.toString = () => `function ${name}() {\n    [native code]\n}`;
+      if (name && target) {
+        Object.defineProperty(target, name, {
+          configurable: true,
+          enumerable: true,
+          writable: true,
+          value: wrapped,
+        });
+      }
+      return wrapped;
+    };
+
+    vm.runInNewContext(script, {
+      window: xrayWindow,
+      kunProfileEnvironment: { ...config, ...override },
+      exportFunction,
+      setTimeout,
+    });
+
+    return { page, WebGL1, WebGL2, CanvasEl, exportedDefs };
+  }
+
+  const realmA = runXrayRealm({
+    gpuVendor: "Qualcomm",
+    gpuRenderer: "Adreno (TM) 750, or similar",
+    canvasNoiseSeed: 101010,
+    webglNoiseSeed: 202020,
+  });
+  const realmB = runXrayRealm({
+    gpuVendor: "Qualcomm",
+    gpuRenderer: "Adreno (TM) 750",
+    canvasNoiseSeed: 909090,
+    webglNoiseSeed: 808080,
+  });
+
+  // 1. Native function appearance preserved via defineAs
+  assert.equal(realmA.page.HTMLCanvasElement.prototype.toDataURL.name, "toDataURL");
+  assert.equal(
+    realmA.page.HTMLCanvasElement.prototype.toDataURL.toString(),
+    "function toDataURL() {\n    [native code]\n}",
+  );
+  assert.equal(realmA.page.WebGLRenderingContext.prototype.getParameter.name, "getParameter");
+  assert.equal(realmA.page.WebGL2RenderingContext.prototype.getParameter.name, "getParameter");
+
+  // 2. Canvas toDataURL & toBlob succeed without throwing, are deterministic per profile,
+  //    do not mutate the source canvas, and differ across profiles.
+  const canvasA = new realmA.CanvasEl(16, 16);
+  const originalPixels = Array.from(canvasA._pixels);
+  const urlA1 = realmA.page.HTMLCanvasElement.prototype.toDataURL.call(canvasA, "image/png");
+  const urlA2 = realmA.page.HTMLCanvasElement.prototype.toDataURL.call(canvasA, "image/png");
+  const canvasB = new realmB.CanvasEl(16, 16);
+  const urlB1 = realmB.page.HTMLCanvasElement.prototype.toDataURL.call(canvasB, "image/png");
+  assert.ok(urlA1.startsWith("data:image/png;base64,"));
+  assert.equal(urlA1, urlA2);
+  assert.notEqual(urlA1, urlB1);
+  assert.deepEqual(Array.from(canvasA._pixels), originalPixels);
+
+  const blobA = await new Promise(resolve =>
+    realmA.page.HTMLCanvasElement.prototype.toBlob.call(canvasA, resolve, "image/png"),
+  );
+  const blobB = await new Promise(resolve =>
+    realmB.page.HTMLCanvasElement.prototype.toBlob.call(canvasB, resolve, "image/png"),
+  );
+  assert.notEqual(blobA.data, blobB.data);
+
+  // 3. WebGL1 & WebGL2 getParameter intercept 37445/37446 cleanly (stripping ", or similar")
+  //    and forward all other parameters (numbers, TypedArrays, strings, null) without crashing.
+  for (const [proto, gl, version] of [
+    [realmA.page.WebGLRenderingContext.prototype, new realmA.WebGL1(), "WebGL 1.0"],
+    [realmA.page.WebGL2RenderingContext.prototype, new realmA.WebGL2(), "WebGL 2.0"],
+  ]) {
+    assert.equal(proto.getParameter.call(gl, 37445), "Qualcomm");
+    assert.equal(proto.getParameter.call(gl, 37446), "Adreno (TM) 750");
+    assert.equal(proto.getParameter.call(gl, 0x0d33), 16384);
+    assert.deepEqual(Array.from(proto.getParameter.call(gl, 0x0d3a)), [16384, 16384]);
+    assert.equal(proto.getParameter.call(gl, 0x1f02), version);
+    assert.equal(proto.getParameter.call(gl, 0xffff), null);
+    // Numeric PBO offset overload on readPixels must not throw
+    assert.doesNotThrow(() => proto.readPixels.call(gl, 0, 0, 16, 16, 0x1908, 0x1401, 0));
+  }
+});
+
 test("navigator.connection.type reports cellular for 4G/5G proxies and native when auto", () => {
   const { page: cellPage } = realm({ networkType: "cellular", canvasNoiseSeed: 424242 });
   assert.equal(cellPage.navigator.connection.type, "cellular");

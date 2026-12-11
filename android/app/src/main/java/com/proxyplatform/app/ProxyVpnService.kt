@@ -33,6 +33,7 @@ class ProxyVpnService : VpnService(), CommandServerHandler {
     private var commandServer: CommandServer? = null
     private var tunFd: ParcelFileDescriptor? = null
     private var setupReady = false
+    private var activeTunMtu: Int = SingBoxConfig.TUN_MTU
 
     override fun onCreate() {
         super.onCreate()
@@ -54,6 +55,10 @@ class ProxyVpnService : VpnService(), CommandServerHandler {
         val username = intent?.getStringExtra(EXTRA_USERNAME)?.trim().orEmpty()
         val password = intent?.getStringExtra(EXTRA_PASSWORD).orEmpty()
         val includeMockLocationInbound = intent?.getBooleanExtra(EXTRA_MOCK_LOCATION_INBOUND, false) ?: false
+        val profileKey = intent?.getStringExtra(EXTRA_PROFILE_KEY)?.trim().orEmpty()
+            .ifBlank { "$protocol://$host:$port" }
+        val profileMtu = SingBoxConfig.tunMtuForProfile(profileKey)
+        activeTunMtu = profileMtu
 
         if (host.isBlank() || port !in 1..65535 || protocol !in setOf("http", "socks", "socks5")) {
             AdvancedOperationLog.error(this, "بيانات upstream لنفق VPN غير صالحة؛ لا تُسجّل بيانات الاعتماد.")
@@ -78,6 +83,7 @@ class ProxyVpnService : VpnService(), CommandServerHandler {
                 username,
                 password,
                 includeMockLocationInbound,
+                mtu = profileMtu,
             )
             val server = CommandServer(this, TunPlatformInterface(this))
             server.start()
@@ -118,7 +124,12 @@ class ProxyVpnService : VpnService(), CommandServerHandler {
      * file descriptor sing-box should read/write packets from.
      */
     fun establishTun(options: TunOptions): Int {
-        val effectiveMtu = SingBoxConfig.clampTunMtu(options.getMTU())
+        val requestedMtu = options.getMTU()
+        val effectiveMtu = if (requestedMtu in SingBoxConfig.TUN_MTU_MIN..SingBoxConfig.TUN_MTU_MAX) {
+            requestedMtu
+        } else {
+            SingBoxConfig.clampTunMtu(activeTunMtu)
+        }
         val builder = Builder()
             .setSession("KUN Proxy")
             .setMtu(effectiveMtu)
@@ -181,7 +192,7 @@ class ProxyVpnService : VpnService(), CommandServerHandler {
         })
         AdvancedOperationLog.info(
             this,
-            "محرك sing-box=${Libbox.version()}، TUN stack=gvisor، MTU=${SingBoxConfig.TUN_MTU}."
+            "محرك sing-box=${Libbox.version()}، TUN stack=gvisor، MTU=${activeTunMtu}."
         )
     }
 
@@ -268,6 +279,7 @@ class ProxyVpnService : VpnService(), CommandServerHandler {
         const val EXTRA_USERNAME = "username"
         const val EXTRA_PASSWORD = "password"
         const val EXTRA_MOCK_LOCATION_INBOUND = "include_mock_location_inbound"
+        const val EXTRA_PROFILE_KEY = "profile_key"
         const val MOCK_LOCATION_PROXY_PORT = 10809
         const val BROWSER_PROXY_PORT = 10810
         const val PREFS = "proxy_vpn_tun"
@@ -294,6 +306,7 @@ class ProxyVpnService : VpnService(), CommandServerHandler {
             username: String,
             password: String,
             includeMockLocationInbound: Boolean = false,
+            profileKey: String = "",
         ) {
             val intent = Intent(context, ProxyVpnService::class.java).apply {
                 action = ACTION_START
@@ -303,6 +316,7 @@ class ProxyVpnService : VpnService(), CommandServerHandler {
                 putExtra(EXTRA_USERNAME, username)
                 putExtra(EXTRA_PASSWORD, password)
                 putExtra(EXTRA_MOCK_LOCATION_INBOUND, includeMockLocationInbound)
+                putExtra(EXTRA_PROFILE_KEY, profileKey)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent) else context.startService(intent)
         }

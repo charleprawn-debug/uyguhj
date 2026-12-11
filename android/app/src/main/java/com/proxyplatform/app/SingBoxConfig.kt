@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 
 object SingBoxConfig {
     fun write(
@@ -77,7 +78,9 @@ object SingBoxConfig {
         username: String,
         password: String,
         includeMockLocationInbound: Boolean = false,
+        mtu: Int = TUN_MTU,
     ): File {
+        val effectiveMtu = clampTunMtu(mtu)
         val outbound = JSONObject()
             .put("type", if (protocol == "socks5") "socks" else protocol)
             .put("tag", "proxy")
@@ -122,7 +125,7 @@ object SingBoxConfig {
             // Route both address families into Android's VPN. WebRTC can
             // choose IPv6, so omitting this address could leave IPv6 outside the TUN.
             .put("address", JSONArray().put(TUN_ADDRESS).put(TUN_IPV6_ADDRESS))
-            .put("mtu", TUN_MTU)
+            .put("mtu", effectiveMtu)
             .put("auto_route", true)
             .put("strict_route", false)
             .put("stack", "gvisor")
@@ -170,4 +173,18 @@ object SingBoxConfig {
     /** Clamps any requested TUN MTU into the natural mobile network range [1380, 1400]. */
     fun clampTunMtu(requested: Int): Int =
         if (requested in TUN_MTU_MIN..TUN_MTU_MAX) requested else TUN_MTU
+
+    /**
+     * Derives a deterministic, natural mobile MTU (even value in [1380, 1400]) for a profile key
+     * so each profile keeps a consistent MTU across reconnects without exposing low tunnel MTUs.
+     */
+    fun tunMtuForProfile(profileKey: String?): Int {
+        val normalized = profileKey?.trim().orEmpty()
+        if (normalized.isEmpty()) return TUN_MTU
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("kun/tun-mtu/v1/$normalized".toByteArray(Charsets.UTF_8))
+        val bucketCount = ((TUN_MTU_MAX - TUN_MTU_MIN) / 2) + 1
+        val unsigned = ((digest[0].toInt() and 0xff) shl 8) or (digest[1].toInt() and 0xff)
+        return TUN_MTU_MIN + (unsigned % bucketCount) * 2
+    }
 }

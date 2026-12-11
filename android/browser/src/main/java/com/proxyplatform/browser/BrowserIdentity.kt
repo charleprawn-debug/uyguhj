@@ -91,8 +91,8 @@ internal data class BrowserIdentity(
     val appVersion: String get() = userAgent.removePrefix("Mozilla/")
     val firefoxAppVersion: String get() = "5.0 (${userAgent.substringAfter('(').substringBefore(';')})"
     val platform: String get() = "Linux armv8l"
-    val canvasNoiseSeed: Int get() = seed.substring(0, 8).toLong(16).toInt()
-    val webglNoiseSeed: Int get() = seed.substring(8, 16).toLong(16).toInt()
+    val canvasNoiseSeed: Int get() = seed.substring(0, 8).toLong(16).toInt().let { if (it == 0) 1 else it }
+    val webglNoiseSeed: Int get() = seed.substring(8, 16).toLong(16).toInt().let { if (it == 0) 1 else it }
 
     fun toProfileFingerprint(
         devicePresetId: String = "auto",
