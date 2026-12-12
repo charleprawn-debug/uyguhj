@@ -239,14 +239,14 @@ internal fun BrowserScreen(controller: BrowserController) {
                         }
                     }
                 }
-                if (home && !editing) BrowserNavigationDock(
+                if (!editing) BrowserNavigationDock(
                     home, tab?.canGoBack == true, tab?.canGoForward == true, controller.tabs.size,
                     controller.connectionReady, controller::goBack, controller::goForward,
                     controller::goHome, { panel = "tabs" }, { panel = "menu" },
                 )
             }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter)
-                .padding(bottom = if (home && !editing) 88.dp else 12.dp, start = 16.dp, end = 16.dp))
+                .padding(bottom = if (!editing) 88.dp else 12.dp, start = 16.dp, end = 16.dp))
         }
     }
 
@@ -319,7 +319,7 @@ internal fun BrowserScreen(controller: BrowserController) {
                     }
                     SettingLabel("محرك البحث")
                     Column {
-                        listOf("duckduckgo" to "DuckDuckGo", "google" to "Google", "brave" to "Brave Search").forEach { (value, label) ->
+                        listOf("google" to "Google", "duckduckgo" to "DuckDuckGo", "brave" to "Brave Search").forEach { (value, label) ->
                             Row(Modifier.fillMaxWidth().clickable { controller.updatePreferences(engine = value) }.heightIn(min = 48.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 RadioButton(controller.library.searchEngine == value, { controller.updatePreferences(engine = value) })
@@ -471,10 +471,12 @@ internal fun BrowserAddressBar(value: String, onValue: (String) -> Unit, onEditi
                        focus: FocusRequester, onSubmit: () -> Unit, onRefresh: () -> Unit, onSecurity: () -> Unit,
                        tabCount: Int = 0, onTabs: () -> Unit = {}, onMenu: () -> Unit = {}) {
     val colors = MaterialTheme.colorScheme
+    val displayValue = if (!editing && !home && value.isNotBlank()) domain(value) else value
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            color = colors.surfaceVariant, shape = RoundedCornerShape(22.dp),
-            border = BorderStroke(1.dp, if (editing) colors.primary else colors.outlineVariant)) {
+        Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            color = colors.surfaceVariant, shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(if (editing) 1.5.dp else 1.dp, if (editing) colors.primary else colors.outlineVariant.copy(alpha = 0.7f)),
+            tonalElevation = if (editing) 2.dp else 0.dp) {
             Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onSecurity) {
                     Icon(if (secure) Icons.Default.Lock else if (home) Icons.Default.Search else Icons.Default.Info,
@@ -482,18 +484,22 @@ internal fun BrowserAddressBar(value: String, onValue: (String) -> Unit, onEditi
                         tint = if (secure) colors.secondary else colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
                 }
                 BasicTextField(
-                    value, onValue,
+                    displayValue, onValue,
                     Modifier.weight(1f).heightIn(min = 48.dp).wrapContentHeight()
                         .semantics { contentDescription = "شريط العنوان والبحث" }
                         .focusRequester(focus).onFocusChanged { onEditing(it.isFocused) },
                     singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface, textDirection = TextDirection.ContentOrLtr),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = colors.onSurface,
+                        fontWeight = if (!editing && !home) FontWeight.Medium else FontWeight.Normal,
+                        textDirection = TextDirection.ContentOrLtr,
+                    ),
                     cursorBrush = SolidColor(colors.primary),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                     keyboardActions = KeyboardActions(onGo = { onSubmit() }),
                     decorationBox = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
-                            if (value.isEmpty()) Text("ابحث أو أدخل عنوانًا", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                            if (displayValue.isEmpty()) Text("ابحث في Google أو أدخل عنوانًا", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                             inner()
                         }
                     },
@@ -508,19 +514,6 @@ internal fun BrowserAddressBar(value: String, onValue: (String) -> Unit, onEditi
                         if (editing) "فتح العنوان أو البحث" else if (loading) "إيقاف التحميل" else "تحديث الصفحة",
                         tint = colors.primary, modifier = Modifier.size(21.dp))
                 }
-                if (!home && !editing) {
-                    IconButton(onClick = onTabs, modifier = Modifier.semantics {
-                        contentDescription = "التبويبات المفتوحة: $tabCount"
-                    }) {
-                        Surface(Modifier.size(24.dp), shape = RoundedCornerShape(6.dp),
-                            color = Color.Transparent, border = BorderStroke(1.5.dp, colors.onSurfaceVariant)) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(tabCount.toString(), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                    IconButton(onClick = onMenu) { Icon(Icons.Default.MoreVert, "قائمة المتصفح") }
-                }
             }
         }
     }
@@ -532,9 +525,9 @@ internal data class BrowserStartState(val profileName: String, val direct: Boole
 internal fun BrowserStartPage(state: BrowserStartState, onSearch: () -> Unit, onNavigate: (String) -> Unit, onPanel: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val searchHome = when (state.library.searchEngine) {
-        "google" -> "https://www.google.com/"
+        "duckduckgo" -> "https://duckduckgo.com/"
         "brave" -> "https://search.brave.com/"
-        else -> "https://duckduckgo.com/"
+        else -> "https://www.google.com/"
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -565,13 +558,15 @@ internal fun BrowserStartPage(state: BrowserStartState, onSearch: () -> Unit, on
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             SettingLabel("اختصارات سريعة")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                listOf("بحث" to searchHome, "Wikipedia" to "https://ar.wikipedia.org/",
-                    "YouTube" to "https://m.youtube.com/", "GitHub" to "https://github.com/").forEach { (label, url) ->
+                listOf("Google" to searchHome, "YouTube" to "https://m.youtube.com/",
+                    "Wikipedia" to "https://ar.wikipedia.org/", "فحص البصمة" to "https://browserleaks.com/").forEach { (label, url) ->
                     Column(Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).clickable { onNavigate(url) }.padding(vertical = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                        Surface(Modifier.size(52.dp), shape = RoundedCornerShape(18.dp), color = colors.surfaceVariant) {
+                        Surface(Modifier.size(54.dp), shape = RoundedCornerShape(18.dp),
+                            color = colors.surfaceVariant, border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f))) {
                             Box(contentAlignment = Alignment.Center) {
-                                if (label == "بحث") Icon(Icons.Default.Search, null, tint = colors.primary)
+                                if (label == "Google") Icon(Icons.Default.Search, null, tint = colors.primary)
+                                else if (label == "فحص البصمة") Icon(Icons.Default.Lock, null, tint = colors.secondary)
                                 else Text(label.take(1), color = colors.primary, fontWeight = FontWeight.Bold, fontSize = 21.sp)
                             }
                         }

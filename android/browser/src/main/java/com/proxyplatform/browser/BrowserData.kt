@@ -281,6 +281,14 @@ internal class BrowserApi(context: Context) {
         }
     }
 
+    fun shareBrowserProfile(profileId: String, recipientEmail: String, transfer: Boolean): String {
+        val body = JSONObject()
+            .put("recipientEmail", recipientEmail.trim().lowercase())
+            .put("mode", if (transfer) "transfer" else "copy")
+        val data = request("/me/browser-profiles/${encodeSegment(profileId)}/share", "POST", body).getJSONObject("data")
+        return data.optString("recipientEmail", recipientEmail.trim().lowercase())
+    }
+
     fun signOut() { prefs.edit().clear().apply() }
 
     private fun encodeSegment(value: String): String =

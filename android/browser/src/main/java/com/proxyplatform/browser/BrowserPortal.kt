@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +52,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -228,6 +230,11 @@ private fun BrowserPortalApp(
     var editing by remember { mutableStateOf<BrowserProfile?>(null) }
     var showEditor by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf<BrowserProfile?>(null) }
+    var shareTarget by remember { mutableStateOf<BrowserProfile?>(null) }
+    var shareRecipientEmail by remember { mutableStateOf("") }
+    var shareTransferMode by remember { mutableStateOf(false) }
+    var shareBusy by remember { mutableStateOf(false) }
+    var shareError by remember { mutableStateOf<String?>(null) }
     var deleteTarget by remember { mutableStateOf<BrowserProfile?>(null) }
     var logoutConfirmation by remember { mutableStateOf(false) }
 
@@ -627,6 +634,116 @@ private fun BrowserPortalApp(
                 }
             },
             confirmButton = { TextButton(onClick = { details = null }) { Text("إغلاق") } },
+            dismissButton = {
+                TextButton(onClick = {
+                    details = null
+                    shareRecipientEmail = ""
+                    shareTransferMode = false
+                    shareError = null
+                    shareTarget = profile
+                }) { Text("مشاركة / نقل لحساب آخر") }
+            },
+        )
+    }
+
+    shareTarget?.let { profile ->
+        AlertDialog(
+            onDismissRequest = { if (!shareBusy) shareTarget = null },
+            title = { Text("مشاركة الملف «${profile.name}»", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "أدخل البريد الإلكتروني لحساب KUN المستلم لإرسال الملف مع البصمة المقفلة والبروكسي والكوكيز.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Muted,
+                    )
+                    OutlinedTextField(
+                        value = shareRecipientEmail,
+                        onValueChange = { shareRecipientEmail = it; shareError = null },
+                        label = { Text("بريد الحساب المستلم") },
+                        placeholder = { Text("example@domain.com") },
+                        singleLine = true,
+                        enabled = !shareBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable(enabled = !shareBusy) { shareTransferMode = false },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = !shareTransferMode, onClick = { if (!shareBusy) shareTransferMode = false })
+                            Column {
+                                Text("إرسال نسخة (مشاركة)", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                Text("يبقى الملف موجودًا في حسابك وتصل نسخة كاملة للمستلم.", style = MaterialTheme.typography.labelSmall, color = Muted)
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().clickable(enabled = !shareBusy) { shareTransferMode = true },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = shareTransferMode, onClick = { if (!shareBusy) shareTransferMode = true })
+                            Column {
+                                Text("نقل كامل للحساب الآخر", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                Text("يُرسل الملف بكل بياناته ثم يُحذف من حسابك بعد تأكيد النقل.", style = MaterialTheme.typography.labelSmall, color = Muted)
+                            }
+                        }
+                    }
+                    if (!shareError.isNullOrBlank()) {
+                        Text(shareError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !shareBusy && shareRecipientEmail.trim().contains("@"),
+                    onClick = {
+                        val recipient = shareRecipientEmail.trim().lowercase()
+                        val transfer = shareTransferMode
+                        val store = profileStore
+                        if (store == null) {
+                            shareError = "تعذّر الوصول لتخزين الملفات."
+                            return@TextButton
+                        }
+                        shareBusy = true
+                        shareError = null
+                        onStopEngine {
+                            scope.launch {
+                                val result = runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        // Ensure latest profile metadata & compressed cookies are in the cloud before sharing.
+                                        api.upsertBrowserProfile(profile)
+                                        runCatching { BrowserCloudSync.uploadProfileState(context, api, store, profile) }
+                                        api.shareBrowserProfile(profile.id, recipient, transfer)
+                                        if (transfer) {
+                                            store.delete(profile.id)
+                                        } else {
+                                            store.load()
+                                        }
+                                    }
+                                }
+                                shareBusy = false
+                                result.onSuccess { updatedList ->
+                                    replaceProfilesUi(updatedList)
+                                    shareTarget = null
+                                    notice = if (transfer) {
+                                        "تم نقل ملف «${profile.name}» بالكامل إلى $recipient."
+                                    } else {
+                                        "تم إرسال نسخة كاملة من ملف «${profile.name}» إلى $recipient."
+                                    }
+                                }.onFailure { err ->
+                                    shareError = err.message ?: "تعذّر إرسال الملف إلى الحساب المستلم."
+                                }
+                            }
+                        }
+                    },
+                ) {
+                    Text(if (shareBusy) "جارٍ الإرسال…" else if (shareTransferMode) "نقل الملف" else "إرسال نسخة")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !shareBusy, onClick = { shareTarget = null }) { Text("إلغاء") }
+            },
         )
     }
 

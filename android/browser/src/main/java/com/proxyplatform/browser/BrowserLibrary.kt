@@ -4,8 +4,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class BrowserPage(val url: String, val title: String = "", val time: Long = 0L)
-internal data class BrowserSavedTab(val url: String, val title: String = "")
-internal data class BrowserLiveTab(val id: String, val url: String, val title: String, val privateMode: Boolean)
+internal data class BrowserSavedTab(val url: String, val title: String = "", val state: String = "")
+internal data class BrowserLiveTab(val id: String, val url: String, val title: String, val privateMode: Boolean, val state: String = "")
 
 /** Profile-local, immutable state; no credentials, private tabs or private history belong here. */
 internal data class BrowserLibrary(
@@ -14,7 +14,7 @@ internal data class BrowserLibrary(
     val tabs: List<BrowserSavedTab> = emptyList(),
     val selectedTab: Int = 0,
     val theme: String = "system",
-    val searchEngine: String = "duckduckgo",
+    val searchEngine: String = "google",
     val restoreTabs: Boolean = true,
     val rememberHistory: Boolean = true,
 ) {
@@ -37,7 +37,13 @@ internal data class BrowserLibrary(
             .take(TAB_LIMIT)
         val selected = normal.indexOfFirst { it.id == selectedId }
         return copy(
-            tabs = if (restoreTabs) normal.map { BrowserSavedTab(it.url.ifBlank { "about:blank" }, it.title.take(300)) } else emptyList(),
+            tabs = if (restoreTabs) normal.map {
+                BrowserSavedTab(
+                    url = it.url.ifBlank { "about:blank" },
+                    title = it.title.take(300),
+                    state = it.state.take(TAB_STATE_LIMIT),
+                )
+            } else emptyList(),
             selectedTab = (if (selected >= 0) selected else selectedTab).coerceIn(0, (normal.size - 1).coerceAtLeast(0)),
         )
     }
@@ -46,8 +52,9 @@ internal data class BrowserLibrary(
         const val HISTORY_LIMIT = 500
         const val BOOKMARK_LIMIT = 500
         const val TAB_LIMIT = 24
+        const val TAB_STATE_LIMIT = 131_072
         val themes = setOf("system", "dark", "light")
-        val engines = setOf("duckduckgo", "google", "brave")
+        val engines = setOf("google", "duckduckgo", "brave")
         fun safePage(url: String): Boolean =
             url.length <= 8192 && (url.startsWith("https://") || url.startsWith("http://")) &&
                 BrowserPolicy.webAddress(url) == url
@@ -68,7 +75,9 @@ internal object BrowserLibraryCodec {
             .put("history", pages(state.history.take(BrowserLibrary.HISTORY_LIMIT)))
             .put("tabs", JSONArray().apply {
                 state.tabs.take(BrowserLibrary.TAB_LIMIT).forEach {
-                    put(JSONObject().put("url", it.url).put("title", it.title))
+                    val obj = JSONObject().put("url", it.url).put("title", it.title)
+                    if (it.state.isNotBlank()) obj.put("state", it.state.take(BrowserLibrary.TAB_STATE_LIMIT))
+                    put(obj)
                 }
             })
             .put("selectedTab", state.selectedTab).put("theme", state.theme)
@@ -98,7 +107,7 @@ internal object BrowserLibraryCodec {
             val url = row.optString("url")
             // Unknown/private records are never restored, even from manually edited state.
             if (row.optBoolean("private", false) || !(BrowserLibrary.safePage(url) || url == "about:blank")) null
-            else BrowserSavedTab(url, row.optString("title").take(300))
+            else BrowserSavedTab(url, row.optString("title").take(300), row.optString("state").take(BrowserLibrary.TAB_STATE_LIMIT))
         }
         return BrowserLibrary(
             bookmarks = pages("bookmarks", BrowserLibrary.BOOKMARK_LIMIT),
@@ -106,7 +115,7 @@ internal object BrowserLibraryCodec {
             tabs = tabs,
             selectedTab = root.optInt("selectedTab").coerceIn(0, (tabs.size - 1).coerceAtLeast(0)),
             theme = root.optString("theme").takeIf { it in BrowserLibrary.themes } ?: "system",
-            searchEngine = root.optString("searchEngine").takeIf { it in BrowserLibrary.engines } ?: "duckduckgo",
+            searchEngine = root.optString("searchEngine").takeIf { it in BrowserLibrary.engines } ?: "google",
             restoreTabs = root.optBoolean("restoreTabs", true),
             rememberHistory = root.optBoolean("rememberHistory", true),
         )

@@ -437,4 +437,154 @@ router.get('/:profileId/state', async (req, res) => {
   }
 });
 
+/** Share a copy of, or transfer, a browser profile (with its locked fingerprint, proxy, and encrypted state) to another KUN account. */
+router.post('/:profileId/share', async (req, res) => {
+  const profileId = String(req.params.profileId ?? '').trim();
+  if (!PROFILE_ID_REGEX.test(profileId)) {
+    return res.status(400).json({ error: { code: 'INVALID_PROFILE_ID', message: 'معرّف الملف غير صالح.' } });
+  }
+
+  const body = req.body ?? {};
+  const recipientEmail = str(body.recipientEmail, 255).toLowerCase();
+  const mode = body.mode === 'transfer' ? 'transfer' : 'copy';
+
+  if (!recipientEmail || !recipientEmail.includes('@') || recipientEmail.length < 5) {
+    return res.status(400).json({ error: { code: 'INVALID_RECIPIENT', message: 'أدخل بريدًا إلكترونيًا صالحًا للحساب المستلم.' } });
+  }
+
+  const { data: recipient, error: recipientError } = await supabaseAdmin
+    .from('users')
+    .select('id,email')
+    .eq('email', recipientEmail)
+    .maybeSingle();
+
+  if (recipientError || !recipient) {
+    return res.status(404).json({ error: { code: 'RECIPIENT_NOT_FOUND', message: 'لم يتم العثور على حساب KUN بهذا البريد الإلكتروني.' } });
+  }
+  if (recipient.id === req.user!.id) {
+    return res.status(400).json({ error: { code: 'CANNOT_SHARE_SELF', message: 'لا يمكنك إرسال الملف إلى نفس حسابك الحالي.' } });
+  }
+
+  const { data: source, error: sourceError } = await supabaseAdmin
+    .from('browser_profiles')
+    .select('*')
+    .eq('user_id', req.user!.id)
+    .eq('profile_id', profileId)
+    .maybeSingle();
+
+  if (sourceError || !source || source.deleted_at) {
+    return res.status(404).json({ error: { code: 'BROWSER_PROFILE_NOT_FOUND', message: 'ملف المتصفح غير موجود في السحابة.' } });
+  }
+
+  const { data: sourceState } = await supabaseAdmin
+    .from('browser_profile_states')
+    .select('*')
+    .eq('user_id', req.user!.id)
+    .eq('profile_id', profileId)
+    .maybeSingle();
+
+  const now = new Date().toISOString();
+  const recipientProfileRecord: Record<string, unknown> = {
+    user_id: recipient.id,
+    profile_id: source.profile_id,
+    name: source.name,
+    group_name: source.group_name ?? '',
+    notes: source.notes ?? '',
+    tags: Array.isArray(source.tags) ? source.tags : [],
+    proxy_id: source.proxy_id ?? 'manual',
+    protocol: source.protocol ?? 'socks5',
+    host: source.host ?? '',
+    port: Number(source.port ?? 0),
+    username_encrypted: source.username_encrypted ?? '',
+    password_encrypted: source.password_encrypted ?? '',
+    language_mode: source.language_mode ?? 'auto',
+    language: source.language ?? '',
+    time_zone_mode: source.time_zone_mode ?? 'auto',
+    time_zone: source.time_zone ?? '',
+    location_mode: source.location_mode ?? 'auto',
+    latitude: source.latitude ?? '',
+    longitude: source.longitude ?? '',
+    detected_country: source.detected_country ?? '',
+    detected_country_code: source.detected_country_code ?? '',
+    detected_locale: source.detected_locale ?? '',
+    detected_time_zone: source.detected_time_zone ?? '',
+    detected_latitude: source.detected_latitude ?? '',
+    detected_longitude: source.detected_longitude ?? '',
+    fingerprint: source.fingerprint && typeof source.fingerprint === 'object' ? source.fingerprint : {},
+    library_json: source.library_json && typeof source.library_json === 'object' ? source.library_json : {},
+    sync_version: Number(source.sync_version ?? 1),
+    state_revision: sourceState ? Number(sourceState.revision ?? source.state_revision ?? 1) : Number(source.state_revision ?? 0),
+    state_sha256: sourceState ? (sourceState.checksum_sha256 ?? '') : (source.state_sha256 ?? ''),
+    state_size_bytes: sourceState ? Number(sourceState.compressed_size_bytes ?? 0) : Number(source.state_size_bytes ?? 0),
+    state_cookie_count: sourceState ? Number(sourceState.cookie_count ?? 0) : Number(source.state_cookie_count ?? 0),
+    state_synced_at: sourceState ? now : (source.state_synced_at ?? null),
+    last_device_name: source.last_device_name ?? '',
+    deleted_at: null,
+    updated_at: now,
+  };
+
+  const { error: upsertProfileError } = await supabaseAdmin
+    .from('browser_profiles')
+    .upsert(recipientProfileRecord, { onConflict: 'user_id,profile_id' });
+
+  if (upsertProfileError) {
+    return res.status(500).json({ error: { code: 'PROFILE_SHARE_FAILED', message: 'تعذر إرسال الملف إلى الحساب المستلم.' } });
+  }
+
+  if (sourceState) {
+    const { error: upsertStateError } = await supabaseAdmin
+      .from('browser_profile_states')
+      .upsert(
+        {
+          user_id: recipient.id,
+          profile_id: source.profile_id,
+          revision: Number(sourceState.revision ?? 1),
+          format: sourceState.format ?? 'gecko-zip-v1',
+          checksum_sha256: sourceState.checksum_sha256,
+          uncompressed_size_bytes: Number(sourceState.uncompressed_size_bytes ?? 0),
+          compressed_size_bytes: Number(sourceState.compressed_size_bytes ?? 0),
+          cookie_count: Number(sourceState.cookie_count ?? 0),
+          payload_encrypted: sourceState.payload_encrypted,
+          device_name: sourceState.device_name ?? '',
+          updated_at: now,
+        },
+        { onConflict: 'user_id,profile_id' },
+      );
+
+    if (upsertStateError) {
+      return res.status(500).json({ error: { code: 'STATE_SHARE_FAILED', message: 'تعذر نسخ بيانات الكوكيز إلى الحساب المستلم.' } });
+    }
+  }
+
+  if (mode === 'transfer') {
+    await supabaseAdmin
+      .from('browser_profile_states')
+      .delete()
+      .eq('user_id', req.user!.id)
+      .eq('profile_id', profileId);
+
+    await supabaseAdmin
+      .from('browser_profiles')
+      .update({
+        deleted_at: now,
+        state_sha256: '',
+        state_size_bytes: 0,
+        state_cookie_count: 0,
+        updated_at: now,
+      })
+      .eq('user_id', req.user!.id)
+      .eq('profile_id', profileId);
+  }
+
+  return res.json({
+    data: {
+      profileId,
+      recipientEmail,
+      mode,
+      transferred: mode === 'transfer',
+      sharedAt: now,
+    },
+  });
+});
+
 export default router;

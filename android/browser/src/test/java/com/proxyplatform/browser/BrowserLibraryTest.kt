@@ -111,7 +111,7 @@ class BrowserLibraryTest {
             .put("selectedTab", -999)
         val state = BrowserLibraryCodec.decode("a", json.toString())
         assertEquals("system", state.theme)
-        assertEquals("duckduckgo", state.searchEngine)
+        assertEquals("google", state.searchEngine)
         assertEquals(0, state.selectedTab)
     }
 
@@ -140,6 +140,18 @@ class BrowserLibraryTest {
             assertEquals(a, state.address(a))
             assertNull(state.address("javascript:alert(1)"))
         }
+    }
+
+    @Test fun roundTripPreservesTabSessionStateAndExcludesPrivateState() {
+        val snapshot = BrowserLibrary().captureSession(listOf(
+            BrowserLiveTab("n", a, "Article", false, state = "{\"scrollY\":420,\"history\":[\"$a\"]}"),
+            BrowserLiveTab("p", b, "Secret", true, state = "{\"secret\":true}"),
+        ), "n")
+        val encoded = BrowserLibraryCodec.encode("profile-state", snapshot)
+        assertFalse(encoded.contains("secret"))
+        val decoded = BrowserLibraryCodec.decode("profile-state", encoded)
+        assertEquals(1, decoded.tabs.size)
+        assertEquals("{\"scrollY\":420,\"history\":[\"$a\"]}", decoded.tabs.first().state)
     }
 
     @Test fun selectedIndexIsClampedWhenPersistedTabWasRemoved() {

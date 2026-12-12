@@ -169,6 +169,7 @@ internal class BrowserTab(
     var viewGeneration by mutableStateOf(0)
     var cancelPermission: (() -> Unit)? = null
     var restorePending = false
+    var sessionState: String = ""
     var lastAutoRecoveryAt = 0L
     var autoRecoveryCount = 0
 }
@@ -341,6 +342,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
         openImmediately: Boolean = true,
         selectImmediately: Boolean = true,
         restoreLazily: Boolean = false,
+        initialState: String = "",
     ): BrowserTab? {
         val currentRuntime = runtime ?: return null
         if (!privacyReady || tabs.size >= 24 || profileId != activeProfileId) return null
@@ -353,7 +355,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
         configureProfileEnvironment(session)
         val tab = BrowserTab(UUID.randomUUID().toString(), session, privateMode, profileId)
         tab.uri = initialUri
-        tab.restorePending = restoreLazily && initialUri.isNotBlank() && initialUri != "about:blank"
+        tab.sessionState = if (privateMode) "" else initialState
+        tab.restorePending = restoreLazily && (initialState.isNotBlank() || (initialUri.isNotBlank() && initialUri != "about:blank"))
         session.setContentDelegate(object : GeckoSession.ContentDelegate {
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 if (!isLiveTab(tab)) return
@@ -456,6 +459,18 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 tab.secureConnection = securityInfo.isSecure && !securityInfo.isException &&
                     securityInfo.mixedModeActive != loaded && securityInfo.mixedModePassive != loaded
             }
+
+            override fun onSessionStateChange(
+                session: GeckoSession,
+                sessionState: GeckoSession.SessionState,
+            ) {
+                if (!isLiveTab(tab) || tab.privateMode) return
+                val serialized = sessionState.toString()
+                if (serialized.isNotBlank() && serialized != tab.sessionState) {
+                    tab.sessionState = serialized.take(BrowserLibrary.TAB_STATE_LIMIT)
+                    persistLibrary()
+                }
+            }
         })
         session.setPermissionDelegate(object : GeckoSession.PermissionDelegate {
             override fun onContentPermissionRequest(
@@ -490,9 +505,24 @@ internal class BrowserController(private var activity: BrowserActivity) {
         if (next.session.isOpen) next.session.setActive(true)
         if (next.restorePending && connectionReady) {
             next.restorePending = false
-            next.session.loadUri(next.uri)
+            restoreTabSessionOrUri(next)
         }
         persistLibrary()
+    }
+
+    private fun restoreTabSessionOrUri(tab: BrowserTab) {
+        val restored = if (!tab.privateMode && tab.sessionState.isNotBlank()) {
+            runCatching {
+                val parsed = GeckoSession.SessionState.fromString(tab.sessionState)
+                if (parsed != null) {
+                    tab.session.restoreState(parsed)
+                    true
+                } else false
+            }.getOrDefault(false)
+        } else false
+        if (!restored && tab.uri.isNotBlank() && tab.uri != "about:blank" && BrowserPolicy.allowsNavigation(tab.uri)) {
+            tab.session.loadUri(tab.uri)
+        }
     }
 
     fun closeTab(id: String) {
@@ -627,8 +657,15 @@ internal class BrowserController(private var activity: BrowserActivity) {
         suppressPersistence = true
         try {
             if (saved.restoreTabs) saved.tabs.forEach { entry ->
-                createTab(false, activeProfileId, entry.url, openImmediately = false, selectImmediately = false, restoreLazily = true)
-                    ?.let { it.title = entry.title.ifBlank { "تبويب جديد" } }
+                createTab(
+                    privateMode = false,
+                    profileId = activeProfileId,
+                    initialUri = entry.url,
+                    openImmediately = false,
+                    selectImmediately = false,
+                    restoreLazily = true,
+                    initialState = entry.state,
+                )?.let { it.title = entry.title.ifBlank { "تبويب جديد" } }
             }
             if (tabs.isEmpty()) newTab()
             else selectTab(tabs[saved.selectedTab.coerceIn(0, tabs.lastIndex)].id)
@@ -642,7 +679,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
         persistTask?.let { mainHandler.removeCallbacks(it) }
         val save = Runnable {
             val snapshot = library.captureSession(tabs.map {
-                BrowserLiveTab(it.id, it.uri, it.title, it.privateMode)
+                BrowserLiveTab(it.id, it.uri, it.title, it.privateMode, if (it.privateMode) "" else it.sessionState)
             }, selectedTabId)
             library = snapshot
             storageWriter.execute {
@@ -740,14 +777,13 @@ internal class BrowserController(private var activity: BrowserActivity) {
             tab.loading = false
             tab.errorMessage = null
             tab.crashed = false
-            val targetUri = tab.uri
             val recovered = runCatching {
                 if (tab.session.isOpen) runCatching { tab.session.close() }
                 tab.session.open(currentRuntime)
                 tab.viewGeneration++
                 tab.session.setActive(tab.id == selectedTabId)
-                if (connectionReady && targetUri.isNotBlank() && targetUri != "about:blank" && BrowserPolicy.allowsNavigation(targetUri)) {
-                    tab.session.loadUri(targetUri)
+                if (connectionReady) {
+                    restoreTabSessionOrUri(tab)
                 }
                 true
             }.getOrDefault(false)
