@@ -526,26 +526,56 @@ internal data class ProxyGeoInfo(
 
 /** Queries IP geolocation over the configured upstream proxy only; never falls back to a direct socket. */
 internal object ProxyGeoProbe {
-    private const val GEO_HOST = "ipwho.is"
-    private const val GEO_PORT = 443
+    private data class GeoProvider(val host: String, val path: String, val port: Int = 443)
+    private val providers = listOf(
+        GeoProvider("ipwho.is", "/"),
+        GeoProvider("ipapi.co", "/json/"),
+    )
 
-    fun detect(profile: BrowserProfile): ProxyGeoInfo {
+    fun detect(
+        profile: BrowserProfile,
+        connectTimeoutMs: Int = 12_000,
+        readTimeoutMs: Int = 12_000,
+    ): ProxyGeoInfo {
         require(profile.host.isNotBlank() && profile.port in 1..65535) { "أدخل بروكسيًا صالحًا أولًا." }
+        var lastError: Exception? = null
+        for (provider in providers) {
+            try {
+                return queryProvider(profile, provider, connectTimeoutMs, readTimeoutMs)
+            } catch (error: Exception) {
+                lastError = error
+            }
+        }
+        throw IllegalStateException(
+            lastError?.message ?: "تعذر اختبار البروكسي. تحقق من العنوان والمنفذ وبيانات الدخول.",
+            lastError,
+        )
+    }
+
+    private fun queryProvider(
+        profile: BrowserProfile,
+        provider: GeoProvider,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+    ): ProxyGeoInfo {
         val socket = java.net.Socket()
-        socket.connect(java.net.InetSocketAddress(profile.host, profile.port), 12_000)
-        socket.soTimeout = 12_000
+        socket.connect(java.net.InetSocketAddress(profile.host, profile.port), connectTimeoutMs)
+        socket.soTimeout = readTimeoutMs
         try {
             when (profile.protocol) {
-                "socks5" -> openSocksTunnel(socket, profile)
-                "http" -> openHttpTunnel(socket, profile)
+                "socks5" -> openSocksTunnel(socket, profile, provider.host, provider.port)
+                "http" -> openHttpTunnel(socket, profile, provider.host, provider.port)
                 else -> throw IllegalArgumentException("استخدم HTTP أو SOCKS5.")
             }
             val factory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
-            val tls = factory.createSocket(socket, GEO_HOST, GEO_PORT, true) as javax.net.ssl.SSLSocket
-            tls.soTimeout = 15_000
+            val tls = factory.createSocket(socket, provider.host, provider.port, true) as javax.net.ssl.SSLSocket
+            tls.soTimeout = readTimeoutMs
             tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
             tls.startHandshake()
-            tls.outputStream.write("GET / HTTP/1.0\r\nHost: $GEO_HOST\r\nAccept: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\nUser-Agent: KUN-Browser/1\r\n\r\n".toByteArray(Charsets.US_ASCII))
+            tls.outputStream.write(
+                "GET ${provider.path} HTTP/1.0\r\nHost: ${provider.host}\r\nAccept: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\nUser-Agent: Mozilla/5.0 (Android 13; Mobile; rv:157.0) Gecko/157.0 Firefox/157.0\r\n\r\n"
+                    .toByteArray(Charsets.US_ASCII)
+            )
             tls.outputStream.flush()
             val input = java.io.BufferedInputStream(tls.inputStream)
             val status = readAsciiLine(input)
@@ -561,13 +591,22 @@ internal object ProxyGeoProbe {
             val body = bodyBytes.toString(Charsets.UTF_8)
             tls.close()
             val json = JSONObject(body)
-            if (!json.optBoolean("success", false)) throw IllegalStateException(json.optString("message").ifBlank { "تعذر تحديد موقع البروكسي." })
-            val timezone = BrowserEnvironment.normalizeTimeZone(json.optJSONObject("timezone")?.optString("id").orEmpty()).orEmpty()
+            if (json.has("success") && !json.optBoolean("success", false)) {
+                throw IllegalStateException(json.optString("message").ifBlank { "تعذر تحديد موقع البروكسي." })
+            }
+            if (json.optBoolean("error", false)) {
+                throw IllegalStateException(json.optString("reason").ifBlank { "تعذر تحديد موقع البروكسي." })
+            }
+            val rawTimezone = json.optJSONObject("timezone")?.optString("id").orEmpty()
+                .ifBlank { json.optString("timezone").orEmpty() }
+            val timezone = BrowserEnvironment.normalizeTimeZone(rawTimezone).orEmpty()
             val latitude = json.optDouble("latitude", Double.NaN)
             val longitude = json.optDouble("longitude", Double.NaN)
-            if (timezone.isBlank() || !latitude.isFinite() || !longitude.isFinite()) throw IllegalStateException("لم تُرجع خدمة تحديد الموقع بيانات كافية لهذا البروكسي.")
+            if (timezone.isBlank() || !latitude.isFinite() || !longitude.isFinite()) {
+                throw IllegalStateException("لم تُرجع خدمة تحديد الموقع بيانات كافية لهذا البروكسي.")
+            }
             return ProxyGeoInfo(
-                country = json.optString("country", ""),
+                country = json.optString("country_name").ifBlank { json.optString("country", "") },
                 countryCode = json.optString("country_code", ""),
                 timeZone = timezone,
                 latitude = latitude,
@@ -579,7 +618,7 @@ internal object ProxyGeoProbe {
         }
     }
 
-    private fun openSocksTunnel(socket: java.net.Socket, profile: BrowserProfile) {
+    private fun openSocksTunnel(socket: java.net.Socket, profile: BrowserProfile, targetHost: String, targetPort: Int) {
         val out = socket.getOutputStream()
         val input = socket.getInputStream()
         val user = profile.username.toByteArray(Charsets.UTF_8)
@@ -600,8 +639,8 @@ internal object ProxyGeoProbe {
             }
             else -> throw IllegalStateException("طريقة مصادقة SOCKS5 غير مدعومة.")
         }
-        val host = GEO_HOST.toByteArray(Charsets.US_ASCII)
-        out.write(byteArrayOf(5, 1, 0, 3, host.size.toByte()) + host + byteArrayOf((GEO_PORT shr 8).toByte(), GEO_PORT.toByte()))
+        val host = targetHost.toByteArray(Charsets.US_ASCII)
+        out.write(byteArrayOf(5, 1, 0, 3, host.size.toByte()) + host + byteArrayOf((targetPort shr 8).toByte(), targetPort.toByte()))
         out.flush()
         val reply = readBytes(input, 4)
         if (reply[1].toInt() != 0) throw IllegalStateException("فشل فتح مسار عبر بروكسي SOCKS5 (رمز ${reply[1].toInt()}).")
@@ -614,12 +653,12 @@ internal object ProxyGeoProbe {
         readBytes(input, addressLength + 2)
     }
 
-    private fun openHttpTunnel(socket: java.net.Socket, profile: BrowserProfile) {
+    private fun openHttpTunnel(socket: java.net.Socket, profile: BrowserProfile, targetHost: String, targetPort: Int) {
         val auth = if (profile.username.isNotBlank()) {
             val encoded = Base64.encodeToString("${profile.username}:${profile.password}".toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
             "Proxy-Authorization: Basic $encoded\r\n"
         } else ""
-        socket.getOutputStream().write("CONNECT $GEO_HOST:$GEO_PORT HTTP/1.1\r\nHost: $GEO_HOST:$GEO_PORT\r\n${auth}Proxy-Connection: keep-alive\r\n\r\n".toByteArray(Charsets.US_ASCII))
+        socket.getOutputStream().write("CONNECT $targetHost:$targetPort HTTP/1.1\r\nHost: $targetHost:$targetPort\r\n${auth}Proxy-Connection: keep-alive\r\n\r\n".toByteArray(Charsets.US_ASCII))
         socket.getOutputStream().flush()
         val input = java.io.BufferedInputStream(socket.getInputStream())
         val status = readAsciiLine(input)

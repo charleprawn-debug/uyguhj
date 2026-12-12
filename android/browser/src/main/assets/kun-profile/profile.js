@@ -22,10 +22,17 @@
   const defineGetter = (target, name, getter) => {
     if (!target) return;
     try {
+      let exportedGetter;
+      try {
+        const holder = new page.Object();
+        exportedGetter = exportFunction(getter, holder, { defineAs: "get " + name });
+      } catch (_) {
+        exportedGetter = exportFunction(getter, page);
+      }
       Object.defineProperty(target, name, {
         configurable: true,
         enumerable: true,
-        get: exportFunction(getter, page),
+        get: exportedGetter,
       });
     } catch (_) {
       // Ignore non-configurable properties on restricted realms.
@@ -43,11 +50,31 @@
     };
   };
 
+  // Returns true if a canvas buffer is a solid/uniform single-color surface (used by anti-bot
+  // "Canvas Lies" detectors such as CreepJS/Cloudflare that verify known solid rectangles).
+  const isUniformRgba = (data, pixelCount) => {
+    if (pixelCount <= 1) return true;
+    const r0 = data[0], g0 = data[1], b0 = data[2], a0 = data[3];
+    const step = Math.max(1, Math.floor(pixelCount / 64));
+    for (let p = step; p < pixelCount; p += step) {
+      const i = p * 4;
+      if (data[i] !== r0 || data[i + 1] !== g0 || data[i + 2] !== b0 || data[i + 3] !== a0) {
+        return false;
+      }
+    }
+    const last = (pixelCount - 1) * 4;
+    return data[last] === r0 && data[last + 1] === g0 && data[last + 2] === b0 && data[last + 3] === a0;
+  };
+
   // Imperceptible +-1 LSB perturbation on a deterministic sparse set of non-transparent pixels.
-  const perturbRgbaBytes = (data, width, height, baseSeed) => {
+  const perturbRgbaBytes = (data, width, height, baseSeed, skipSolidOrTiny = false) => {
     if (!data || !data.length || !baseSeed) return;
     const pixelCount = Math.floor(data.length / 4);
     if (pixelCount <= 0) return;
+    if (skipSolidOrTiny) {
+      if ((width | 0) < 16 || (height | 0) < 16 || pixelCount < 64) return;
+      if (isUniformRgba(data, pixelCount)) return;
+    }
     const rng = mulberry32((baseSeed ^ Math.imul(width | 0, 374761393) ^ Math.imul(height | 0, 668265263)) >>> 0);
     // Touch up to 16 deterministic pixel positions so the visual output is indistinguishable
     // while every profile produces a distinct, stable fingerprint hash.
@@ -64,8 +91,8 @@
       data[idx + channel] = next < 0 ? 1 : next > 255 ? 254 : next;
       touched++;
     }
-    // Fallback for completely blank/uniform canvases so two profiles still differ deterministically.
-    if (touched === 0 && data.length >= 4) {
+    // Fallback for non-Canvas2D (WebGL) uniform buffers so two profiles still differ deterministically.
+    if (!skipSolidOrTiny && touched === 0 && data.length >= 4) {
       const pos = Math.floor(rng() * pixelCount) * 4;
       const ch = Math.floor(rng() * 3);
       const val = data[pos + ch];
@@ -127,13 +154,15 @@
     if (webglSeed !== 0) {
       const origReadPixels = proto.readPixels;
       if (typeof origReadPixels === "function") {
-        defineMethod(proto, "readPixels", function (x, y, width, height, format, type, pixels, dstOffset) {
+        // Keep exact WebIDL arity (length === 7); optional WebGL2 dstOffset is read from arguments[7].
+        defineMethod(proto, "readPixels", function (x, y, width, height, format, type, pixels) {
           const res = Reflect.apply(origReadPixels, this, arguments);
           try {
             if (pixels && typeof pixels === "object" && typeof pixels.length === "number" && pixels.BYTES_PER_ELEMENT === 1) {
+              const dstOffset = arguments.length > 7 ? arguments[7] : 0;
               const offset = typeof dstOffset === "number" && dstOffset > 0 ? dstOffset : 0;
               const target = offset > 0 && typeof pixels.subarray === "function" ? pixels.subarray(offset) : pixels;
-              perturbRgbaBytes(target, width || 0, height || 0, webglSeed);
+              perturbRgbaBytes(target, width || 0, height || 0, webglSeed, false);
             }
           } catch (_) {
             // Never break WebGL rendering on unsupported pixel formats.
@@ -164,7 +193,7 @@
         const imageData = Reflect.apply(pageOrigGetImageData, this, arguments);
         try {
           if (imageData && imageData.data) {
-            perturbRgbaBytes(imageData.data, imageData.width || sw || 0, imageData.height || sh || 0, canvasSeed);
+            perturbRgbaBytes(imageData.data, imageData.width || sw || 0, imageData.height || sh || 0, canvasSeed, true);
           }
         } catch (_) {}
         return imageData;
@@ -193,7 +222,7 @@
       Reflect.apply(xrayOrigDrawImage, ctx, [sourceCanvas, 0, 0]);
       const imageData = Reflect.apply(xrayOrigGetImageData, ctx, [0, 0, w, h]);
       if (imageData && imageData.data) {
-        perturbRgbaBytes(imageData.data, w, h, canvasSeed);
+        perturbRgbaBytes(imageData.data, w, h, canvasSeed, true);
         Reflect.apply(xrayOrigPutImageData, ctx, [imageData, 0, 0]);
       }
       return clone.wrappedJSObject || clone;
@@ -212,7 +241,8 @@
 
     const pageOrigToBlob = canvasProto && canvasProto.toBlob;
     if (canvasProto && typeof pageOrigToBlob === "function") {
-      defineMethod(canvasProto, "toBlob", function () {
+      // Keep exact WebIDL arity (length === 1).
+      defineMethod(canvasProto, "toBlob", function (callback) {
         try {
           const noisy = cloneWithNoise(this);
           if (noisy) return Reflect.apply(pageOrigToBlob, noisy, arguments);

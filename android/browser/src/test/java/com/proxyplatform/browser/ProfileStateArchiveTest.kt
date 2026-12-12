@@ -100,6 +100,24 @@ class ProfileStateArchiveTest {
         }
     }
 
+    @Test fun compressesLargeSqliteStateLosslesslyAndSkipsVolatileShm() {
+        val dirA = Files.createTempDirectory("priva-comp-a").toFile()
+        val dirB = Files.createTempDirectory("priva-comp-b").toFile()
+        try {
+            val payload = "session_cookie_token=abcdef0123456789; path=/; secure;\n".repeat(1500)
+            dirA.resolve("cookies.sqlite").writeText(payload)
+            dirA.resolve("cookies.sqlite-shm").writeText("volatile-shm-index")
+            val packed = ProfileStateArchive.pack(dirA, "prof-compress", BrowserLibrary())
+            assertTrue("Best-compression ZIP must shrink repetitive SQLite data significantly", packed.bytes.size < payload.length / 4)
+            ProfileStateArchive.unpack(dirB, "prof-compress", packed.bytes, packed.sha256)
+            assertEquals(payload, dirB.resolve("cookies.sqlite").readText())
+            assertFalse(dirB.resolve("cookies.sqlite-shm").exists())
+        } finally {
+            dirA.deleteRecursively()
+            dirB.deleteRecursively()
+        }
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun rejectsPathTraversalZipEntries() {
         val dir = Files.createTempDirectory("priva-zipslip").toFile()

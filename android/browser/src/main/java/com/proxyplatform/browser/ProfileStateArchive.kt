@@ -43,19 +43,14 @@ internal object ProfileStateArchive {
     private val exactTopLevelFiles = setOf(
         "cookies.sqlite",
         "cookies.sqlite-wal",
-        "cookies.sqlite-shm",
         "webappsstore.sqlite",
         "webappsstore.sqlite-wal",
-        "webappsstore.sqlite-shm",
         "permissions.sqlite",
         "permissions.sqlite-wal",
-        "permissions.sqlite-shm",
         "content-prefs.sqlite",
         "content-prefs.sqlite-wal",
-        "content-prefs.sqlite-shm",
         "storage.sqlite",
         "storage.sqlite-wal",
-        "storage.sqlite-shm",
         "SiteSecurityServiceState.bin",
         "SiteSecurityServiceState.txt",
         "cert9.db",
@@ -70,12 +65,11 @@ internal object ProfileStateArchive {
         if (relativePath.isBlank() || relativePath.startsWith("/") || relativePath.contains("\\")) return false
         val segments = relativePath.split('/')
         if (segments.any { it.isEmpty() || it == "." || it == ".." }) return false
-        if (relativePath.endsWith(".tmp") || relativePath.endsWith(".bak") || relativePath.endsWith(".lock")) return false
+        if (relativePath.endsWith(".tmp") || relativePath.endsWith(".bak") || relativePath.endsWith(".lock") || relativePath.endsWith("-shm")) return false
         if (relativePath in exactTopLevelFiles) return true
         if (relativePath.startsWith("storage/")) {
             if (relativePath == "storage/ls-archive.sqlite" ||
-                relativePath == "storage/ls-archive.sqlite-wal" ||
-                relativePath == "storage/ls-archive.sqlite-shm"
+                relativePath == "storage/ls-archive.sqlite-wal"
             ) return true
             if (relativePath.startsWith("storage/default/") || relativePath.startsWith("storage/permanent/")) {
                 // Exclude ServiceWorker HTTP cache blobs and morgue files; keep idb/, ls/, and metadata.
@@ -101,7 +95,7 @@ internal object ProfileStateArchive {
         var hasCookies = false
         val output = ByteArrayOutputStream()
         ZipOutputStream(output).use { zip ->
-            zip.setLevel(Deflater.DEFAULT_COMPRESSION)
+            zip.setLevel(Deflater.BEST_COMPRESSION)
             for ((rel, file) in collected) {
                 val size = file.length()
                 if (size < 0L) continue

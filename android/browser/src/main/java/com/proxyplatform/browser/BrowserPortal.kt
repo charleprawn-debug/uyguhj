@@ -156,7 +156,11 @@ class BrowserHomeActivity : ComponentActivity() {
         } else {
             BrowserEnvironment.proxyAcceptLanguages(profile.detectedCountryCode)
         }
-        val timeZone = if (direct) BrowserEnvironment.DEFAULT_TIME_ZONE else BrowserEnvironment.proxyTimeZone(profile.detectedTimeZone)
+        val timeZone = when {
+            direct -> BrowserEnvironment.DEFAULT_TIME_ZONE
+            profile.timeZoneMode == "custom" && profile.timeZone.isNotBlank() -> BrowserEnvironment.proxyTimeZone(profile.timeZone)
+            else -> BrowserEnvironment.proxyTimeZone(profile.detectedTimeZone)
+        }
         val locationMode = when {
             direct && profile.locationMode == "auto" -> "off"
             profile.locationMode == "off" -> "off"
@@ -329,17 +333,47 @@ private fun BrowserPortalApp(
         val dir = BrowserCloudSync.profileDirectory(context, profile.id)
         val hasLocalState = java.io.File(dir, "cookies.sqlite").exists() || java.io.File(dir, "privacy-identity-v2.properties").exists()
         val needsRestore = profile.needsCloudDownload || (profile.stateRevision > 0L && !hasLocalState)
-        if (!needsRestore) {
+        val needsAutoGeoSync = profile.proxyId != "direct" &&
+            profile.host.isNotBlank() &&
+            profile.port in 1..65535 &&
+            (profile.timeZoneMode == "auto" || profile.languageMode == "auto" || profile.locationMode == "auto")
+        if (!needsRestore && !needsAutoGeoSync) {
             onOpen(profile)
             return
         }
         val owner = api.email
-        launchOverlayMessage = "جارٍ استعادة الكوكيز والبيانات والبصمة لملف «${profile.name}» من السحابة…"
-        onStopEngine {
+        launchOverlayMessage = if (needsRestore) {
+            "جارٍ استعادة الكوكيز والبيانات ومزامنة البروكسي لملف «${profile.name}»…"
+        } else {
+            "جارٍ فحص البروكسي ومزامنة المنطقة الزمنية لملف «${profile.name}»…"
+        }
+        val proceed: () -> Unit = {
             scope.launch {
                 val result = runCatching {
                     withContext(Dispatchers.IO) {
-                        BrowserCloudSync.prepareProfileForLaunch(context, api, store, profile)
+                        var ready = if (needsRestore) {
+                            BrowserCloudSync.prepareProfileForLaunch(context, api, store, profile)
+                        } else {
+                            profile
+                        }
+                        if (needsAutoGeoSync) {
+                            val liveGeo = runCatching {
+                                ProxyGeoProbe.detect(ready, connectTimeoutMs = 5_000, readTimeoutMs = 6_000)
+                            }.getOrNull()
+                            if (liveGeo != null) {
+                                val updatedGeo = ready.copy(
+                                    detectedCountry = liveGeo.country,
+                                    detectedCountryCode = liveGeo.countryCode,
+                                    detectedLocale = liveGeo.suggestedLanguage,
+                                    detectedTimeZone = liveGeo.timeZone,
+                                    detectedLatitude = liveGeo.latitude.toString(),
+                                    detectedLongitude = liveGeo.longitude.toString(),
+                                )
+                                store.save(updatedGeo)
+                                ready = updatedGeo
+                            }
+                        }
+                        ready
                     }
                 }
                 if (!api.isSignedIn || api.email != owner) {
@@ -355,6 +389,7 @@ private fun BrowserPortalApp(
                 }
             }
         }
+        if (needsRestore) onStopEngine(proceed) else proceed()
     }
 
     LaunchedEffect(api.isSignedIn, page) {
@@ -377,15 +412,21 @@ private fun BrowserPortalApp(
             scope.launch {
                 val result = runCatching {
                     withContext(Dispatchers.IO) {
-                        BrowserCloudSync.uploadProfileState(context, api, store, target, force = false)
+                        try {
+                            BrowserCloudSync.uploadProfileState(context, api, store, target, force = false)
+                        } catch (_: Exception) {
+                            Thread.sleep(1_500L)
+                            BrowserCloudSync.uploadProfileState(context, api, store, target, force = false)
+                        }
                     }
                 }
                 if (!api.isSignedIn || api.email != owner) return@launch
                 syncingProfileId = null
-                result.onSuccess { (_, uploaded) ->
+                result.onSuccess { (updated, uploaded) ->
                     replaceProfilesUi(store.load())
                     if (uploaded) {
-                        notice = "تم حفظ ومزامنة كوكيز وبيانات «${target.name}» إلى السحابة تلقائيًا."
+                        val sizeLabel = BrowserCloudSync.formatBytes(updated.stateSizeBytes)
+                        notice = "تم ضغط ومزامنة «${target.name}» إلى السحابة تلقائيًا ($sizeLabel)."
                     }
                 }.onFailure {
                     notice = "تم حفظ «${target.name}» محليًا؛ تعذر الرفع السحابي التلقائي (${it.message ?: "تحقق من الإنترنت"})."
@@ -496,7 +537,7 @@ private fun BrowserPortalApp(
     launchOverlayMessage?.let { message ->
         AlertDialog(
             onDismissRequest = { },
-            title = { Text("استعادة سحابية") },
+            title = { Text("تجهيز الملف") },
             text = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp)

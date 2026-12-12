@@ -124,6 +124,68 @@ internal fun BrowserScreen(controller: BrowserController) {
                     onTabs = { panel = "tabs" },
                     onMenu = { panel = "menu" },
                 )
+                if (editing && address.isNotBlank()) {
+                    val trimmed = address.trim()
+                    val localMatches = remember(trimmed, controller.library.bookmarks, controller.library.history) {
+                        (controller.library.bookmarks + controller.library.history)
+                            .distinctBy { it.url }
+                            .filter { it.title.contains(trimmed, ignoreCase = true) || it.url.contains(trimmed, ignoreCase = true) }
+                            .take(4)
+                    }
+                    Surface(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        color = colors.surface,
+                        border = BorderStroke(1.dp, colors.outlineVariant),
+                        tonalElevation = 3.dp,
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth().clickable { navigate(trimmed) }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(Icons.Default.Search, null, Modifier.size(18.dp), tint = colors.primary)
+                                Text(
+                                    "ابحث عن «$trimmed»",
+                                    Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                            localMatches.forEach { suggestion ->
+                                HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.4f))
+                                Row(
+                                    Modifier.fillMaxWidth().clickable { navigate(suggestion.url) }
+                                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(Icons.Default.Star, null, Modifier.size(17.dp), tint = colors.onSurfaceVariant)
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            suggestion.title.ifBlank { domain(suggestion.url) },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        Text(
+                                            domain(suggestion.url),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if (tab?.privateMode == true) {
                     Text("تبويب خاص · لا يُحفظ في السجل أو جلسة الاستعادة",
                         Modifier.fillMaxWidth().background(colors.primaryContainer).padding(10.dp),
@@ -431,6 +493,11 @@ internal fun BrowserAddressBar(value: String, onValue: (String) -> Unit, onEditi
                         }
                     },
                 )
+                if (editing && value.isNotEmpty()) {
+                    IconButton(onClick = { onValue("") }) {
+                        Icon(Icons.Default.Close, "مسح النص", tint = colors.onSurfaceVariant, modifier = Modifier.size(19.dp))
+                    }
+                }
                 IconButton(onClick = if (editing) onSubmit else onRefresh, enabled = editing || !home) {
                     Icon(if (editing) Icons.AutoMirrored.Filled.ArrowForward else if (loading) Icons.Default.Close else Icons.Default.Refresh,
                         if (editing) "فتح العنوان أو البحث" else if (loading) "إيقاف التحميل" else "تحديث الصفحة",

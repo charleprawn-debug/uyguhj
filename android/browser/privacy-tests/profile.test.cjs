@@ -39,7 +39,13 @@ function realm(override = {}) {
   }
   class CanvasRenderingContext2D {
     getImageData(_sx, _sy, sw, sh) {
-      const data = new Uint8ClampedArray(sw * sh * 4).fill(128);
+      const data = new Uint8ClampedArray(sw * sh * 4);
+      for (let i = 0; i < data.length; i += 4) {
+        data[i] = (i / 4) % 256;
+        data[i + 1] = 128;
+        data[i + 2] = 200;
+        data[i + 3] = 255;
+      }
       return { width: sw, height: sh, data };
     }
   }
@@ -185,10 +191,25 @@ test("GeckoView Xray compartment: toDataURL, toBlob, getImageData, WebGL1 & WebG
     }
 
     class CanvasEl {
-      constructor(w = 16, h = 16) {
+      constructor(w = 16, h = 16, solid = false) {
         this.width = w;
         this.height = h;
-        this._pixels = new Uint8ClampedArray(w * h * 4).fill(150);
+        this._pixels = new Uint8ClampedArray(w * h * 4);
+        if (solid) {
+          for (let i = 0; i < this._pixels.length; i += 4) {
+            this._pixels[i] = 255;
+            this._pixels[i + 1] = 0;
+            this._pixels[i + 2] = 0;
+            this._pixels[i + 3] = 255;
+          }
+        } else {
+          for (let i = 0; i < this._pixels.length; i += 4) {
+            this._pixels[i] = (i / 4) % 256;
+            this._pixels[i + 1] = 150;
+            this._pixels[i + 2] = 90;
+            this._pixels[i + 3] = 255;
+          }
+        }
       }
       getContext(kind) {
         if (kind === "2d") return new Canvas2D(this);
@@ -265,9 +286,10 @@ test("GeckoView Xray compartment: toDataURL, toBlob, getImageData, WebGL1 & WebG
 
     const exportFunction = (fn, target, opts = {}) => {
       const name = opts.defineAs || "";
-      exportedDefs.push({ name, target });
+      exportedDefs.push({ name, target, fnLength: fn.length });
       const wrapped = function (...args) { return fn.apply(this, args); };
       Object.defineProperty(wrapped, "name", { value: name, configurable: true });
+      Object.defineProperty(wrapped, "length", { value: fn.length, configurable: true });
       wrapped.toString = () => `function ${name}() {\n    [native code]\n}`;
       if (name && target) {
         Object.defineProperty(target, name, {
@@ -303,14 +325,34 @@ test("GeckoView Xray compartment: toDataURL, toBlob, getImageData, WebGL1 & WebG
     webglNoiseSeed: 808080,
   });
 
-  // 1. Native function appearance preserved via defineAs
+  // 1. Native function appearance & exact WebIDL arity preserved via defineAs
   assert.equal(realmA.page.HTMLCanvasElement.prototype.toDataURL.name, "toDataURL");
+  assert.equal(realmA.page.HTMLCanvasElement.prototype.toDataURL.length, 0);
+  assert.equal(realmA.page.HTMLCanvasElement.prototype.toBlob.length, 1);
+  assert.equal(realmA.page.CanvasRenderingContext2D.prototype.getImageData.length, 4);
   assert.equal(
     realmA.page.HTMLCanvasElement.prototype.toDataURL.toString(),
     "function toDataURL() {\n    [native code]\n}",
   );
   assert.equal(realmA.page.WebGLRenderingContext.prototype.getParameter.name, "getParameter");
+  assert.equal(realmA.page.WebGLRenderingContext.prototype.getParameter.length, 1);
+  assert.equal(realmA.page.WebGLRenderingContext.prototype.readPixels.length, 7);
   assert.equal(realmA.page.WebGL2RenderingContext.prototype.getParameter.name, "getParameter");
+  assert.equal(realmA.page.WebGL2RenderingContext.prototype.readPixels.length, 7);
+
+  // 2c. Solid single-color or tiny anti-bot probe canvases are NOT poisoned (zero Canvas Lies)
+  const solidCanvasA = new realmA.CanvasEl(32, 32, true);
+  const solidCanvasB = new realmB.CanvasEl(32, 32, true);
+  const solidUrlA = realmA.page.HTMLCanvasElement.prototype.toDataURL.call(solidCanvasA, "image/png");
+  const solidUrlB = realmB.page.HTMLCanvasElement.prototype.toDataURL.call(solidCanvasB, "image/png");
+  assert.equal(solidUrlA, solidUrlB, "Solid single-color canvases must remain unperturbed");
+  const tinyCanvasA = new realmA.CanvasEl(8, 8, false);
+  const tinyCanvasB = new realmB.CanvasEl(8, 8, false);
+  assert.equal(
+    realmA.page.HTMLCanvasElement.prototype.toDataURL.call(tinyCanvasA, "image/png"),
+    realmB.page.HTMLCanvasElement.prototype.toDataURL.call(tinyCanvasB, "image/png"),
+    "Tiny probe canvases (<16px) must remain unperturbed",
+  );
 
   // 2. Canvas toDataURL & toBlob succeed without throwing, are deterministic per profile,
   //    do not mutate the source canvas, and differ across profiles.

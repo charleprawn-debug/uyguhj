@@ -166,6 +166,8 @@ internal class BrowserTab(
     var viewGeneration by mutableStateOf(0)
     var cancelPermission: (() -> Unit)? = null
     var restorePending = false
+    var lastAutoRecoveryAt = 0L
+    var autoRecoveryCount = 0
 }
 
 internal class BrowserController(private var activity: BrowserActivity) {
@@ -356,8 +358,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 if (tabs.any { it.id == tab.id }) closeTab(tab.id)
             }
 
-            override fun onCrash(session: GeckoSession) = markCrashed(tab)
-            override fun onKill(session: GeckoSession) = markCrashed(tab)
+            override fun onCrash(session: GeckoSession) = handleProcessInterruption(tab, fromKill = false)
+            override fun onKill(session: GeckoSession) = handleProcessInterruption(tab, fromKill = true)
         })
         session.setNavigationDelegate(object : GeckoSession.NavigationDelegate {
             override fun onLoadRequest(
@@ -427,7 +429,10 @@ internal class BrowserController(private var activity: BrowserActivity) {
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 if (!isLiveTab(tab)) return
                 tab.loading = false
-                if (success) recordVisit(tab.uri, tab.title, tab.privateMode, tab.profileId)
+                if (success) {
+                    tab.autoRecoveryCount = 0
+                    recordVisit(tab.uri, tab.title, tab.privateMode, tab.profileId)
+                }
             }
 
             override fun onSecurityChange(
@@ -694,6 +699,51 @@ internal class BrowserController(private var activity: BrowserActivity) {
     private fun isLiveTab(tab: BrowserTab): Boolean =
         privacyReady && tab.profileId == activeProfileId && tabs.any { it === tab }
 
+    private fun handleProcessInterruption(tab: BrowserTab, fromKill: Boolean) {
+        if (!isLiveTab(tab)) return
+        val currentRuntime = runtime ?: run {
+            markCrashed(tab)
+            return
+        }
+        // Background tabs killed by Android LMK restore silently when the user switches back to them.
+        if (fromKill && tab.id != selectedTabId) {
+            tab.cancelPermission?.invoke()
+            runCatching { tab.session.close() }
+            tab.loading = false
+            tab.crashed = false
+            tab.errorMessage = null
+            if (tab.uri.isNotBlank() && tab.uri != "about:blank") {
+                tab.restorePending = true
+            }
+            return
+        }
+        val now = System.currentTimeMillis()
+        val maxAutoAttempts = if (fromKill) 2 else 1
+        val withinWindow = now - tab.lastAutoRecoveryAt < 15_000L
+        val nextAttempts = if (withinWindow) tab.autoRecoveryCount + 1 else 1
+        if (nextAttempts <= maxAutoAttempts) {
+            tab.lastAutoRecoveryAt = now
+            tab.autoRecoveryCount = nextAttempts
+            tab.cancelPermission?.invoke()
+            tab.loading = false
+            tab.errorMessage = null
+            tab.crashed = false
+            val targetUri = tab.uri
+            val recovered = runCatching {
+                if (tab.session.isOpen) runCatching { tab.session.close() }
+                tab.session.open(currentRuntime)
+                tab.viewGeneration++
+                tab.session.setActive(tab.id == selectedTabId)
+                if (connectionReady && targetUri.isNotBlank() && targetUri != "about:blank" && BrowserPolicy.allowsNavigation(targetUri)) {
+                    tab.session.loadUri(targetUri)
+                }
+                true
+            }.getOrDefault(false)
+            if (recovered) return
+        }
+        markCrashed(tab)
+    }
+
     private fun markCrashed(tab: BrowserTab) {
         if (!isLiveTab(tab)) return
         tab.cancelPermission?.invoke()
@@ -705,6 +755,9 @@ internal class BrowserController(private var activity: BrowserActivity) {
     }
 
     private fun ensureSessionOpen(tab: BrowserTab): Boolean = runCatching {
+        if (tab.crashed && tab.session.isOpen) {
+            runCatching { tab.session.close() }
+        }
         if (!tab.session.isOpen) {
             tab.session.open(checkNotNull(runtime))
             tab.crashed = false
