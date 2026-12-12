@@ -22,9 +22,9 @@ internal object BrowserNetworkPolicy {
     fun proxyPreferences(selected: List<String>): List<String> =
         (resetProxyPreferences() + selected).associateBy { it.substringBefore(':') }.values.toList()
 
-    fun preferences(mode: String): Map<String, Boolean> {
+    fun preferences(mode: String, udpProxySupported: Boolean = false): Map<String, Boolean> {
         val direct = mode == "direct"
-        return linkedMapOf(
+        val prefs = linkedMapOf(
             "media.peerconnection.enabled" to true,
             "media.peerconnection.ice.proxy_only" to !direct,
             "media.peerconnection.ice.proxy_only_if_behind_proxy" to !direct,
@@ -42,8 +42,16 @@ internal object BrowserNetworkPolicy {
             "network.dns.disablePrefetchFromHTTPS" to true,
             "network.prefetch-next" to false,
             "browser.urlbar.speculativeConnect.enabled" to false,
-            // Avoid QUIC/UDP paths in modes whose transport is a TCP proxy.
+            // Avoid QUIC/UDP bypass in proxy modes (Gecko does not tunnel HTTP/3 over SOCKS5).
             "network.http.http3.enable" to direct,
         )
+        if (!direct && udpProxySupported) {
+            // Proxy verified to support SOCKS5 UDP ASSOCIATE: enable full proxied ICE (UDP + TCP)
+            // while keeping ice.proxy_only=true and ice.no_host=true so real IPs can never leak.
+            prefs["media.peerconnection.ice.tcp"] = true
+            prefs["media.peerconnection.ice.relay_only"] = false
+            prefs["media.peerconnection.ice.loopback"] = false
+        }
+        return prefs
     }
 }

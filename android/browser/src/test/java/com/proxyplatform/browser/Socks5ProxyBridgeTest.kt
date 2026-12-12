@@ -2,7 +2,10 @@ package com.proxyplatform.browser
 
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicReference
@@ -202,6 +205,95 @@ class Socks5ProxyBridgeTest {
             runCatching { client?.close() }
             bridge.close()
             upstreamServer.close()
+            upstreamThread.join(1_000)
+        }
+    }
+
+    @Test
+    fun udpAssociateRelaysDatagramsBidirectionallyWhenEnabled() {
+        val upstreamTcp = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val upstreamUdp = DatagramSocket(0, InetAddress.getByName("127.0.0.1")).apply { soTimeout = 5_000 }
+        val serverFailure = AtomicReference<Throwable?>(null)
+        val upstreamThread = thread(name = "fake-socks5-udp-upstream") {
+            try {
+                upstreamTcp.accept().use { socket ->
+                    socket.soTimeout = 5_000
+                    val input = DataInputStream(socket.getInputStream())
+                    val output = DataOutputStream(socket.getOutputStream())
+                    assertEquals(5, input.readUnsignedByte())
+                    ByteArray(input.readUnsignedByte()).also(input::readFully)
+                    output.write(byteArrayOf(5, 0))
+                    output.flush()
+
+                    // Expect UDP ASSOCIATE (CMD = 3)
+                    assertArrayEquals(byteArrayOf(5, 3, 0, 1), ByteArray(4).also(input::readFully))
+                    ByteArray(6).also(input::readFully)
+                    val udpPort = upstreamUdp.localPort
+                    output.write(
+                        byteArrayOf(
+                            5, 0, 0, 1, 127, 0, 0, 1,
+                            (udpPort ushr 8).toByte(), (udpPort and 0xff).toByte(),
+                        ),
+                    )
+                    output.flush()
+
+                    // Echo one SOCKS5 UDP datagram back to the bridge
+                    val buf = ByteArray(256)
+                    val packet = DatagramPacket(buf, buf.size)
+                    upstreamUdp.receive(packet)
+                    val received = packet.data.copyOfRange(packet.offset, packet.offset + packet.length)
+                    val replyBytes = received.copyOfRange(0, 10) + "pong".toByteArray(Charsets.US_ASCII)
+                    upstreamUdp.send(DatagramPacket(replyBytes, replyBytes.size, packet.socketAddress))
+
+                    // Hold control socket until client closes it
+                    while (input.read() >= 0) { }
+                }
+            } catch (failure: Throwable) {
+                serverFailure.set(failure)
+            }
+        }
+
+        val bridge = Socks5ProxyBridge("127.0.0.1", upstreamTcp.localPort, "", "", udpEnabled = true)
+        var clientTcp: Socket? = null
+        var clientUdp: DatagramSocket? = null
+        try {
+            clientTcp = Socket("127.0.0.1", bridge.start()).apply { soTimeout = 5_000 }
+            val input = DataInputStream(clientTcp.getInputStream())
+            val output = DataOutputStream(clientTcp.getOutputStream())
+            output.write(byteArrayOf(5, 1, 0))
+            output.flush()
+            assertArrayEquals(byteArrayOf(5, 0), ByteArray(2).also(input::readFully))
+
+            output.write(byteArrayOf(5, 3, 0, 1, 0, 0, 0, 0, 0, 0))
+            output.flush()
+            val replyHeader = ByteArray(4).also(input::readFully)
+            assertArrayEquals(byteArrayOf(5, 0, 0, 1), replyHeader)
+            val boundIp = ByteArray(4).also(input::readFully)
+            assertArrayEquals(byteArrayOf(127, 0, 0, 1), boundIp)
+            val boundPort = input.readUnsignedShort()
+            assertTrue(boundPort in 1..65535)
+
+            clientUdp = DatagramSocket().apply { soTimeout = 5_000 }
+            val payload = byteArrayOf(0, 0, 0, 1, 1, 1, 1, 1, 0, 53) + "ping".toByteArray(Charsets.US_ASCII)
+            clientUdp.send(DatagramPacket(payload, payload.size, InetSocketAddress("127.0.0.1", boundPort)))
+
+            val respBuf = ByteArray(256)
+            val respPacket = DatagramPacket(respBuf, respBuf.size)
+            clientUdp.receive(respPacket)
+            val respBody = String(respPacket.data, respPacket.offset + 10, respPacket.length - 10, Charsets.US_ASCII)
+            assertEquals("pong", respBody)
+
+            clientTcp.close()
+            clientTcp = null
+            upstreamThread.join(5_000)
+            assertFalse(upstreamThread.isAlive)
+            assertNull("upstream error: ${serverFailure.get()}", serverFailure.get())
+        } finally {
+            runCatching { clientUdp?.close() }
+            runCatching { clientTcp?.close() }
+            bridge.close()
+            runCatching { upstreamUdp.close() }
+            runCatching { upstreamTcp.close() }
             upstreamThread.join(1_000)
         }
     }

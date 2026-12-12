@@ -53,6 +53,7 @@ internal data class BrowserProfile(
     val detectedTimeZone: String = "",
     val detectedLatitude: String = "",
     val detectedLongitude: String = "",
+    val udpSupported: Boolean = false,
     val groupName: String = "",
     val notes: String = "",
     val tags: List<String> = emptyList(),
@@ -447,6 +448,7 @@ internal class BrowserProfileStore(context: Context, accountEmail: String) {
         .put("stateCookieCount", p.stateCookieCount)
         .put("stateSyncedAt", p.stateSyncedAt)
         .put("lastDeviceName", p.lastDeviceName)
+        .put("udpSupported", p.udpSupported)
         .put("updatedAt", p.updatedAt)
 
     private fun decode(j: JSONObject): BrowserProfile {
@@ -461,6 +463,7 @@ internal class BrowserProfileStore(context: Context, accountEmail: String) {
             locationMode = j.optString("locationMode", "auto"), latitude = j.optString("latitude"), longitude = j.optString("longitude"),
             detectedCountry = j.optString("detectedCountry"), detectedCountryCode = j.optString("detectedCountryCode"), detectedLocale = j.optString("detectedLocale"),
             detectedTimeZone = j.optString("detectedTimeZone"), detectedLatitude = j.optString("detectedLatitude"), detectedLongitude = j.optString("detectedLongitude"),
+            udpSupported = j.optBoolean("udpSupported", false),
             groupName = j.optString("groupName"),
             notes = j.optString("notes"),
             tags = tags,
@@ -704,5 +707,111 @@ internal object ProxyGeoProbe {
             readAsciiLine(input)
         }
         return body.toByteArray()
+    }
+}
+
+/**
+ * Verifies real end-to-end SOCKS5 UDP ASSOCIATE support (RFC 1928) over the configured
+ * upstream proxy only. Never sends any direct UDP packet outside the proxy.
+ */
+internal object ProxyUdpProbe {
+    fun supportsUdp(profile: BrowserProfile, timeoutMs: Int = 3_500): Boolean {
+        if (profile.proxyId == "direct" || profile.protocol != "socks5") return false
+        if (profile.host.isBlank() || profile.port !in 1..65535) return false
+        var control: java.net.Socket? = null
+        var udp: java.net.DatagramSocket? = null
+        return try {
+            control = java.net.Socket().apply {
+                connect(java.net.InetSocketAddress(profile.host, profile.port), timeoutMs)
+                soTimeout = timeoutMs
+            }
+            val input = java.io.DataInputStream(java.io.BufferedInputStream(control.getInputStream()))
+            val output = java.io.DataOutputStream(java.io.BufferedOutputStream(control.getOutputStream()))
+
+            val hasAuth = profile.username.isNotEmpty() || profile.password.isNotEmpty()
+            val methods = if (hasAuth) byteArrayOf(2, 0) else byteArrayOf(0)
+            output.write(byteArrayOf(5, methods.size.toByte()) + methods)
+            output.flush()
+            val ver = input.readUnsignedByte()
+            val chosen = input.readUnsignedByte()
+            if (ver != 5 || chosen == 0xff) return false
+            if (chosen == 2) {
+                val u = profile.username.toByteArray(Charsets.UTF_8)
+                val p = profile.password.toByteArray(Charsets.UTF_8)
+                if (u.isEmpty() || u.size > 255 || p.size > 255) return false
+                output.writeByte(1)
+                output.writeByte(u.size)
+                output.write(u)
+                output.writeByte(p.size)
+                output.write(p)
+                output.flush()
+                if (input.readUnsignedByte() != 1 || input.readUnsignedByte() != 0) return false
+            } else if (chosen != 0) {
+                return false
+            }
+
+            // Send RFC 1928 UDP ASSOCIATE (CMD = 0x03) with 0.0.0.0:0.
+            output.write(byteArrayOf(5, 3, 0, 1, 0, 0, 0, 0, 0, 0))
+            output.flush()
+
+            val header = ByteArray(4)
+            input.readFully(header)
+            if ((header[0].toInt() and 0xff) != 5 || (header[1].toInt() and 0xff) != 0) return false
+            val relayHost = when (header[3].toInt() and 0xff) {
+                1 -> {
+                    val raw = ByteArray(4).also(input::readFully)
+                    val addr = java.net.InetAddress.getByAddress(raw)
+                    if (addr.isAnyLocalAddress) profile.host else addr.hostAddress.orEmpty()
+                }
+                3 -> {
+                    val len = input.readUnsignedByte()
+                    String(ByteArray(len).also(input::readFully), Charsets.US_ASCII)
+                }
+                4 -> {
+                    val raw = ByteArray(16).also(input::readFully)
+                    val addr = java.net.InetAddress.getByAddress(raw)
+                    if (addr.isAnyLocalAddress) profile.host else addr.hostAddress.orEmpty()
+                }
+                else -> return false
+            }
+            val relayPort = input.readUnsignedShort()
+            if (relayHost.isBlank() || relayPort !in 1..65535) return false
+
+            // Confirm real UDP datagram round-trip through the SOCKS5 UDP relay using a DNS query to 1.1.1.1:53.
+            val txIdHi = 0x4b.toByte()
+            val txIdLo = 0x55.toByte()
+            val dnsQuery = byteArrayOf(
+                txIdHi, txIdLo, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x0a, 'c'.code.toByte(), 'l'.code.toByte(), 'o'.code.toByte(), 'u'.code.toByte(),
+                'd'.code.toByte(), 'f'.code.toByte(), 'l'.code.toByte(), 'a'.code.toByte(),
+                'r'.code.toByte(), 'e'.code.toByte(), 0x03, 'c'.code.toByte(), 'o'.code.toByte(),
+                'm'.code.toByte(), 0x00, 0x00, 0x01, 0x00, 0x01,
+            )
+            // SOCKS5 UDP request header: RSV(2)=0x0000, FRAG(1)=0x00, ATYP(1)=0x01 (IPv4), DST=1.1.1.1:53
+            val socksUdpPacket = byteArrayOf(0, 0, 0, 1, 1, 1, 1, 1, 0, 53) + dnsQuery
+            udp = java.net.DatagramSocket().apply { soTimeout = timeoutMs }
+            val relayEndpoint = java.net.InetSocketAddress(relayHost, relayPort)
+            udp.send(java.net.DatagramPacket(socksUdpPacket, socksUdpPacket.size, relayEndpoint))
+
+            val responseBuf = ByteArray(512)
+            val responsePacket = java.net.DatagramPacket(responseBuf, responseBuf.size)
+            udp.receive(responsePacket)
+            val len = responsePacket.length
+            if (len < 12 || responseBuf[0] != 0.toByte() || responseBuf[1] != 0.toByte()) return false
+            val payloadOffset = when (responseBuf[3].toInt() and 0xff) {
+                1 -> 10
+                3 -> 7 + (responseBuf[4].toInt() and 0xff)
+                4 -> 22
+                else -> return false
+            }
+            len >= payloadOffset + 2 &&
+                responseBuf[payloadOffset] == txIdHi &&
+                responseBuf[payloadOffset + 1] == txIdLo
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { udp?.close() }
+            runCatching { control?.close() }
+        }
     }
 }

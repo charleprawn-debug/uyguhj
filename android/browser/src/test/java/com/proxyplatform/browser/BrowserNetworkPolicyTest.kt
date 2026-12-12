@@ -60,6 +60,20 @@ class BrowserNetworkPolicyTest {
         assertTrue(prefs.getValue("media.peerconnection.ice.obfuscate_host_addresses"))
     }
 
+    @Test fun udpSupportedProxyModeEnablesProxiedIceWhileRemainingFailClosed() {
+        val prefs = BrowserNetworkPolicy.preferences("profile", udpProxySupported = true)
+        assertEquals(true, prefs["media.peerconnection.enabled"])
+        assertEquals(true, prefs["media.peerconnection.ice.proxy_only"])
+        assertEquals(true, prefs["media.peerconnection.ice.proxy_only_if_behind_proxy"])
+        assertEquals(true, prefs["media.peerconnection.ice.no_host"])
+        assertEquals(true, prefs["media.peerconnection.ice.tcp"])
+        assertEquals(false, prefs["media.peerconnection.ice.relay_only"])
+        assertEquals(false, prefs["media.peerconnection.ice.loopback"])
+        assertEquals(false, prefs["network.http.http3.enable"])
+        assertEquals(false, prefs["network.proxy.failover_direct"])
+        assertEquals(false, prefs["network.proxy.allow_bypass"])
+    }
+
     @Test fun speculativeTrafficIsDisabledInEveryMode() {
         for (mode in listOf("direct", "profile", "vpn", "advanced", "")) {
             val prefs = BrowserNetworkPolicy.preferences(mode)

@@ -88,6 +88,7 @@ private const val EXTRA_PROXY_PROTOCOL = "kun.browser.proxy_protocol"
 private const val EXTRA_PROXY_HOST = "kun.browser.proxy_host"
 private const val EXTRA_PROXY_USERNAME = "kun.browser.proxy_username"
 private const val EXTRA_PROXY_PASSWORD = "kun.browser.proxy_password"
+private const val EXTRA_PROXY_UDP_SUPPORTED = "kun.browser.proxy_udp_supported"
 private const val EXTRA_PROFILE_NAME = "kun.browser.profile_name"
 internal const val EXTRA_PROFILE_ID = "kun.browser.profile_id"
 internal const val EXTRA_FINGERPRINT_JSON = "kun.browser.fingerprint_json"
@@ -114,13 +115,14 @@ internal data class BrowserLaunchConfig(
     val latitude: String,
     val longitude: String,
     val fingerprintJson: String = "",
+    val proxyUdpSupported: Boolean = false,
 ) {
     val connectionReady: Boolean
         get() = mode == "direct" ||
             (mode in setOf("vpn", "advanced") && localPort in 1024..65535) ||
             (mode == "profile" && proxyHost.isNotBlank() && localPort in 1..65535 && proxyProtocol in setOf("http", "socks5"))
 
-    fun signature(): String = "$mode|$localPort|$proxyProtocol|$proxyHost|$proxyUsername|$proxyPassword|$language|$timeZone|$profileId|$locationMode|$latitude|$longitude|$fingerprintJson"
+    fun signature(): String = "$mode|$localPort|$proxyProtocol|$proxyHost|$proxyUsername|$proxyPassword|$language|$timeZone|$profileId|$locationMode|$latitude|$longitude|$fingerprintJson|$proxyUdpSupported"
 
     fun parsedFingerprint(): ProfileFingerprint? =
         fingerprintJson.takeIf(String::isNotBlank)?.let { raw ->
@@ -145,6 +147,7 @@ internal data class BrowserLaunchConfig(
             latitude = intent?.getStringExtra(EXTRA_LATITUDE).orEmpty(),
             longitude = intent?.getStringExtra(EXTRA_LONGITUDE).orEmpty(),
             fingerprintJson = intent?.getStringExtra(EXTRA_FINGERPRINT_JSON).orEmpty(),
+            proxyUdpSupported = intent?.getBooleanExtra(EXTRA_PROXY_UDP_SUPPORTED, false) ?: false,
         )
     }
 }
@@ -181,6 +184,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
     var connectionReady by mutableStateOf(false)
         private set
     var directConnection by mutableStateOf(false)
+        private set
+    var udpProxyActive by mutableStateOf(false)
         private set
     var connectionLabel by mutableStateOf("افتح المتصفح من KUN بعد تشغيل الاتصال")
         private set
@@ -232,11 +237,12 @@ internal class BrowserController(private var activity: BrowserActivity) {
         socks5Bridge = null
         connectionReady = config.connectionReady
         directConnection = config.mode == "direct"
+        udpProxyActive = config.mode == "profile" && config.proxyProtocol == "socks5" && config.proxyUdpSupported
         connectionLabel = when (config.mode) {
             "vpn" -> "اتصال KUN VPN"
             "advanced" -> "بروكسي KUN المحلي"
             "direct" -> "اتصال مباشر • بدون بروكسي"
-            "profile" -> "ملف: ${config.profileName} • ${config.proxyProtocol.uppercase()}"
+            "profile" -> if (udpProxyActive) "ملف: ${config.profileName} • SOCKS5 (TCP+UDP)" else "ملف: ${config.profileName} • ${config.proxyProtocol.uppercase()}"
             else -> "اختر ملفًا لبدء التصفح"
         }
         languageLabel = config.language
@@ -262,7 +268,13 @@ internal class BrowserController(private var activity: BrowserActivity) {
             // No page, including popups, may navigate before document_start scripts are registered.
             connectionReady = false
             val socks5BridgePort = if (config.connectionReady && config.mode == "profile" && config.proxyProtocol == "socks5") {
-                Socks5ProxyBridge(config.proxyHost, config.localPort, config.proxyUsername, config.proxyPassword)
+                Socks5ProxyBridge(
+                    config.proxyHost,
+                    config.localPort,
+                    config.proxyUsername,
+                    config.proxyPassword,
+                    udpEnabled = config.proxyUdpSupported,
+                )
                     .also { socks5Bridge = it }
                     .start()
             } else 0
@@ -1036,7 +1048,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 "  security.mixed_content.block_active_content: true",
                 "  signon.rememberSignons: false",
             ) + BrowserNetworkPolicy.proxyPreferences(proxyPrefs).map { "  $it" } +
-                BrowserNetworkPolicy.preferences(config.mode).map { (name, value) -> "  $name: $value" }
+                BrowserNetworkPolicy.preferences(config.mode, udpProxySupported = config.proxyUdpSupported && config.proxyProtocol == "socks5")
+                    .map { (name, value) -> "  $name: $value" }
         ).joinToString("\n", postfix = "\n")
         file.writeText(yaml)
         return file

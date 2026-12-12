@@ -184,6 +184,7 @@ class BrowserHomeActivity : ComponentActivity() {
             putExtra("kun.browser.longitude", longitude)
             putExtra("kun.browser.profile_name", profile.name)
             putExtra("kun.browser.profile_id", profile.id)
+            putExtra("kun.browser.proxy_udp_supported", profile.udpSupported)
             putExtra(EXTRA_FINGERPRINT_JSON, profile.resolvedFingerprint.toJson().toString())
         }
         lastOpenedProfileId = profile.id
@@ -337,7 +338,11 @@ private fun BrowserPortalApp(
             profile.host.isNotBlank() &&
             profile.port in 1..65535 &&
             (profile.timeZoneMode == "auto" || profile.languageMode == "auto" || profile.locationMode == "auto")
-        if (!needsRestore && !needsAutoGeoSync) {
+        val needsUdpCheck = profile.proxyId != "direct" &&
+            profile.protocol == "socks5" &&
+            profile.host.isNotBlank() &&
+            profile.port in 1..65535
+        if (!needsRestore && !needsAutoGeoSync && !needsUdpCheck) {
             onOpen(profile)
             return
         }
@@ -345,7 +350,7 @@ private fun BrowserPortalApp(
         launchOverlayMessage = if (needsRestore) {
             "جارٍ استعادة الكوكيز والبيانات ومزامنة البروكسي لملف «${profile.name}»…"
         } else {
-            "جارٍ فحص البروكسي ومزامنة المنطقة الزمنية لملف «${profile.name}»…"
+            "جارٍ فحص البروكسي ودعم UDP ومزامنة المنطقة الزمنية لملف «${profile.name}»…"
         }
         val proceed: () -> Unit = {
             scope.launch {
@@ -356,12 +361,13 @@ private fun BrowserPortalApp(
                         } else {
                             profile
                         }
+                        var changed = false
                         if (needsAutoGeoSync) {
                             val liveGeo = runCatching {
                                 ProxyGeoProbe.detect(ready, connectTimeoutMs = 5_000, readTimeoutMs = 6_000)
                             }.getOrNull()
                             if (liveGeo != null) {
-                                val updatedGeo = ready.copy(
+                                ready = ready.copy(
                                     detectedCountry = liveGeo.country,
                                     detectedCountryCode = liveGeo.countryCode,
                                     detectedLocale = liveGeo.suggestedLanguage,
@@ -369,10 +375,19 @@ private fun BrowserPortalApp(
                                     detectedLatitude = liveGeo.latitude.toString(),
                                     detectedLongitude = liveGeo.longitude.toString(),
                                 )
-                                store.save(updatedGeo)
-                                ready = updatedGeo
+                                changed = true
                             }
                         }
+                        if (needsUdpCheck) {
+                            val udpOk = runCatching {
+                                ProxyUdpProbe.supportsUdp(ready, timeoutMs = 3_500)
+                            }.getOrDefault(false)
+                            if (ready.udpSupported != udpOk) {
+                                ready = ready.copy(udpSupported = udpOk)
+                                changed = true
+                            }
+                        }
+                        if (changed) store.save(ready)
                         ready
                     }
                 }

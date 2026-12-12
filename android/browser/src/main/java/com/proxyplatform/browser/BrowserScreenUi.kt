@@ -366,9 +366,14 @@ internal fun BrowserScreen(controller: BrowserController) {
                         }
                         Text("تُطبَّق البصمة على مستوى محرك Gecko الأصلي (HTTP، DOM، الإطارات، WebGL، والـ Workers) وتبقى مطابقة تمامًا على جميع أجهزتك.",
                             color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                        Text(if (controller.directConnection)
-                            "WebRTC مباشر مع حجب مرشّحات الشبكة المحلية. قد تكشف اتصالات STUN/TURN عنوانك العام."
-                        else "WebRTC معطّل من محرك Gecko لمنع تجاوز البروكسي. المكالمات التي تعتمد عليه لن تعمل في هذا الوضع.",
+                        Text(when {
+                            controller.directConnection ->
+                                "WebRTC مباشر مع حجب مرشّحات الشبكة المحلية. قد تكشف اتصالات STUN/TURN عنوانك العام."
+                            controller.udpProxyActive ->
+                                "البروكسي يدعم UDP (SOCKS5 UDP ASSOCIATE) · يتم تمرير اتصال WebRTC عبر البروكسي بأمان مع حجب عنوانك المحلي."
+                            else ->
+                                "بروكسي TCP فقط · WebRTC مقيّد عبر البروكسي لمنع أي تسريب لعنوان IP الحقيقي."
+                        },
                             color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                         Text(if (controller.directConnection)
                             "هذا اتصال مباشر بلا بروكسي؛ قد يظهر عنوان اتصالك العام للمواقع."
