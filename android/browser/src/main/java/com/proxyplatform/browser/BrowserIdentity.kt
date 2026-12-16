@@ -23,6 +23,7 @@ internal data class ProfileFingerprint(
     val height: Int = 0,
     val pixelRatio: Double = 0.0,
     val platform: String = "Linux armv8l",
+    val hardwareConcurrency: Int = 8,
     val networkType: String = "cellular",
     val webrtcMode: String = "proxy",
 ) {
@@ -34,6 +35,9 @@ internal data class ProfileFingerprint(
             width in 240..1440 &&
             height in 320..3200 &&
             pixelRatio in 1.0..5.0
+
+    val normalizedHardwareConcurrency: Int
+        get() = hardwareConcurrency.takeIf { it in 2..16 } ?: 8
 
     val normalizedNetworkType: String
         get() = networkType.lowercase().takeIf { it in setOf("cellular", "wifi", "auto") } ?: "cellular"
@@ -53,6 +57,7 @@ internal data class ProfileFingerprint(
         .put("height", height)
         .put("pixelRatio", pixelRatio)
         .put("platform", platform)
+        .put("hardwareConcurrency", normalizedHardwareConcurrency)
         .put("networkType", normalizedNetworkType)
         .put("webrtcMode", normalizedWebrtcMode)
 
@@ -71,6 +76,7 @@ internal data class ProfileFingerprint(
                 height = json.optInt("height", 0),
                 pixelRatio = json.optDouble("pixelRatio", 0.0).takeIf { it.isFinite() } ?: 0.0,
                 platform = json.optString("platform", "Linux armv8l").ifBlank { "Linux armv8l" },
+                hardwareConcurrency = json.optInt("hardwareConcurrency", 8).takeIf { it in 2..16 } ?: 8,
                 networkType = json.optString("networkType", "cellular").lowercase()
                     .takeIf { it in setOf("cellular", "wifi", "auto") } ?: "cellular",
                 webrtcMode = json.optString("webrtcMode", "proxy").lowercase()
@@ -94,17 +100,22 @@ internal data class BrowserIdentity(
     val width: Int,
     val height: Int,
     val pixelRatio: Double,
+    val hardwareConcurrency: Int = 8,
 ) {
     val appVersion: String get() = userAgent.removePrefix("Mozilla/")
     val firefoxAppVersion: String get() = "5.0 (${userAgent.substringAfter('(').substringBefore(';')})"
     val platform: String get() = "Linux armv8l"
     val canvasNoiseSeed: Int get() = seed.substring(0, 8).toLong(16).toInt()
     val webglNoiseSeed: Int get() = seed.substring(8, 16).toLong(16).toInt()
+    val audioNoiseSeed: Int get() = seed.substring(16, 24).toLong(16).toInt()
+    val rectNoiseSeed: Int get() = seed.substring(24, 32).toLong(16).toInt()
+    val mediaDeviceSeed: Int get() = seed.substring(32, 40).toLong(16).toInt()
 
     fun toProfileFingerprint(
         devicePresetId: String = "auto",
         deviceLabel: String = "",
         networkType: String = "cellular",
+        webrtcMode: String = "proxy",
     ): ProfileFingerprint =
         ProfileFingerprint(
             version = VERSION,
@@ -118,7 +129,9 @@ internal data class BrowserIdentity(
             height = height,
             pixelRatio = pixelRatio,
             platform = platform,
+            hardwareConcurrency = hardwareConcurrency,
             networkType = networkType,
+            webrtcMode = webrtcMode,
         )
 
     companion object {
@@ -137,6 +150,7 @@ internal data class BrowserIdentity(
             val width: Int,
             val height: Int,
             val ratio: Double,
+            val cores: Int = 8,
         ) {
             val userAgent: String
                 get() = "Mozilla/5.0 (Android $android; Mobile; rv:$GECKO_MAJOR.0) Gecko/$GECKO_MAJOR.0 Firefox/$GECKO_MAJOR.0"
@@ -144,12 +158,12 @@ internal data class BrowserIdentity(
 
         // Preserve exact ordering of the first 6 entries so existing profileId derivations never shift.
         val presets: List<DevicePreset> = listOf(
-            DevicePreset("pixel-7", "Pixel 7 · Android 13", 13, "Pixel 7", "TQ3A.230805.001", "ARM", "Mali-G710", 412, 915, 2.625),
-            DevicePreset("pixel-8", "Pixel 8 · Android 14", 14, "Pixel 8", "UP1A.231005.007", "ARM", "Mali-G715", 412, 915, 2.625),
-            DevicePreset("galaxy-s23-ultra", "Galaxy S23 Ultra · Android 13", 13, "SM-S918B", "TP1A.220624.014", "Qualcomm", "Adreno (TM) 740", 384, 824, 3.75),
-            DevicePreset("galaxy-s22", "Galaxy S22 · Android 12", 12, "SM-S901B", "SP1A.210812.016", "Samsung", "Samsung Xclipse 920", 360, 780, 3.0),
-            DevicePreset("oneplus-11", "OnePlus 11 · Android 13", 13, "CPH2449", "TP1A.220905.001", "Qualcomm", "Adreno (TM) 740", 412, 919, 3.5),
-            DevicePreset("pixel-6", "Pixel 6 · Android 12", 12, "Pixel 6", "SQ3A.220705.003", "ARM", "Mali-G78", 412, 915, 2.625),
+            DevicePreset("pixel-7", "Pixel 7 · Android 13", 13, "Pixel 7", "TQ3A.230805.001", "ARM", "Mali-G710", 412, 915, 2.625, 8),
+            DevicePreset("pixel-8", "Pixel 8 · Android 14", 14, "Pixel 8", "UP1A.231005.007", "ARM", "Mali-G715", 412, 915, 2.625, 9),
+            DevicePreset("galaxy-s23-ultra", "Galaxy S23 Ultra · Android 13", 13, "SM-S918B", "TP1A.220624.014", "Qualcomm", "Adreno (TM) 740", 384, 824, 3.75, 8),
+            DevicePreset("galaxy-s22", "Galaxy S22 · Android 12", 12, "SM-S901B", "SP1A.210812.016", "Samsung", "Samsung Xclipse 920", 360, 780, 3.0, 8),
+            DevicePreset("oneplus-11", "OnePlus 11 · Android 13", 13, "CPH2449", "TP1A.220905.001", "Qualcomm", "Adreno (TM) 740", 412, 919, 3.5, 8),
+            DevicePreset("pixel-6", "Pixel 6 · Android 12", 12, "Pixel 6", "SQ3A.220705.003", "ARM", "Mali-G78", 412, 915, 2.625, 8),
         )
 
         fun derive(profileId: String): BrowserIdentity {
@@ -161,7 +175,7 @@ internal data class BrowserIdentity(
                 // A UA is a compatibility identifier, not a per-profile tracking ID.
                 // Use Firefox Android syntax; do not claim Chromium or expose model/build.
                 device.userAgent,
-                device.vendor, device.renderer, device.width, device.height, device.ratio,
+                device.vendor, device.renderer, device.width, device.height, device.ratio, device.cores,
             )
         }
 
@@ -176,6 +190,7 @@ internal data class BrowserIdentity(
                     width = fingerprint.width,
                     height = fingerprint.height,
                     pixelRatio = fingerprint.pixelRatio,
+                    hardwareConcurrency = fingerprint.normalizedHardwareConcurrency,
                 )
             }
             val preset = fingerprint?.devicePresetId?.let { id -> presets.firstOrNull { it.id == id } }
@@ -190,6 +205,7 @@ internal data class BrowserIdentity(
                     width = preset.width,
                     height = preset.height,
                     pixelRatio = preset.ratio,
+                    hardwareConcurrency = preset.cores,
                 )
             }
             return derive(profileId)
@@ -219,6 +235,7 @@ internal data class BrowserIdentity(
                 height = preset.height,
                 pixelRatio = preset.ratio,
                 platform = "Linux armv8l",
+                hardwareConcurrency = preset.cores,
                 networkType = networkType,
                 webrtcMode = webrtcMode,
             )

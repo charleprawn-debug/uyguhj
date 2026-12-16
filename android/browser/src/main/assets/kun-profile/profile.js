@@ -173,7 +173,123 @@
     }
   }
 
-  // 3. Network Information API alignment (cellular 4G/5G vs wifi)
+  // 3. Hardware Concurrency alignment (matches selected device preset)
+  const hwCores = typeof cfg.hardwareConcurrency === "number" ? (cfg.hardwareConcurrency | 0) : 0;
+  if (hwCores >= 2 && hwCores <= 16) {
+    const navProto = page.Navigator && page.Navigator.prototype;
+    if (navProto) {
+      defineGetter(navProto, "hardwareConcurrency", () => hwCores);
+    }
+  }
+
+  // 4. Deterministic Per-Profile AudioBuffer Noise (getChannelData)
+  const audioSeed = typeof cfg.audioNoiseSeed === "number" ? (cfg.audioNoiseSeed | 0) : 0;
+  if (audioSeed !== 0) {
+    const audioBufProto = page.AudioBuffer && page.AudioBuffer.prototype;
+    const origGetChannelData = audioBufProto && audioBufProto.getChannelData;
+    if (audioBufProto && typeof origGetChannelData === "function") {
+      const perturbedBuffers = new WeakSet();
+      defineMethod(audioBufProto, "getChannelData", function (channel) {
+        const samples = origGetChannelData.apply(this, arguments);
+        try {
+          if (samples && typeof samples.length === "number" && samples.length >= 128 && !perturbedBuffers.has(samples)) {
+            let hasSignal = false;
+            for (let i = 0; i < samples.length; i += 17) {
+              if (samples[i] !== 0) { hasSignal = true; break; }
+            }
+            if (hasSignal) {
+              const rng = mulberry32((audioSeed ^ Math.imul((channel | 0) + 1, 2654435761) ^ samples.length) >>> 0);
+              const count = Math.min(8, samples.length);
+              for (let k = 0; k < count; k++) {
+                const idx = Math.floor(rng() * samples.length);
+                const val = samples[idx];
+                if (val !== 0 && Number.isFinite(val)) {
+                  const delta = (rng() < 0.5 ? -1 : 1) * 1e-7;
+                  samples[idx] = val + delta;
+                }
+              }
+              perturbedBuffers.add(samples);
+            }
+          }
+        } catch (_) {}
+        return samples;
+      });
+    }
+  }
+
+  // 5. Deterministic Per-Profile ClientRects Sub-Pixel Offset (getBoundingClientRect)
+  const rectSeed = typeof cfg.rectNoiseSeed === "number" ? (cfg.rectNoiseSeed | 0) : 0;
+  if (rectSeed !== 0) {
+    const elemProto = page.Element && page.Element.prototype;
+    const origGetBCR = elemProto && elemProto.getBoundingClientRect;
+    if (elemProto && typeof origGetBCR === "function") {
+      const rectRng = mulberry32(rectSeed >>> 0);
+      const dx = (rectRng() - 0.5) * 2e-5; // +-0.00001 px, imperceptible visually
+      const dy = (rectRng() - 0.5) * 2e-5;
+      defineMethod(elemProto, "getBoundingClientRect", function () {
+        const rect = origGetBCR.apply(this, arguments);
+        try {
+          if (rect && rect.width > 0 && rect.height > 0 && typeof page.DOMRect === "function") {
+            return new page.DOMRect(rect.x + dx, rect.y + dy, rect.width, rect.height);
+          }
+        } catch (_) {}
+        return rect;
+      });
+    }
+  }
+
+  // 6. Per-Profile MediaDevices ID Isolation (enumerateDevices)
+  const mediaSeed = typeof cfg.mediaDeviceSeed === "number" ? (cfg.mediaDeviceSeed | 0) : 0;
+  if (mediaSeed !== 0) {
+    const mdProto = page.MediaDevices && page.MediaDevices.prototype;
+    const origEnumerate = mdProto && mdProto.enumerateDevices;
+    if (mdProto && typeof origEnumerate === "function") {
+      const deriveHexId = (input, salt) => {
+        let h = (mediaSeed ^ salt) >>> 0;
+        for (let i = 0; i < input.length; i++) {
+          h = Math.imul(h ^ input.charCodeAt(i), 2654435761) >>> 0;
+        }
+        const rng = mulberry32(h);
+        let out = "";
+        for (let i = 0; i < 8; i++) {
+          out += ((rng() * 0x100000000) >>> 0).toString(16).padStart(8, "0");
+        }
+        return out;
+      };
+      defineMethod(mdProto, "enumerateDevices", function () {
+        const promise = origEnumerate.apply(this, arguments);
+        if (!promise || typeof promise.then !== "function") return promise;
+        const mapDevices = (devices) => {
+          if (!Array.isArray(devices)) return devices;
+          const out = new page.Array();
+          for (let i = 0; i < devices.length; i++) {
+            const dev = devices[i];
+            if (!dev) continue;
+            const kind = typeof dev.kind === "string" ? dev.kind : "";
+            const label = typeof dev.label === "string" ? dev.label : "";
+            const rawId = typeof dev.deviceId === "string" ? dev.deviceId : "";
+            const rawGroup = typeof dev.groupId === "string" ? dev.groupId : "";
+            const entry = new page.Object();
+            entry.deviceId = rawId ? deriveHexId(rawId + ":" + kind + ":" + i, 0x11223344) : "";
+            entry.groupId = rawGroup ? deriveHexId(rawGroup + ":" + kind, 0x55667788) : "";
+            entry.kind = kind;
+            entry.label = label;
+            out.push(entry);
+          }
+          return out;
+        };
+        if (typeof page.Promise !== "function") return promise.then(mapDevices);
+        return new page.Promise(exportNative((resolve, reject) => {
+          promise.then(
+            (devices) => resolve(mapDevices(devices)),
+            (err) => reject(err),
+          );
+        }, "executor"));
+      });
+    }
+  }
+
+  // 7. Network Information API alignment (cellular 4G/5G vs wifi)
   const netType = typeof cfg.networkType === "string" ? cfg.networkType.toLowerCase() : "auto";
   if (netType === "cellular" || netType === "wifi") {
     const netRng = mulberry32((canvasSeed ^ 0x4e455431) >>> 0);

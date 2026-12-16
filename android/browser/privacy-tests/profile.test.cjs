@@ -17,6 +17,27 @@ function realm(override = {}) {
   class Navigator {
     get userAgent() { return "native UA"; }
     get platform() { return "native platform"; }
+    get hardwareConcurrency() {
+      if (!(this instanceof Navigator)) throw new TypeError("Illegal invocation");
+      return 4;
+    }
+  }
+  class DOMRect {
+    constructor(x, y, width, height) {
+      this.x = x; this.y = y; this.width = width; this.height = height;
+      this.left = x; this.top = y; this.right = x + width; this.bottom = y + height;
+    }
+  }
+  class Element {
+    getBoundingClientRect() { return new DOMRect(10, 20, 120, 40); }
+  }
+  class MediaDevices {
+    async enumerateDevices() {
+      return [
+        { deviceId: "hw-mic-1", groupId: "hw-grp-1", kind: "audioinput", label: "" },
+        { deviceId: "hw-cam-1", groupId: "hw-grp-2", kind: "videoinput", label: "" },
+      ];
+    }
   }
   class Screen { get width() { return 393; } get height() { return 873; } }
   class NetworkInformation {
@@ -74,8 +95,9 @@ function realm(override = {}) {
     Navigator, Screen, NetworkInformation, navigator: navInstance,
     WebGLRenderingContext: WebGL, WebGL2RenderingContext: WebGL,
     CanvasRenderingContext2D, HTMLCanvasElement,
-    AudioBuffer, BaseAudioContext, Geolocation, RTCPeerConnection,
-    Object, TypeError, devicePixelRatio: 2.75,
+    AudioBuffer, BaseAudioContext, Element, DOMRect, MediaDevices,
+    Geolocation, RTCPeerConnection,
+    Object, Array, Promise, TypeError, devicePixelRatio: 2.75,
   };
   const originals = {
     nav: Object.getOwnPropertyDescriptor(Navigator.prototype, "userAgent").get,
@@ -165,7 +187,58 @@ test("navigator.connection.type reports cellular for 4G/5G proxies, throws on in
   assert.equal(autoPage.navigator.connection.type, "wifi");
 });
 
-test("audio and oscillator methods are not replaced or perturbed", () => {
+test("hardwareConcurrency matches device preset and rejects invalid receiver", () => {
+  const { page } = realm({ hardwareConcurrency: 9 });
+  assert.equal(new page.Navigator().hardwareConcurrency, 9);
+  const desc = Object.getOwnPropertyDescriptor(page.Navigator.prototype, "hardwareConcurrency");
+  assert.equal(desc.get.name, "get hardwareConcurrency");
+  assert.throws(() => desc.get.call({}), TypeError);
+});
+
+test("AudioBuffer noise is deterministic per profile, distinct across profiles, and skips silent buffers", () => {
+  const { page: pageA } = realm({ audioNoiseSeed: 12345 });
+  const { page: pageB } = realm({ audioNoiseSeed: 67890 });
+  const mkBuf = (Page, fillVal) => {
+    const b = new Page.AudioBuffer();
+    b.samples = new Float32Array(256).fill(fillVal);
+    return b;
+  };
+  const a1 = Array.from(mkBuf(pageA, 0.5).getChannelData(0));
+  const a2 = Array.from(mkBuf(pageA, 0.5).getChannelData(0));
+  const b1 = Array.from(mkBuf(pageB, 0.5).getChannelData(0));
+  assert.deepEqual(a1, a2, "Same profile must produce identical AudioBuffer output");
+  assert.notDeepEqual(a1, b1, "Different profiles must produce distinct AudioBuffer output");
+
+  const silent = Array.from(mkBuf(pageA, 0).getChannelData(0));
+  assert.ok(silent.every(v => v === 0), "Silent AudioBuffer must remain untouched");
+});
+
+test("Element.getBoundingClientRect applies deterministic sub-pixel offset while preserving geometry", () => {
+  const { page: pageA } = realm({ rectNoiseSeed: 112233 });
+  const { page: pageB } = realm({ rectNoiseSeed: 998877 });
+  const rA1 = new pageA.Element().getBoundingClientRect();
+  const rA2 = new pageA.Element().getBoundingClientRect();
+  const rB1 = new pageB.Element().getBoundingClientRect();
+  assert.equal(rA1.x, rA2.x);
+  assert.notEqual(rA1.x, rB1.x);
+  assert.equal(rA1.right, rA1.left + rA1.width);
+  assert.equal(rA1.bottom, rA1.top + rA1.height);
+});
+
+test("MediaDevices.enumerateDevices isolates deviceId and groupId deterministically per profile", async () => {
+  const { page: pageA } = realm({ mediaDeviceSeed: 334455 });
+  const { page: pageB } = realm({ mediaDeviceSeed: 778899 });
+  const devA1 = await new pageA.MediaDevices().enumerateDevices();
+  const devA2 = await new pageA.MediaDevices().enumerateDevices();
+  const devB1 = await new pageB.MediaDevices().enumerateDevices();
+  assert.equal(devA1.length, 2);
+  assert.equal(devA1[0].deviceId, devA2[0].deviceId);
+  assert.notEqual(devA1[0].deviceId, devB1[0].deviceId);
+  assert.notEqual(devA1[0].deviceId, "hw-mic-1");
+  assert.equal(devA1[0].deviceId.length, 64);
+});
+
+test("oscillator methods remain native when audioNoiseSeed is unset", () => {
   const { page, originals } = realm({ locationEnabled: true, locationMode: "off" });
   assert.equal(page.AudioBuffer.prototype.getChannelData, originals.audio);
   assert.equal(page.BaseAudioContext.prototype.createOscillator, originals.oscillator);

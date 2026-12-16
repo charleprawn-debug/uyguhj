@@ -329,17 +329,46 @@ private fun BrowserPortalApp(
         val dir = BrowserCloudSync.profileDirectory(context, profile.id)
         val hasLocalState = java.io.File(dir, "cookies.sqlite").exists() || java.io.File(dir, "privacy-identity-v2.properties").exists()
         val needsRestore = profile.needsCloudDownload || (profile.stateRevision > 0L && !hasLocalState)
-        if (!needsRestore) {
+        val needsAutoProbe = profile.proxyId != "direct" &&
+            profile.detectedTimeZone.isBlank() &&
+            profile.host.isNotBlank() &&
+            profile.port in 1..65535
+        if (!needsRestore && !needsAutoProbe) {
             onOpen(profile)
             return
         }
         val owner = api.email
-        launchOverlayMessage = "جارٍ استعادة الكوكيز والبيانات والبصمة لملف «${profile.name}» من السحابة…"
+        launchOverlayMessage = if (needsRestore) {
+            "جارٍ استعادة الكوكيز والبيانات والبصمة لملف «${profile.name}» من السحابة…"
+        } else {
+            "جارٍ فحص البروكسي ومطابقة المنطقة الزمنية واللغة لملف «${profile.name}» تلقائيًا…"
+        }
         onStopEngine {
             scope.launch {
                 val result = runCatching {
                     withContext(Dispatchers.IO) {
-                        BrowserCloudSync.prepareProfileForLaunch(context, api, store, profile)
+                        var ready = if (needsRestore) {
+                            BrowserCloudSync.prepareProfileForLaunch(context, api, store, profile)
+                        } else {
+                            profile
+                        }
+                        if (ready.proxyId != "direct" && ready.detectedTimeZone.isBlank() &&
+                            ready.host.isNotBlank() && ready.port in 1..65535
+                        ) {
+                            val geo = ProxyGeoProbe.detect(ready)
+                            ready = ready.copy(
+                                detectedCountry = geo.country,
+                                detectedCountryCode = geo.countryCode,
+                                detectedLocale = BrowserEnvironment.proxyAcceptLanguages(geo.countryCode),
+                                detectedTimeZone = geo.timeZone,
+                                detectedLatitude = geo.latitude.toString(),
+                                detectedLongitude = geo.longitude.toString(),
+                                updatedAt = System.currentTimeMillis(),
+                            )
+                            store.save(ready)
+                            runCatching { api.upsertBrowserProfile(ready) }
+                        }
+                        ready
                     }
                 }
                 if (!api.isSignedIn || api.email != owner) {
@@ -351,7 +380,11 @@ private fun BrowserPortalApp(
                     replaceProfilesUi(store.load())
                     onOpen(readyProfile)
                 }.onFailure {
-                    notice = "تعذرت استعادة النسخة السحابية لملف ${profile.name}: ${it.message ?: "خطأ في الاتصال"}."
+                    notice = if (needsRestore) {
+                        "تعذرت استعادة النسخة السحابية لملف ${profile.name}: ${it.message ?: "خطأ في الاتصال"}."
+                    } else {
+                        "تعذّر فحص البروكسي قبل الفتح لملف ${profile.name}: ${it.message ?: "تحقق من البروكسي لمنع فتح الملف بتوقيت UTC"}."
+                    }
                 }
             }
         }

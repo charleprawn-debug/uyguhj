@@ -47,8 +47,10 @@ internal object BrowserNetworkPolicy {
             "network.predictor.enabled" to false,
             "network.dns.disablePrefetch" to true,
             "network.dns.disablePrefetchFromHTTPS" to true,
+            "network.dns.disableIPv6" to !direct,
             "network.prefetch-next" to false,
             "browser.urlbar.speculativeConnect.enabled" to false,
+            "dom.battery.enabled" to false,
             // Avoid QUIC/UDP paths in modes whose transport is a TCP proxy unless UDP/public WebRTC is enabled.
             "network.http.http3.enable" to (direct || normalizedWebrtc == "public"),
         )

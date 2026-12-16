@@ -881,8 +881,12 @@ internal class BrowserController(private var activity: BrowserActivity) {
                                 .put("longitude", config.longitude.toDoubleOrNull() ?: org.json.JSONObject.NULL)
                                 .put("gpuVendor", id?.vendor.orEmpty())
                                 .put("gpuRenderer", id?.renderer.orEmpty())
+                                .put("hardwareConcurrency", id?.hardwareConcurrency ?: 8)
                                 .put("canvasNoiseSeed", id?.canvasNoiseSeed ?: 0)
                                 .put("webglNoiseSeed", id?.webglNoiseSeed ?: 0)
+                                .put("audioNoiseSeed", id?.audioNoiseSeed ?: 0)
+                                .put("rectNoiseSeed", id?.rectNoiseSeed ?: 0)
+                                .put("mediaDeviceSeed", id?.mediaDeviceSeed ?: 0)
                                 .put("networkType", resolvedNet),
                         )
                     }

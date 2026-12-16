@@ -18,6 +18,8 @@ class BrowserNetworkPolicyTest {
             assertEquals(false, prefs["network.http.http3.enable"])
             assertEquals(false, prefs["network.proxy.failover_direct"])
             assertEquals(false, prefs["network.proxy.allow_bypass"])
+            assertEquals(true, prefs["network.dns.disableIPv6"])
+            assertEquals(false, prefs["dom.battery.enabled"])
         }
     }
 
