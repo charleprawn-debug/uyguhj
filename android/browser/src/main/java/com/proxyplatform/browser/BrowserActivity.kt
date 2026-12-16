@@ -166,6 +166,8 @@ internal class BrowserTab(
     var viewGeneration by mutableStateOf(0)
     var cancelPermission: (() -> Unit)? = null
     var restorePending = false
+    var viewReady = false
+    var pendingLoadUri: String? = null
 }
 
 internal class BrowserController(private var activity: BrowserActivity) {
@@ -283,15 +285,14 @@ internal class BrowserController(private var activity: BrowserActivity) {
                         .build(),
                 )
                 .build()
-            settings.setFingerprintingProtection(true)
-            settings.setFingerprintingProtectionPrivateBrowsing(true)
-            settings.setFingerprintingProtectionOverrides(
-                BrowserEnvironment.FINGERPRINTING_PROTECTION_OVERRIDES,
-            )
-            settings.setBaselineFingerprintingProtection(true)
-            settings.setBaselineFingerprintingProtectionOverrides(
-                BrowserEnvironment.FINGERPRINTING_PROTECTION_OVERRIDES,
-            )
+            // Keep global FPP disabled like stock release Firefox for Android:
+            // Global FPP injects "Mali-G51, or similar" in ServiceWorker/Worker scopes,
+            // breaks CSS device-height queries, and raises Resistance/Blocking flags.
+            // True isolation comes from per-profile disk profiles, isolated processes,
+            // Total Cookie Protection, and native Gecko runtime prefs.
+            settings.setFingerprintingProtection(false)
+            settings.setFingerprintingProtectionPrivateBrowsing(false)
+            settings.setBaselineFingerprintingProtection(false)
             runtime = createRuntimeWithProfileLocales(settings, requestedLocales)
             configError = null
             initializePrivacyEnvironment(config)
@@ -473,9 +474,37 @@ internal class BrowserController(private var activity: BrowserActivity) {
         if (next.session.isOpen) next.session.setActive(true)
         if (next.restorePending && connectionReady) {
             next.restorePending = false
-            next.session.loadUri(next.uri)
+            loadWhenViewReady(next, next.uri)
         }
         persistLibrary()
+    }
+
+    fun onTabViewReady(tab: BrowserTab) {
+        if (!isLiveTab(tab)) return
+        tab.viewReady = true
+        val pending = tab.pendingLoadUri ?: return
+        tab.pendingLoadUri = null
+        if (connectionReady && ensureSessionOpen(tab)) {
+            tab.session.loadUri(pending)
+        }
+    }
+
+    private fun loadWhenViewReady(tab: BrowserTab, target: String) {
+        if (!ensureSessionOpen(tab)) return
+        if (tab.viewReady || target == "about:blank") {
+            tab.pendingLoadUri = null
+            tab.session.loadUri(target)
+            return
+        }
+        // Wait for GeckoView to attach and receive real non-zero layout bounds so CSS
+        // Media Queries (device-width/device-height) never evaluate against a 0-height surface.
+        tab.pendingLoadUri = target
+        mainHandler.postDelayed({
+            if (isLiveTab(tab) && tab.pendingLoadUri == target && connectionReady && ensureSessionOpen(tab)) {
+                tab.pendingLoadUri = null
+                tab.session.loadUri(target)
+            }
+        }, 250L)
     }
 
     fun closeTab(id: String) {
@@ -504,7 +533,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
         tab.errorMessage = null
         tab.uri = target
         tab.restorePending = false
-        tab.session.loadUri(target)
+        loadWhenViewReady(tab, target)
     }
 
     fun goBack() { selectedTab?.takeIf { it.session.isOpen && it.canGoBack }?.session?.goBack() }
@@ -698,6 +727,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
         if (!isLiveTab(tab)) return
         tab.cancelPermission?.invoke()
         tab.crashed = true
+        tab.viewReady = false
+        tab.pendingLoadUri = null
         tab.secureConnection = false
         tab.viewGeneration++
         tab.loading = false
@@ -708,6 +739,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
         if (!tab.session.isOpen) {
             tab.session.open(checkNotNull(runtime))
             tab.crashed = false
+            tab.viewReady = false
             tab.viewGeneration++
             tab.session.setActive(tab.id == selectedTabId)
         }
@@ -957,16 +989,22 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 "  TZ: ${yamlString(safeTimeZone)}",
                 "prefs:",
                 // Per-profile native Gecko identity: applied uniformly across HTTP headers,
-                // documents, iframes, Web Workers, and WebGL without JS page-realm tampering.
+                // documents, iframes, Dedicated/Shared/Service Workers, and WebGL in C++
+                // without JS prototype tampering on window.
+                "  privacy.fingerprintingProtection: false",
+                "  privacy.fingerprintingProtection.pbmode: false",
+                "  privacy.baselineFingerprintingProtection: false",
+                "  privacy.resistFingerprinting: false",
                 "  general.useragent.override: ${yamlString(identity.userAgent)}",
                 "  general.appversion.override: ${yamlString(identity.firefoxAppVersion)}",
                 "  general.platform.override: ${yamlString(identity.platform)}",
                 "  general.oscpu.override: ${yamlString(identity.platform)}",
+                "  webgl.enable-debug-renderer-info: true",
                 "  webgl.vendor-string-override: ${yamlString(identity.vendor)}",
                 "  webgl.renderer-string-override: ${yamlString(identity.renderer)}",
                 "  intl.accept_languages: ${yamlString(safeLanguage)}",
-                // Match standard Android mobile browser defaults: no Sec-GPC header, no desktop PDF
-                // plugin list, native Gecko 157 buildID, and native Network Information API.
+                // Match standard release Firefox for Android defaults: no Sec-GPC header, no desktop PDF
+                // plugin list, frozen release buildID (20181001000000), and native Network Information API.
                 "  privacy.globalprivacycontrol.enabled: false",
                 "  privacy.globalprivacycontrol.pbmode.enabled: false",
                 "  privacy.globalprivacycontrol.functionality.enabled: false",

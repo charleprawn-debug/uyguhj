@@ -87,6 +87,7 @@
   // CSS viewport sizes may be fractional while innerWidth is rounded to an integer.
   if (!matchMedia("(min-width: " + (innerWidth - 1) + "px)").matches ||
       !matchMedia("(max-width: " + (innerWidth + 1) + "px)").matches) fail("CSS viewport mismatch");
+  if (!matchMedia("(min-device-height: 1px)").matches) fail("CSS device-height is zero");
   if (Object.prototype.hasOwnProperty.call(window, "kunProfileEnvironment")) fail("configuration exposed");
   const result = "KUN_" + mode.toUpperCase() + "_" + (expected || "EMPTY") + "_OK";
   document.body.textContent = result;

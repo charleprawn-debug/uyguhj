@@ -6,11 +6,11 @@ import java.util.Locale
 /** Validates profile values before they are passed to Gecko or a content script. */
 internal object BrowserEnvironment {
     const val DEFAULT_TIME_ZONE = "UTC"
-    // Matches the pinned GeckoView 157.0.20260924084938 build in browser/build.gradle.kts.
-    const val GECKO_BUILD_ID = "20260924084938"
-    // Disable Gecko FPP targets that inject "Mali-G51, or similar", force constant/blank
-    // WebGL/Canvas output, expose desktop PDF plugins, freeze buildID, or hide NetworkInfo.
-    // Per-profile GPU strings and deterministic Canvas/WebGL noise are applied per profile.
+    // Standard frozen navigator.buildID shipped by all release Firefox builds since Firefox 64 (Bug 583181).
+    const val GECKO_BUILD_ID = "20181001000000"
+    // Kept as an explicit override list in case baseline protection is ever toggled; global FPP stays off
+    // so Gecko behaves like authentic release Firefox for Android without injecting "Mali-G51, or similar"
+    // in Workers/ServiceWorkers or raising CreepJS Resistance/Blocking flags.
     const val FINGERPRINTING_PROTECTION_OVERRIDES =
         "-WebGLRenderCapability,-WebGLRenderInfo,-WebGLSanitize,-CanvasRandomization,-CanvasImageExtractionPrompt,-PdfjsSpoof,-NavigatorBuildID,-NetworkConnection"
 

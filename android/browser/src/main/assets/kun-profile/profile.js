@@ -1,27 +1,50 @@
 /* global kunProfileEnvironment, exportFunction */
-/* Per-profile WebGL GPU, deterministic Canvas/WebGL noise, NetworkInformation, and Geolocation. */
+/* Per-profile deterministic Canvas/WebGL noise, NetworkInformation, and Geolocation.
+ * WebGL vendor/renderer, UA, platform, locale, and timezone are applied natively in Gecko C++
+ * so window, iframes, Dedicated/Shared Workers, and ServiceWorkerGlobalScope stay identical. */
 (() => {
   "use strict";
   const cfg = kunProfileEnvironment;
   const page = window.wrappedJSObject;
   if (!page || !cfg || cfg.version !== 1) return;
 
+  const exportNative = (fn, name) => {
+    const holder = new page.Object();
+    return exportFunction(fn, holder, { defineAs: name });
+  };
+
   const defineMethod = (target, name, fn) => {
-    if (!target || typeof target[name] !== "function") return;
-    Object.defineProperty(target, name, {
-      configurable: true,
-      writable: true,
-      value: exportFunction(fn, page),
-    });
+    if (!target) return;
+    const desc = Object.getOwnPropertyDescriptor(target, name);
+    if (!desc || typeof desc.value !== "function") return;
+    try {
+      Object.defineProperty(target, name, {
+        configurable: desc.configurable,
+        enumerable: desc.enumerable,
+        writable: desc.writable,
+        value: exportNative(fn, desc.value.name || name),
+      });
+    } catch (_) {
+      // Ignore non-configurable properties on restricted realms.
+    }
   };
 
   const defineGetter = (target, name, getter) => {
     if (!target) return;
+    const desc = Object.getOwnPropertyDescriptor(target, name);
+    if (!desc || typeof desc.get !== "function") return;
+    const origGet = desc.get;
+    const getterName = origGet.name || ("get " + name);
     try {
       Object.defineProperty(target, name, {
-        configurable: true,
-        enumerable: true,
-        get: exportFunction(getter, page),
+        configurable: desc.configurable,
+        enumerable: desc.enumerable,
+        get: exportNative(function () {
+          // Validate receiver natively so proto[prop] or getter.call({}) throws the exact WebIDL TypeError.
+          origGet.call(this);
+          return getter.call(this);
+        }, getterName),
+        set: desc.set,
       });
     } catch (_) {
       // Ignore non-configurable properties on restricted realms.
@@ -40,12 +63,14 @@
   };
 
   // Imperceptible +-1 LSB perturbation on a deterministic sparse set of non-transparent pixels.
+  // Never mutates tiny known-pixel probe canvases (<16x16) or blank/transparent canvases.
   const perturbRgbaBytes = (data, width, height, baseSeed) => {
     if (!data || !data.length || !baseSeed) return;
+    if ((width | 0) < 16 || (height | 0) < 16) return;
     const pixelCount = Math.floor(data.length / 4);
     if (pixelCount <= 0) return;
     const rng = mulberry32((baseSeed ^ Math.imul(width | 0, 374761393) ^ Math.imul(height | 0, 668265263)) >>> 0);
-    // Touch up to 16 deterministic pixel positions so the visual output is indistinguishable
+    // Touch up to 16 deterministic non-transparent pixel positions so visual output is indistinguishable
     // while every profile produces a distinct, stable fingerprint hash.
     const samples = Math.min(16, pixelCount);
     let touched = 0;
@@ -60,80 +85,31 @@
       data[idx + channel] = next < 0 ? 1 : next > 255 ? 254 : next;
       touched++;
     }
-    // Fallback for completely blank/uniform canvases so two profiles still differ deterministically.
-    if (touched === 0 && data.length >= 4) {
-      const pos = Math.floor(rng() * pixelCount) * 4;
-      const ch = Math.floor(rng() * 3);
-      const val = data[pos + ch];
-      data[pos + ch] = val < 255 ? val + 1 : val - 1;
-    }
   };
 
-  // 1. WebGL GPU Vendor/Renderer & Deterministic readPixels Noise
-  const gpuVendor = typeof cfg.gpuVendor === "string" ? cfg.gpuVendor.trim() : "";
-  const gpuRenderer = typeof cfg.gpuRenderer === "string" ? cfg.gpuRenderer.trim() : "";
+  // 1. Deterministic Per-Profile WebGL readPixels Noise
+  // GPU vendor/renderer strings are set natively via Gecko C++ prefs so window and Workers match.
   const webglSeed = typeof cfg.webglNoiseSeed === "number" ? (cfg.webglNoiseSeed | 0) : 0;
-
-  const UNMASKED_VENDOR_WEBGL = 0x9245;
-  const UNMASKED_RENDERER_WEBGL = 0x9246;
-  const GL_VENDOR = 0x1f00;
-  const GL_RENDERER = 0x1f01;
-
-  const patchWebGL = (ctor) => {
+  const patchWebGLReadPixels = (ctor) => {
     const proto = ctor && ctor.prototype;
-    if (!proto) return;
-
-    if (gpuVendor && gpuRenderer) {
-      const origGetParameter = proto.getParameter;
-      if (typeof origGetParameter === "function") {
-        defineMethod(proto, "getParameter", function (pname) {
-          if (pname === UNMASKED_VENDOR_WEBGL) return gpuVendor;
-          if (pname === UNMASKED_RENDERER_WEBGL) return gpuRenderer;
-          const result = origGetParameter.apply(this, arguments);
-          if (pname === GL_VENDOR && typeof result === "string" && /or similar|mali-g51|mozilla/i.test(result)) {
-            return gpuVendor;
-          }
-          if (pname === GL_RENDERER && typeof result === "string" && /or similar|mali-g51|mozilla/i.test(result)) {
-            return gpuRenderer;
-          }
-          return result;
-        });
+    if (!proto || webglSeed === 0) return;
+    const origReadPixels = proto.readPixels;
+    if (typeof origReadPixels !== "function") return;
+    defineMethod(proto, "readPixels", function (x, y, width, height, format, type, pixels) {
+      const res = origReadPixels.apply(this, arguments);
+      try {
+        if (pixels && typeof pixels.length === "number" && pixels.BYTES_PER_ELEMENT === 1) {
+          perturbRgbaBytes(pixels, width || 0, height || 0, webglSeed);
+        }
+      } catch (_) {
+        // Never break WebGL rendering on unsupported pixel formats.
       }
-      const origGetExtension = proto.getExtension;
-      if (typeof origGetExtension === "function") {
-        defineMethod(proto, "getExtension", function (name) {
-          const ext = origGetExtension.apply(this, arguments);
-          if (!ext && name === "WEBGL_debug_renderer_info") {
-            const info = new page.Object();
-            info.UNMASKED_VENDOR_WEBGL = UNMASKED_VENDOR_WEBGL;
-            info.UNMASKED_RENDERER_WEBGL = UNMASKED_RENDERER_WEBGL;
-            return info;
-          }
-          return ext;
-        });
-      }
-    }
-
-    if (webglSeed !== 0) {
-      const origReadPixels = proto.readPixels;
-      if (typeof origReadPixels === "function") {
-        defineMethod(proto, "readPixels", function (x, y, width, height, format, type, pixels) {
-          const res = origReadPixels.apply(this, arguments);
-          try {
-            if (pixels && typeof pixels.length === "number" && pixels.BYTES_PER_ELEMENT === 1) {
-              perturbRgbaBytes(pixels, width || 0, height || 0, webglSeed);
-            }
-          } catch (_) {
-            // Never break WebGL rendering on unsupported pixel formats.
-          }
-          return res;
-        });
-      }
-    }
+      return res;
+    });
   };
 
-  patchWebGL(page.WebGLRenderingContext);
-  patchWebGL(page.WebGL2RenderingContext);
+  patchWebGLReadPixels(page.WebGLRenderingContext);
+  patchWebGLReadPixels(page.WebGL2RenderingContext);
 
   // 2. Deterministic Per-Profile Canvas 2D Noise (getImageData, toDataURL, toBlob)
   const canvasSeed = typeof cfg.canvasNoiseSeed === "number" ? (cfg.canvasNoiseSeed | 0) : 0;
@@ -154,9 +130,10 @@
 
     const canvasProto = page.HTMLCanvasElement && page.HTMLCanvasElement.prototype;
     const cloneWithNoise = (sourceCanvas) => {
+      if (!(sourceCanvas instanceof page.HTMLCanvasElement)) return null;
       const w = sourceCanvas.width | 0;
       const h = sourceCanvas.height | 0;
-      if (w <= 0 || h <= 0 || !page.document || typeof page.document.createElement !== "function") return null;
+      if (w < 16 || h < 16 || !page.document || typeof page.document.createElement !== "function") return null;
       const clone = page.document.createElement("canvas");
       clone.width = w;
       clone.height = h;
@@ -174,6 +151,7 @@
     if (canvasProto && typeof canvasProto.toDataURL === "function") {
       const origToDataURL = canvasProto.toDataURL;
       defineMethod(canvasProto, "toDataURL", function () {
+        if (!(this instanceof page.HTMLCanvasElement)) return origToDataURL.apply(this, arguments);
         try {
           const noisy = cloneWithNoise(this);
           if (noisy) return origToDataURL.apply(noisy, arguments);
@@ -184,7 +162,8 @@
 
     if (canvasProto && typeof canvasProto.toBlob === "function") {
       const origToBlob = canvasProto.toBlob;
-      defineMethod(canvasProto, "toBlob", function () {
+      defineMethod(canvasProto, "toBlob", function (callback) {
+        if (!(this instanceof page.HTMLCanvasElement)) return origToBlob.apply(this, arguments);
         try {
           const noisy = cloneWithNoise(this);
           if (noisy) return origToBlob.apply(noisy, arguments);
@@ -219,23 +198,32 @@
   // 4. Geolocation policy
   if (!cfg.locationEnabled) return;
   const geo = page.Geolocation && page.Geolocation.prototype;
+  if (!geo) return;
+  const origGetPos = geo.getCurrentPosition;
+  const origWatchPos = geo.watchPosition;
+  const origClearWatch = geo.clearWatch;
+
   if (cfg.locationMode === "off") {
-    // Deny on the native side as well; this supplies a consistent page error.
-    defineMethod(geo, "getCurrentPosition", function (success, failure) {
+    // Deny on the native side as well; this supplies a standard Firefox permission error.
+    defineMethod(geo, "getCurrentPosition", function (success) {
+      if (!(this instanceof page.Geolocation)) return origGetPos.apply(this, arguments);
+      const failure = arguments[1];
       if (typeof success !== "function") throw new page.TypeError("A callback is required.");
       if (typeof failure === "function") {
         const error = new page.Object();
         error.code = 1;
-        error.message = "Geolocation is disabled for this KUN profile.";
+        error.message = "User denied geolocation prompt";
         setTimeout(() => failure(error), 0);
       }
     });
-    defineMethod(geo, "watchPosition", function (success, failure) {
+    defineMethod(geo, "watchPosition", function (success) {
+      if (!(this instanceof page.Geolocation)) return origWatchPos.apply(this, arguments);
+      const failure = arguments[1];
       if (typeof success !== "function") throw new page.TypeError("A callback is required.");
       if (typeof failure === "function") {
         const error = new page.Object();
         error.code = 1;
-        error.message = "Geolocation is disabled for this KUN profile.";
+        error.message = "User denied geolocation prompt";
         setTimeout(() => failure(error), 0);
       }
       return 0;
@@ -258,16 +246,21 @@
       callback(position);
     }, 0);
     defineMethod(geo, "getCurrentPosition", function (success) {
+      if (!(this instanceof page.Geolocation)) return origGetPos.apply(this, arguments);
       if (typeof success !== "function") throw new page.TypeError("A callback is required.");
       deliver(success);
     });
     defineMethod(geo, "watchPosition", function (success) {
+      if (!(this instanceof page.Geolocation)) return origWatchPos.apply(this, arguments);
       if (typeof success !== "function") throw new page.TypeError("A callback is required.");
       const id = nextWatch++;
       watchers.add(id);
       deliver(success, id);
       return id;
     });
-    defineMethod(geo, "clearWatch", function (id) { watchers.delete(id); });
+    defineMethod(geo, "clearWatch", function (id) {
+      if (!(this instanceof page.Geolocation)) return origClearWatch.apply(this, arguments);
+      watchers.delete(id);
+    });
   }
 })();

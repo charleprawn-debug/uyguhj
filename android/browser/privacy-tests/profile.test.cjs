@@ -20,16 +20,32 @@ function realm(override = {}) {
   }
   class Screen { get width() { return 393; } get height() { return 873; } }
   class NetworkInformation {
-    get type() { return "wifi"; }
-    get effectiveType() { return "4g"; }
-    get downlink() { return 10; }
-    get rtt() { return 50; }
-    get saveData() { return false; }
+    get type() {
+      if (!(this instanceof NetworkInformation)) throw new TypeError("Illegal invocation");
+      return "wifi";
+    }
+    get effectiveType() {
+      if (!(this instanceof NetworkInformation)) throw new TypeError("Illegal invocation");
+      return "4g";
+    }
+    get downlink() {
+      if (!(this instanceof NetworkInformation)) throw new TypeError("Illegal invocation");
+      return 10;
+    }
+    get rtt() {
+      if (!(this instanceof NetworkInformation)) throw new TypeError("Illegal invocation");
+      return 50;
+    }
+    get saveData() {
+      if (!(this instanceof NetworkInformation)) throw new TypeError("Illegal invocation");
+      return false;
+    }
   }
   class WebGL {
     getParameter(pname) {
-      if (pname === 0x9246 || pname === 0x1f01) return "Mali-G51, or similar";
-      if (pname === 0x9245 || pname === 0x1f00) return "ARM";
+      if (pname === 0x9246) return "Adreno (TM) 740";
+      if (pname === 0x9245) return "Qualcomm";
+      if (pname === 0x1f00 || pname === 0x1f01) return "Mozilla";
       return "native GPU";
     }
     getExtension() { return null; }
@@ -64,13 +80,21 @@ function realm(override = {}) {
   const originals = {
     nav: Object.getOwnPropertyDescriptor(Navigator.prototype, "userAgent").get,
     width: Object.getOwnPropertyDescriptor(Screen.prototype, "width").get,
+    webglGetParameter: WebGL.prototype.getParameter,
+    webglGetExtension: WebGL.prototype.getExtension,
     audio: AudioBuffer.prototype.getChannelData,
     oscillator: BaseAudioContext.prototype.createOscillator,
   };
   vm.runInNewContext(script, {
     window: { wrappedJSObject: page },
     kunProfileEnvironment: { ...config, ...override },
-    exportFunction: fn => fn,
+    exportFunction: (fn, scope, opts) => {
+      if (opts && opts.defineAs) {
+        Object.defineProperty(fn, "name", { value: opts.defineAs, configurable: true });
+        if (scope && typeof scope === "object") scope[opts.defineAs] = fn;
+      }
+      return fn;
+    },
     setTimeout,
   });
   return { page, originals };
@@ -89,19 +113,16 @@ test("page identity, screen and DPR remain native", () => {
   assert.equal(page.kunProfileEnvironment, undefined);
 });
 
-test("WebGL returns modern profile GPU without 'Mali-G51, or similar'", () => {
-  const { page } = realm({ gpuVendor: "Qualcomm", gpuRenderer: "Adreno (TM) 740", webglNoiseSeed: 123456 });
-  const gl = new page.WebGLRenderingContext();
-  const ext = gl.getExtension("WEBGL_debug_renderer_info");
-  assert.ok(ext);
-  assert.equal(gl.getParameter(ext.UNMASKED_VENDOR_WEBGL), "Qualcomm");
-  assert.equal(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL), "Adreno (TM) 740");
-  assert.equal(gl.getParameter(0x1f01), "Adreno (TM) 740");
-  assert.equal(gl.getParameter(0x1f01).includes("or similar"), false);
-  assert.equal(gl.getParameter(0x1f01).includes("Mali-G51"), false);
+test("WebGL getParameter and getExtension remain native so window and ServiceWorkers match via Gecko C++ prefs", () => {
+  const { page, originals } = realm({ gpuVendor: "Qualcomm", gpuRenderer: "Adreno (TM) 740", webglNoiseSeed: 123456 });
+  assert.equal(page.WebGLRenderingContext.prototype.getParameter, originals.webglGetParameter);
+  assert.equal(page.WebGLRenderingContext.prototype.getExtension, originals.webglGetExtension);
+  assert.equal(page.readPixels, undefined, "exportFunction must not leak methods onto window");
+  assert.equal(page.WebGLRenderingContext.prototype.readPixels.name, "readPixels");
+  assert.equal(page.WebGLRenderingContext.prototype.readPixels.length, 7);
 });
 
-test("Canvas and WebGL noise are deterministic per profile and distinct across profiles", () => {
+test("Canvas and WebGL noise are deterministic per profile, distinct across profiles, and skip tiny/blank canvases", () => {
   const { page: pageA } = realm({ canvasNoiseSeed: 111111, webglNoiseSeed: 222222 });
   const { page: pageB } = realm({ canvasNoiseSeed: 999999, webglNoiseSeed: 888888 });
 
@@ -112,6 +133,10 @@ test("Canvas and WebGL noise are deterministic per profile and distinct across p
   const imgB1 = Array.from(ctxB.getImageData(0, 0, 16, 16).data);
   assert.deepEqual(imgA1, imgA2, "Same profile must produce identical Canvas data");
   assert.notDeepEqual(imgA1, imgB1, "Different profiles must produce distinct Canvas data");
+
+  // Tiny known-pixel probe canvases (<16x16) must never be mutated (prevents CreepJS canvas lie detection).
+  const tinyA = Array.from(ctxA.getImageData(0, 0, 4, 4).data);
+  assert.ok(tinyA.every(v => v === 128), "Tiny known-pixel canvas must remain untouched");
 
   const glA = new pageA.WebGLRenderingContext();
   const glB = new pageB.WebGLRenderingContext();
@@ -125,12 +150,16 @@ test("Canvas and WebGL noise are deterministic per profile and distinct across p
   assert.notDeepEqual(Array.from(pxA1), Array.from(pxB1), "Different profiles must produce distinct WebGL readPixels");
 });
 
-test("navigator.connection.type reports cellular for 4G/5G proxies and native when auto", () => {
+test("navigator.connection.type reports cellular for 4G/5G proxies, throws on invalid receiver, and stays native when auto", () => {
   const { page: cellPage } = realm({ networkType: "cellular", canvasNoiseSeed: 424242 });
   assert.equal(cellPage.navigator.connection.type, "cellular");
   assert.equal(cellPage.navigator.connection.effectiveType, "4g");
   assert.equal(cellPage.navigator.connection.saveData, false);
   assert.ok(cellPage.navigator.connection.downlink >= 18);
+  const desc = Object.getOwnPropertyDescriptor(cellPage.NetworkInformation.prototype, "type");
+  assert.equal(desc.get.name, "get type");
+  assert.throws(() => desc.get.call({}), TypeError);
+  assert.throws(() => cellPage.NetworkInformation.prototype.type, TypeError);
 
   const { page: autoPage } = realm({ networkType: "auto" });
   assert.equal(autoPage.navigator.connection.type, "wifi");
@@ -151,19 +180,24 @@ test("does not fabricate WebRTC, UA client hints or dynamic script elements", ()
   }
 });
 
-test("native Gecko fingerprint protection disables WebGLRenderCapability and applies per-profile prefs", () => {
-  assert.ok(activity.includes("settings.setFingerprintingProtection(true)"));
-  assert.ok(activity.includes("settings.setFingerprintingProtectionPrivateBrowsing(true)"));
-  assert.ok(activity.includes("settings.setBaselineFingerprintingProtection(true)"));
+test("native Gecko runtime disables global FPP (no Mali-G51 Worker leak or Resistance) and applies per-profile prefs", () => {
+  assert.ok(activity.includes("settings.setFingerprintingProtection(false)"));
+  assert.ok(activity.includes("settings.setFingerprintingProtectionPrivateBrowsing(false)"));
+  assert.ok(activity.includes("settings.setBaselineFingerprintingProtection(false)"));
+  assert.ok(activity.includes("privacy.fingerprintingProtection: false"));
+  assert.ok(activity.includes("privacy.baselineFingerprintingProtection: false"));
+  assert.ok(activity.includes("privacy.resistFingerprinting: false"));
   assert.equal(activity.includes(".userAgentOverride("), false);
   assert.ok(activity.includes("general.useragent.override:"));
   assert.ok(activity.includes("general.appversion.override:"));
   assert.ok(activity.includes("general.platform.override:"));
   assert.ok(activity.includes("general.oscpu.override:"));
+  assert.ok(activity.includes("webgl.enable-debug-renderer-info: true"));
   assert.ok(activity.includes("webgl.vendor-string-override:"));
   assert.ok(activity.includes("webgl.renderer-string-override:"));
-  assert.ok(environment.includes("-WebGLRenderCapability"));
-  assert.ok(environment.includes("-WebGLRenderInfo"));
+  assert.ok(activity.includes("fun onTabViewReady("));
+  assert.ok(activity.includes("private fun loadWhenViewReady("));
+  assert.ok(environment.includes('GECKO_BUILD_ID = "20181001000000"'));
 });
 
 test("runtime configuration preserves authentic Android mobile browser defaults", () => {
@@ -186,10 +220,11 @@ test("custom geolocation returns page objects and canceled watches do not fire",
   assert.equal(called, false);
 });
 
-test("disabled geolocation returns permission denial asynchronously", async () => {
+test("disabled geolocation returns standard Firefox permission denial asynchronously without KUN leak", async () => {
   const { page } = realm({ locationEnabled: true, locationMode: "off" });
   const error = await new Promise(resolve => new page.Geolocation().getCurrentPosition(() => {}, resolve));
   assert.equal(error.code, 1);
+  assert.equal(error.message.includes("KUN"), false);
 });
 
 test("geolocation validates required callbacks", () => {

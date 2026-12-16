@@ -94,10 +94,10 @@ internal fun BrowserScreen(controller: BrowserController) {
     BackHandler(enabled = editing) { focusManager.clearFocus(); keyboard?.hide() }
     fun focusAddress() { focus.requestFocus(); keyboard?.show() }
     fun navigate(raw: String) {
-        controller.goToAddress(raw)
         focusManager.clearFocus()
         keyboard?.hide()
         panel = null
+        controller.goToAddress(raw)
     }
     fun addTab(privateMode: Boolean) {
         if (controller.newTab(privateMode)) { panel = null; focusManager.clearFocus() }
@@ -154,25 +154,49 @@ internal fun BrowserScreen(controller: BrowserController) {
                             "ننتظر تهيئة الاتصال وحماية الملف قبل السماح بالتصفح.",
                             "إدارة ملفات التصفح", controller::openProfileManager,
                         )
-                        home -> BrowserStartPage(BrowserStartState(controller.activeProfileName, controller.directConnection, controller.library),
-                            ::focusAddress, ::navigate, { panel = it })
                         else -> {
+                            // Keep GeckoView mounted and laid out even while showing the start page
+                            // so GeckoSession always has real non-zero viewport/screen dimensions
+                            // before the first page loads (prevents CSS device-height: 0).
                             if (tab != null) key(tab.id, tab.viewGeneration) {
                                 AndroidView(
                                     modifier = Modifier.fillMaxSize().background(Color.White),
-                                    factory = { GeckoView(it) },
+                                    factory = { ctx ->
+                                        GeckoView(ctx).apply {
+                                            addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+                                                if (view.width > 0 && view.height > 0 && this.session === tab.session) {
+                                                    controller.onTabViewReady(tab)
+                                                }
+                                            }
+                                        }
+                                    },
                                     update = { view ->
                                         if (!tab.crashed && view.session !== tab.session) {
                                             view.releaseSession()
                                             view.setSession(tab.session)
                                         }
+                                        if (view.width > 0 && view.height > 0 && view.session === tab.session) {
+                                            controller.onTabViewReady(tab)
+                                        }
                                     },
-                                    onRelease = { it.releaseSession() },
+                                    onRelease = {
+                                        tab.viewReady = false
+                                        it.releaseSession()
+                                    },
                                 )
                             }
-                            tab?.errorMessage?.let {
-                                BrowserEmptyState(Icons.Default.Warning, "لم نتمكن من تحميل الصفحة", it,
-                                    "إعادة المحاولة", controller::reload, "العودة للرئيسية", controller::goHome)
+                            if (home) {
+                                Surface(Modifier.fillMaxSize(), color = colors.background) {
+                                    BrowserStartPage(
+                                        BrowserStartState(controller.activeProfileName, controller.directConnection, controller.library),
+                                        ::focusAddress, ::navigate, { panel = it },
+                                    )
+                                }
+                            } else {
+                                tab?.errorMessage?.let {
+                                    BrowserEmptyState(Icons.Default.Warning, "لم نتمكن من تحميل الصفحة", it,
+                                        "إعادة المحاولة", controller::reload, "العودة للرئيسية", controller::goHome)
+                                }
                             }
                         }
                     }
@@ -306,7 +330,7 @@ internal fun BrowserScreen(controller: BrowserController) {
                             color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                         Text(if (controller.directConnection)
                             "WebRTC مباشر مع حجب مرشّحات الشبكة المحلية. قد تكشف اتصالات STUN/TURN عنوانك العام."
-                        else "WebRTC معطّل من محرك Gecko لمنع تجاوز البروكسي. المكالمات التي تعتمد عليه لن تعمل في هذا الوضع.",
+                        else "WebRTC مفعّل بشكل طبيعي مع حصر مرشّحات ICE عبر البروكسي وحجب عنوان IP المحلي لمنع أي تسريب.",
                             color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                         Text(if (controller.directConnection)
                             "هذا اتصال مباشر بلا بروكسي؛ قد يظهر عنوان اتصالك العام للمواقع."

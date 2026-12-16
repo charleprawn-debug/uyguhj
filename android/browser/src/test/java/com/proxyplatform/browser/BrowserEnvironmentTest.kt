@@ -65,6 +65,6 @@ class BrowserEnvironmentTest {
         assertTrue("-PdfjsSpoof" in tokens)
         assertTrue("-NavigatorBuildID" in tokens)
         assertTrue("-NetworkConnection" in tokens)
-        assertTrue(BrowserEnvironment.GECKO_BUILD_ID.matches(Regex("^2026\\d{10}$")))
+        assertEquals("20181001000000", BrowserEnvironment.GECKO_BUILD_ID)
     }
 }
