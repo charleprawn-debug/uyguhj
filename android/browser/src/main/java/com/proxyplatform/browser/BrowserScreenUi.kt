@@ -84,20 +84,28 @@ internal fun BrowserScreen(controller: BrowserController) {
     val context = LocalContext.current
     val sheetHeight = (LocalConfiguration.current.screenHeightDp * .88f).dp
 
-    LaunchedEffect(tab?.uri, editing) {
-        if (!editing) address = if (home) "" else tab?.uri.orEmpty()
+    val currentUri = if (home) "" else tab?.uri.orEmpty()
+    LaunchedEffect(tab?.id, tab?.uri) {
+        if (!editing) address = currentUri
     }
     LaunchedEffect(feedback) {
         feedback?.let { snackbar.showSnackbar(it); feedback = null }
     }
     BackHandler(enabled = tab?.canGoBack == true) { controller.goBack() }
-    BackHandler(enabled = editing) { focusManager.clearFocus(); keyboard?.hide() }
+    BackHandler(enabled = editing) {
+        address = currentUri
+        focusManager.clearFocus()
+        keyboard?.hide()
+    }
     fun focusAddress() { focus.requestFocus(); keyboard?.show() }
     fun navigate(raw: String) {
+        val cleaned = raw.trim()
+        if (cleaned.isBlank()) return
+        editing = false
         focusManager.clearFocus()
         keyboard?.hide()
         panel = null
-        controller.goToAddress(raw)
+        controller.goToAddress(cleaned)
     }
     fun addTab(privateMode: Boolean) {
         if (controller.newTab(privateMode)) { panel = null; focusManager.clearFocus() }
@@ -121,8 +129,10 @@ internal fun BrowserScreen(controller: BrowserController) {
                     onRefresh = { if (tab?.loading == true) controller.stop() else controller.reload() },
                     onSecurity = { panel = "connection" },
                     tabCount = controller.tabs.size,
+                    onNewTab = { addTab(false) },
                     onTabs = { panel = "tabs" },
                     onMenu = { panel = "menu" },
+                    currentUri = currentUri,
                 )
                 if (tab?.privateMode == true) {
                     Text("تبويب خاص · لا يُحفظ في السجل أو جلسة الاستعادة",
@@ -328,10 +338,12 @@ internal fun BrowserScreen(controller: BrowserController) {
                         }
                         Text("تُطبَّق البصمة على مستوى محرك Gecko الأصلي (HTTP، DOM، الإطارات، WebGL، والـ Workers) وتبقى مطابقة تمامًا على جميع أجهزتك.",
                             color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                        Text(if (controller.directConnection)
-                            "WebRTC مباشر مع حجب مرشّحات الشبكة المحلية. قد تكشف اتصالات STUN/TURN عنوانك العام."
-                        else "WebRTC مفعّل بشكل طبيعي مع حصر مرشّحات ICE عبر البروكسي وحجب عنوان IP المحلي لمنع أي تسريب.",
-                            color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                        Text(when {
+                            controller.activeWebrtcMode == "disabled" -> "WebRTC محظور بالكامل من محرك Gecko حسب إعدادات هذا الملف."
+                            controller.directConnection -> "WebRTC مباشر مع حجب مرشّحات الشبكة المحلية. قد تكشف اتصالات STUN/TURN عنوانك العام."
+                            controller.activeWebrtcMode == "public" -> "WebRTC مفعّل بوضع التمرير الطبيعي (UDP/VPN) مع إخفاء عنوان الشبكة المحلية."
+                            else -> "WebRTC مفعّل مع حصر مرشّحات ICE عبر البروكسي وحجب عنوان IP المحلي لمنع أي تسريب."
+                        }, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                         Text(if (controller.directConnection)
                             "هذا اتصال مباشر بلا بروكسي؛ قد يظهر عنوان اتصالك العام للمواقع."
                         else "إعدادات البروكسي معزولة لهذا الملف. هذه الواجهة لا تعني إجراء تدقيق لتسريبات الشبكة.",
@@ -426,28 +438,45 @@ internal fun BrowserScreen(controller: BrowserController) {
 internal fun BrowserAddressBar(value: String, onValue: (String) -> Unit, onEditing: (Boolean) -> Unit,
                        editing: Boolean, home: Boolean, secure: Boolean, loading: Boolean,
                        focus: FocusRequester, onSubmit: () -> Unit, onRefresh: () -> Unit, onSecurity: () -> Unit,
-                       tabCount: Int = 0, onTabs: () -> Unit = {}, onMenu: () -> Unit = {}) {
+                       tabCount: Int = 0, onNewTab: () -> Unit = {}, onTabs: () -> Unit = {}, onMenu: () -> Unit = {},
+                       currentUri: String = value) {
     val colors = MaterialTheme.colorScheme
+    val hasPendingUrl = value.isNotBlank() && value.trim() != currentUri.trim()
+    val showSubmit = editing || hasPendingUrl
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             color = colors.surfaceVariant, shape = RoundedCornerShape(22.dp),
             border = BorderStroke(1.dp, if (editing) colors.primary else colors.outlineVariant)) {
             Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onSecurity) {
+                IconButton(onClick = onSecurity, modifier = Modifier.size(42.dp)) {
                     Icon(if (secure) Icons.Default.Lock else if (home) Icons.Default.Search else Icons.Default.Info,
                         if (secure) "عرض تفاصيل الاتصال المشفّر" else "عرض تفاصيل الاتصال",
                         tint = if (secure) colors.secondary else colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
                 }
                 BasicTextField(
-                    value, onValue,
-                    Modifier.weight(1f).heightIn(min = 48.dp).wrapContentHeight()
+                    value = value,
+                    onValueChange = { incoming ->
+                        if ('\n' in incoming || '\r' in incoming) {
+                            val clean = incoming.replace("\r", "").replace("\n", "")
+                            onValue(clean)
+                            if (clean.isNotBlank()) onSubmit()
+                        } else {
+                            onValue(incoming)
+                        }
+                    },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).wrapContentHeight()
                         .semantics { contentDescription = "شريط العنوان والبحث" }
                         .focusRequester(focus).onFocusChanged { onEditing(it.isFocused) },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface, textDirection = TextDirection.ContentOrLtr),
                     cursorBrush = SolidColor(colors.primary),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = { onSubmit() }),
+                    keyboardActions = KeyboardActions(
+                        onGo = { onSubmit() },
+                        onDone = { onSubmit() },
+                        onSearch = { onSubmit() },
+                        onSend = { onSubmit() },
+                    ),
                     decorationBox = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
                             if (value.isEmpty()) Text("ابحث أو أدخل عنوانًا", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
@@ -455,23 +484,42 @@ internal fun BrowserAddressBar(value: String, onValue: (String) -> Unit, onEditi
                         }
                     },
                 )
-                IconButton(onClick = if (editing) onSubmit else onRefresh, enabled = editing || !home) {
-                    Icon(if (editing) Icons.AutoMirrored.Filled.ArrowForward else if (loading) Icons.Default.Close else Icons.Default.Refresh,
-                        if (editing) "فتح العنوان أو البحث" else if (loading) "إيقاف التحميل" else "تحديث الصفحة",
-                        tint = colors.primary, modifier = Modifier.size(21.dp))
+                if (editing && value.isNotEmpty()) {
+                    IconButton(onClick = { onValue("") }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.Close, "مسح العنوان", tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    }
+                }
+                IconButton(
+                    onClick = { if (showSubmit) onSubmit() else onRefresh() },
+                    enabled = showSubmit || !home,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        if (showSubmit) Icons.AutoMirrored.Filled.ArrowForward else if (loading) Icons.Default.Close else Icons.Default.Refresh,
+                        if (showSubmit) "فتح العنوان أو البحث" else if (loading) "إيقاف التحميل" else "تحديث الصفحة",
+                        tint = colors.primary,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+                if (!editing) {
+                    IconButton(onClick = onNewTab, modifier = Modifier.size(38.dp)) {
+                        Icon(Icons.Default.Add, "تبويب جديد", tint = colors.onSurfaceVariant, modifier = Modifier.size(22.dp))
+                    }
                 }
                 if (!home && !editing) {
-                    IconButton(onClick = onTabs, modifier = Modifier.semantics {
+                    IconButton(onClick = onTabs, modifier = Modifier.size(38.dp).semantics {
                         contentDescription = "التبويبات المفتوحة: $tabCount"
                     }) {
-                        Surface(Modifier.size(24.dp), shape = RoundedCornerShape(6.dp),
+                        Surface(Modifier.size(23.dp), shape = RoundedCornerShape(6.dp),
                             color = Color.Transparent, border = BorderStroke(1.5.dp, colors.onSurfaceVariant)) {
                             Box(contentAlignment = Alignment.Center) {
-                                Text(tabCount.toString(), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(tabCount.toString(), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
-                    IconButton(onClick = onMenu) { Icon(Icons.Default.MoreVert, "قائمة المتصفح") }
+                    IconButton(onClick = onMenu, modifier = Modifier.size(38.dp)) {
+                        Icon(Icons.Default.MoreVert, "قائمة المتصفح", modifier = Modifier.size(21.dp))
+                    }
                 }
             }
         }

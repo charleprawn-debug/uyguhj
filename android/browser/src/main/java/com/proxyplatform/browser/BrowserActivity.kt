@@ -192,6 +192,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
         private set
     var activeIdentity by mutableStateOf<BrowserIdentity?>(null)
         private set
+    var activeWebrtcMode by mutableStateOf("proxy")
+        private set
     var library by mutableStateOf(BrowserLibrary())
         private set
     var storageError by mutableStateOf<String?>(null)
@@ -252,6 +254,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
             // natively through Gecko runtime prefs so HTTP, DOM, iframes, and workers match.
             val identity = BrowserIdentity.load(profileDirectory(config.profileId), config.profileId, config.parsedFingerprint())
             activeIdentity = identity
+            activeWebrtcMode = config.parsedFingerprint()?.normalizedWebrtcMode ?: "proxy"
             libraryStore = BrowserLibraryStore(profileDirectory(config.profileId), config.profileId)
             library = libraryStore?.load() ?: BrowserLibrary(
                 bookmarks = preferences.getStringSet("bookmarks_${config.profileId}", emptySet()).orEmpty()
@@ -529,6 +532,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
             return
         }
         if (!ensureSessionOpen(tab)) return
+        if (tab.loading && tab.session.isOpen) tab.session.stop()
         socks5Bridge?.clearFailures()
         tab.errorMessage = null
         tab.uri = target
@@ -1021,7 +1025,10 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 "  security.mixed_content.block_active_content: true",
                 "  signon.rememberSignons: false",
             ) + BrowserNetworkPolicy.proxyPreferences(proxyPrefs).map { "  $it" } +
-                BrowserNetworkPolicy.preferences(config.mode).map { (name, value) -> "  $name: $value" }
+                BrowserNetworkPolicy.preferences(
+                    config.mode,
+                    config.parsedFingerprint()?.normalizedWebrtcMode ?: "proxy",
+                ).map { (name, value) -> "  $name: $value" }
         ).joinToString("\n", postfix = "\n")
         file.writeText(yaml)
         return file

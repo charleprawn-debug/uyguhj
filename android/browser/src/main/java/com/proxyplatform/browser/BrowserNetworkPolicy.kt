@@ -22,12 +22,19 @@ internal object BrowserNetworkPolicy {
     fun proxyPreferences(selected: List<String>): List<String> =
         (resetProxyPreferences() + selected).associateBy { it.substringBefore(':') }.values.toList()
 
-    fun preferences(mode: String): Map<String, Boolean> {
+    fun preferences(mode: String, webrtcMode: String = "proxy"): Map<String, Boolean> {
         val direct = mode == "direct"
+        val normalizedWebrtc = webrtcMode.lowercase().takeIf { it in setOf("proxy", "disabled", "public") } ?: "proxy"
+        val webrtcEnabled = normalizedWebrtc != "disabled"
+        val webrtcProxyOnly = when {
+            normalizedWebrtc == "disabled" -> true
+            normalizedWebrtc == "public" -> false
+            else -> !direct
+        }
         return linkedMapOf(
-            "media.peerconnection.enabled" to true,
-            "media.peerconnection.ice.proxy_only" to !direct,
-            "media.peerconnection.ice.proxy_only_if_behind_proxy" to !direct,
+            "media.peerconnection.enabled" to webrtcEnabled,
+            "media.peerconnection.ice.proxy_only" to webrtcProxyOnly,
+            "media.peerconnection.ice.proxy_only_if_behind_proxy" to webrtcProxyOnly,
             "media.peerconnection.ice.no_host" to true,
             "media.peerconnection.ice.default_address_only" to true,
             "media.peerconnection.ice.obfuscate_host_addresses" to true,
@@ -42,8 +49,8 @@ internal object BrowserNetworkPolicy {
             "network.dns.disablePrefetchFromHTTPS" to true,
             "network.prefetch-next" to false,
             "browser.urlbar.speculativeConnect.enabled" to false,
-            // Avoid QUIC/UDP paths in modes whose transport is a TCP proxy.
-            "network.http.http3.enable" to direct,
+            // Avoid QUIC/UDP paths in modes whose transport is a TCP proxy unless UDP/public WebRTC is enabled.
+            "network.http.http3.enable" to (direct || normalizedWebrtc == "public"),
         )
     }
 }

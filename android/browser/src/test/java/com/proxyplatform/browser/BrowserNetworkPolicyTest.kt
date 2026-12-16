@@ -60,6 +60,26 @@ class BrowserNetworkPolicyTest {
         assertTrue(prefs.getValue("media.peerconnection.ice.obfuscate_host_addresses"))
     }
 
+    @Test fun webrtcModeSupportsDisabledProxyAndPublicUdpPolicies() {
+        val disabled = BrowserNetworkPolicy.preferences("profile", "disabled")
+        assertEquals(false, disabled["media.peerconnection.enabled"])
+        assertEquals(true, disabled["media.peerconnection.ice.proxy_only"])
+        assertEquals(true, disabled["media.peerconnection.ice.no_host"])
+
+        val publicMode = BrowserNetworkPolicy.preferences("profile", "public")
+        assertEquals(true, publicMode["media.peerconnection.enabled"])
+        assertEquals(false, publicMode["media.peerconnection.ice.proxy_only"])
+        assertEquals(false, publicMode["media.peerconnection.ice.proxy_only_if_behind_proxy"])
+        assertEquals(true, publicMode["media.peerconnection.ice.no_host"])
+        assertEquals(true, publicMode["network.http.http3.enable"])
+
+        val proxyMode = BrowserNetworkPolicy.preferences("profile", "proxy")
+        assertEquals(true, proxyMode["media.peerconnection.enabled"])
+        assertEquals(true, proxyMode["media.peerconnection.ice.proxy_only"])
+        assertEquals(true, proxyMode["media.peerconnection.ice.proxy_only_if_behind_proxy"])
+        assertEquals(false, proxyMode["network.http.http3.enable"])
+    }
+
     @Test fun speculativeTrafficIsDisabledInEveryMode() {
         for (mode in listOf("direct", "profile", "vpn", "advanced", "")) {
             val prefs = BrowserNetworkPolicy.preferences(mode)

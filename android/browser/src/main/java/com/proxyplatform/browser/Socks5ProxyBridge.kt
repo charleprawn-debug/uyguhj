@@ -5,16 +5,20 @@ import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.InputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Presents an unauthenticated loopback SOCKS5 endpoint to GeckoView and forwards
@@ -34,6 +38,7 @@ internal class Socks5ProxyBridge(
     private val io = Executors.newCachedThreadPool()
     private val connections = Semaphore(MAX_CONNECTIONS)
     private val sockets = ConcurrentHashMap.newKeySet<Socket>()
+    private val datagramSockets = ConcurrentHashMap.newKeySet<DatagramSocket>()
     private val failuresByHost = ConcurrentHashMap<String, Failure>()
     @Volatile private var server: ServerSocket? = null
 
@@ -118,8 +123,8 @@ internal class Socks5ProxyBridge(
             val command = clientIn.readUnsignedByte()
             val reserved = clientIn.readUnsignedByte()
             val addressType = clientIn.readUnsignedByte()
-            if (requestVersion != SOCKS_VERSION || reserved != 0 || command != CONNECT) {
-                writeLocalReply(clientOut, if (command == CONNECT) GENERAL_FAILURE else COMMAND_NOT_SUPPORTED)
+            if (requestVersion != SOCKS_VERSION || reserved != 0 || (command != CONNECT && command != UDP_ASSOCIATE)) {
+                writeLocalReply(clientOut, if (command == CONNECT || command == UDP_ASSOCIATE) GENERAL_FAILURE else COMMAND_NOT_SUPPORTED)
                 localReplySent = true
                 currentFailure = Failure.PROTOCOL
                 return
@@ -127,8 +132,12 @@ internal class Socks5ProxyBridge(
             val destination = readAddress(clientIn, addressType)
             destinationHost = decodeDestinationHost(addressType, destination)
             val destinationPort = clientIn.readUnsignedShort()
-            val request = byteArrayOf(SOCKS_VERSION.toByte(), CONNECT.toByte(), 0, addressType.toByte()) +
-                destination + byteArrayOf((destinationPort ushr 8).toByte(), destinationPort.toByte())
+            val request = if (command == UDP_ASSOCIATE) {
+                byteArrayOf(SOCKS_VERSION.toByte(), UDP_ASSOCIATE.toByte(), 0, IPV4.toByte(), 0, 0, 0, 0, 0, 0)
+            } else {
+                byteArrayOf(SOCKS_VERSION.toByte(), CONNECT.toByte(), 0, addressType.toByte()) +
+                    destination + byteArrayOf((destinationPort ushr 8).toByte(), destinationPort.toByte())
+            }
 
             currentFailure = Failure.UPSTREAM
             upstream = Socket().apply { tcpNoDelay = true }
@@ -181,6 +190,25 @@ internal class Socks5ProxyBridge(
             upstreamOut.write(request)
             upstreamOut.flush()
             val reply = readReply(upstreamIn)
+            if (command == UDP_ASSOCIATE) {
+                if ((reply[1].toInt() and 0xff) != SUCCEEDED) {
+                    clientOut.write(reply)
+                    clientOut.flush()
+                    localReplySent = true
+                    recordFailure(destinationHost, Failure.DESTINATION)
+                    return
+                }
+                val upstreamUdpEndpoint = parseBoundEndpoint(reply)
+                if (upstreamUdpEndpoint == null) {
+                    writeLocalReply(clientOut, GENERAL_FAILURE)
+                    localReplySent = true
+                    return
+                }
+                relayUdpAssociate(client, upstream, clientIn, clientOut, upstreamIn, upstreamUdpEndpoint)
+                localReplySent = true
+                return
+            }
+
             clientOut.write(reply)
             clientOut.flush()
             localReplySent = true
@@ -258,6 +286,107 @@ internal class Socks5ProxyBridge(
 
     private fun normalizeHost(host: String?): String? = host?.trim()?.trim('[', ']')?.lowercase()?.takeIf(String::isNotBlank)
 
+    private fun parseBoundEndpoint(reply: ByteArray): InetSocketAddress? = runCatching {
+        if (reply.size < 10) return null
+        val atyp = reply[3].toInt() and 0xff
+        val (host, portOffset) = when (atyp) {
+            IPV4 -> InetAddress.getByAddress(reply.copyOfRange(4, 8)).hostAddress to 8
+            DOMAIN -> {
+                val len = reply[4].toInt() and 0xff
+                String(reply, 5, len, Charsets.US_ASCII) to (5 + len)
+            }
+            IPV6 -> InetAddress.getByAddress(reply.copyOfRange(4, 20)).hostAddress to 20
+            else -> return null
+        }
+        val port = ((reply[portOffset].toInt() and 0xff) shl 8) or (reply[portOffset + 1].toInt() and 0xff)
+        if (port !in 1..65535) return null
+        val resolvedHost = if (host == "0.0.0.0" || host == "::" || host == "0:0:0:0:0:0:0:0") upstreamHost else host
+        InetSocketAddress(resolvedHost, port)
+    }.getOrNull()
+
+    private fun relayUdpAssociate(
+        client: Socket,
+        upstream: Socket,
+        clientIn: InputStream,
+        clientOut: DataOutputStream,
+        upstreamIn: InputStream,
+        upstreamUdp: InetSocketAddress,
+    ) {
+        val localUdp = DatagramSocket(0, InetAddress.getByName("127.0.0.1")).apply { soTimeout = 1_000 }
+        val remoteUdp = DatagramSocket().apply { soTimeout = 1_000 }
+        datagramSockets.add(localUdp)
+        datagramSockets.add(remoteUdp)
+        val active = AtomicBoolean(true)
+        val lastClientPeer = AtomicReference<InetSocketAddress?>(null)
+        try {
+            val port = localUdp.localPort
+            clientOut.write(
+                byteArrayOf(
+                    SOCKS_VERSION.toByte(), SUCCEEDED.toByte(), 0, IPV4.toByte(),
+                    127, 0, 0, 1,
+                    (port ushr 8).toByte(), port.toByte(),
+                ),
+            )
+            clientOut.flush()
+
+            val toUpstream = io.submit {
+                val buf = ByteArray(65_507)
+                while (active.get() && running.get()) {
+                    try {
+                        val packet = DatagramPacket(buf, buf.size)
+                        localUdp.receive(packet)
+                        lastClientPeer.set(InetSocketAddress(packet.address, packet.port))
+                        remoteUdp.send(DatagramPacket(packet.data, packet.offset, packet.length, upstreamUdp))
+                    } catch (_: SocketTimeoutException) {
+                        // Poll active flag.
+                    } catch (_: Exception) {
+                        break
+                    }
+                }
+            }
+            val toClient = io.submit {
+                val buf = ByteArray(65_507)
+                while (active.get() && running.get()) {
+                    try {
+                        val packet = DatagramPacket(buf, buf.size)
+                        remoteUdp.receive(packet)
+                        val peer = lastClientPeer.get() ?: continue
+                        localUdp.send(DatagramPacket(packet.data, packet.offset, packet.length, peer))
+                    } catch (_: SocketTimeoutException) {
+                        // Poll active flag.
+                    } catch (_: Exception) {
+                        break
+                    }
+                }
+            }
+            // RFC 1928: UDP association lives until either TCP control connection closes.
+            val watchUpstream = io.submit {
+                runCatching {
+                    val b = ByteArray(64)
+                    while (active.get() && upstreamIn.read(b) != -1) Unit
+                }
+                active.set(false)
+                runCatching { client.close() }
+            }
+            client.soTimeout = IDLE_TIMEOUT_MS
+            upstream.soTimeout = IDLE_TIMEOUT_MS
+            val b = ByteArray(64)
+            runCatching { while (active.get() && clientIn.read(b) != -1) Unit }
+            active.set(false)
+            runCatching { localUdp.close() }
+            runCatching { remoteUdp.close() }
+            runCatching { toUpstream.cancel(true) }
+            runCatching { toClient.cancel(true) }
+            runCatching { watchUpstream.cancel(true) }
+        } finally {
+            active.set(false)
+            datagramSockets.remove(localUdp)
+            datagramSockets.remove(remoteUdp)
+            runCatching { localUdp.close() }
+            runCatching { remoteUdp.close() }
+        }
+    }
+
     private fun relay(client: Socket, upstream: Socket, clientIn: InputStream, upstreamIn: InputStream) {
         val reverse = io.submit {
             upstreamIn.copyTo(client.getOutputStream())
@@ -275,6 +404,8 @@ internal class Socks5ProxyBridge(
             server = null
             sockets.toList().forEach { runCatching { it.close() } }
             sockets.clear()
+            datagramSockets.toList().forEach { runCatching { it.close() } }
+            datagramSockets.clear()
             failuresByHost.clear()
             if (wasActive || !io.isShutdown) io.shutdownNow()
         }
@@ -289,6 +420,7 @@ internal class Socks5ProxyBridge(
         const val AUTH_VERSION = 1
         const val NO_ACCEPTABLE_METHOD = 0xff
         const val CONNECT = 1
+        const val UDP_ASSOCIATE = 3
         const val IPV4 = 1
         const val DOMAIN = 3
         const val IPV6 = 4

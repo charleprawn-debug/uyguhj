@@ -520,6 +520,7 @@ internal data class ProxyGeoInfo(
     val timeZone: String,
     val latitude: Double,
     val longitude: Double,
+    val udpSupported: Boolean = false,
 ) {
     val suggestedLanguage: String get() = BrowserEnvironment.proxyAcceptLanguages(countryCode).substringBefore(',')
 }
@@ -566,18 +567,60 @@ internal object ProxyGeoProbe {
             val latitude = json.optDouble("latitude", Double.NaN)
             val longitude = json.optDouble("longitude", Double.NaN)
             if (timezone.isBlank() || !latitude.isFinite() || !longitude.isFinite()) throw IllegalStateException("لم تُرجع خدمة تحديد الموقع بيانات كافية لهذا البروكسي.")
+            val udpSupported = if (profile.protocol == "socks5") probeSocks5Udp(profile) else false
             return ProxyGeoInfo(
                 country = json.optString("country", ""),
                 countryCode = json.optString("country_code", ""),
                 timeZone = timezone,
                 latitude = latitude,
                 longitude = longitude,
+                udpSupported = udpSupported,
             )
         } catch (failure: Exception) {
             runCatching { socket.close() }
             throw IllegalStateException(failure.message ?: "تعذر اختبار البروكسي. تحقق من العنوان والمنفذ وبيانات الدخول.", failure)
         }
     }
+
+    /** Tests whether an upstream SOCKS5 proxy accepts RFC 1928 UDP ASSOCIATE (0x03). */
+    private fun probeSocks5Udp(profile: BrowserProfile): Boolean = runCatching {
+        java.net.Socket().use { s ->
+            s.connect(java.net.InetSocketAddress(profile.host, profile.port), 4_000)
+            s.soTimeout = 4_000
+            val out = s.getOutputStream()
+            val input = s.getInputStream()
+            val user = profile.username.toByteArray(Charsets.UTF_8)
+            val pass = profile.password.toByteArray(Charsets.UTF_8)
+            val methods = if (profile.username.isNotBlank() || profile.password.isNotBlank()) byteArrayOf(0, 2) else byteArrayOf(0)
+            out.write(byteArrayOf(5, methods.size.toByte()) + methods)
+            out.flush()
+            val hello = readBytes(input, 2)
+            if (hello[0].toInt() != 5) return@runCatching false
+            if (hello[1].toInt() == 2) {
+                if (user.size > 255 || pass.size > 255) return@runCatching false
+                out.write(byteArrayOf(1, user.size.toByte()) + user + byteArrayOf(pass.size.toByte()) + pass)
+                out.flush()
+                val auth = readBytes(input, 2)
+                if (auth[1].toInt() != 0) return@runCatching false
+            } else if (hello[1].toInt() != 0) {
+                return@runCatching false
+            }
+            // RFC 1928 UDP ASSOCIATE (CMD=0x03, ATYP=0x01, 0.0.0.0:0)
+            out.write(byteArrayOf(5, 3, 0, 1, 0, 0, 0, 0, 0, 0))
+            out.flush()
+            val reply = readBytes(input, 4)
+            if (reply[0].toInt() != 5 || reply[1].toInt() != 0) return@runCatching false
+            when (reply[3].toInt() and 0xff) {
+                1 -> readBytes(input, 4)
+                3 -> readBytes(input, readBytes(input, 1)[0].toInt() and 0xff)
+                4 -> readBytes(input, 16)
+                else -> return@runCatching false
+            }
+            val portBytes = readBytes(input, 2)
+            val udpPort = ((portBytes[0].toInt() and 0xff) shl 8) or (portBytes[1].toInt() and 0xff)
+            udpPort in 1..65535
+        }
+    }.getOrDefault(false)
 
     private fun openSocksTunnel(socket: java.net.Socket, profile: BrowserProfile) {
         val out = socket.getOutputStream()

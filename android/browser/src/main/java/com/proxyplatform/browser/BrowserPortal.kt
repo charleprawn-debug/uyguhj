@@ -1045,10 +1045,10 @@ private fun BrowserProfileEditor(
                     listOf("تلقائي" to "auto") + BrowserIdentity.presets.map { it.model to it.id },
                     fingerprint.devicePresetId,
                 ) { presetId ->
-                    fingerprint = BrowserIdentity.createFingerprint(profileId, presetId, randomizeSeed = false, networkType = fingerprint.normalizedNetworkType)
+                    fingerprint = BrowserIdentity.createFingerprint(profileId, presetId, randomizeSeed = false, networkType = fingerprint.normalizedNetworkType, webrtcMode = fingerprint.normalizedWebrtcMode)
                 }
                 OutlinedButton(
-                    onClick = { fingerprint = BrowserIdentity.createFingerprint(profileId, fingerprint.devicePresetId, randomizeSeed = true, networkType = fingerprint.normalizedNetworkType) },
+                    onClick = { fingerprint = BrowserIdentity.createFingerprint(profileId, fingerprint.devicePresetId, randomizeSeed = true, networkType = fingerprint.normalizedNetworkType, webrtcMode = fingerprint.normalizedWebrtcMode) },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(13.dp),
                 ) {
@@ -1067,6 +1067,23 @@ private fun BrowserProfileEditor(
                 fingerprint = fingerprint.copy(networkType = selectedNet)
             }
             Text("اختر شريحة 4G/5G عند استخدام بروكسي موبايل لمطابقة navigator.connection.type مع شبكة البروكسي.", style = MaterialTheme.typography.bodySmall, color = Muted)
+
+            SectionRule("سياسة WebRTC")
+            ChoiceRow(
+                listOf("عبر البروكسي (آمن)" to "proxy", "تمرير طبيعي (UDP/VPN)" to "public", "حظر WebRTC" to "disabled"),
+                fingerprint.normalizedWebrtcMode,
+            ) { selectedWebrtc ->
+                fingerprint = fingerprint.copy(webrtcMode = selectedWebrtc)
+            }
+            Text(
+                when (fingerprint.normalizedWebrtcMode) {
+                    "disabled" -> "يُعطِّل WebRTC بالكامل من محرك Gecko لمنع أي تسريب محتمل."
+                    "public" -> "يمرر WebRTC بشكل طبيعي مع إخفاء الـ IP المحلي؛ مناسب عند استخدام VPN أو بروكسي يدعم UDP."
+                    else -> "يُبقي WebRTC مفعّلًا مع حصر مرشّحات ICE عبر البروكسي فقط وحجب الـ IP الحقيقي."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = Muted,
+            )
 
             SectionRule("البروكسي")
             Text("استخدم بروكسي KUN، أدخل بروكسيًا خارجيًا، أو اختر اتصالًا مباشرًا.", color = Muted, style = MaterialTheme.typography.bodySmall)
@@ -1139,6 +1156,12 @@ private fun BrowserProfileEditor(
                             Text("تم اكتشاف خروج البروكسي", color = Secondary, fontWeight = FontWeight.Bold)
                             Text("${geo.country} • ${geo.timeZone} • ${geo.suggestedLanguage}", color = Ink, style = MaterialTheme.typography.bodySmall)
                             Text("إحداثيات تقديرية من موقع IP: ${geo.latitude}, ${geo.longitude}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                if (geo.udpSupported) "دعم UDP: متاح (SOCKS5 UDP ASSOCIATE) · مناسب لتمرير WebRTC"
+                                else "دعم UDP: غير متاح (TCP فقط) · يُنصح بوضع «عبر البروكسي» أو «حظر WebRTC»",
+                                color = if (geo.udpSupported) Secondary else Muted,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
                         }
                     }
                 }

@@ -24,6 +24,7 @@ internal data class ProfileFingerprint(
     val pixelRatio: Double = 0.0,
     val platform: String = "Linux armv8l",
     val networkType: String = "cellular",
+    val webrtcMode: String = "proxy",
 ) {
     val isLocked: Boolean
         get() = seed.matches(Regex("[0-9a-f]{64}")) &&
@@ -36,6 +37,9 @@ internal data class ProfileFingerprint(
 
     val normalizedNetworkType: String
         get() = networkType.lowercase().takeIf { it in setOf("cellular", "wifi", "auto") } ?: "cellular"
+
+    val normalizedWebrtcMode: String
+        get() = webrtcMode.lowercase().takeIf { it in setOf("proxy", "disabled", "public") } ?: "proxy"
 
     fun toJson(): JSONObject = JSONObject()
         .put("version", version)
@@ -50,6 +54,7 @@ internal data class ProfileFingerprint(
         .put("pixelRatio", pixelRatio)
         .put("platform", platform)
         .put("networkType", normalizedNetworkType)
+        .put("webrtcMode", normalizedWebrtcMode)
 
     companion object {
         fun fromJson(json: JSONObject?): ProfileFingerprint? {
@@ -68,6 +73,8 @@ internal data class ProfileFingerprint(
                 platform = json.optString("platform", "Linux armv8l").ifBlank { "Linux armv8l" },
                 networkType = json.optString("networkType", "cellular").lowercase()
                     .takeIf { it in setOf("cellular", "wifi", "auto") } ?: "cellular",
+                webrtcMode = json.optString("webrtcMode", "proxy").lowercase()
+                    .takeIf { it in setOf("proxy", "disabled", "public") } ?: "proxy",
             )
             return fp.takeIf { it.isLocked || it.devicePresetId != "auto" || it.seed.isNotBlank() }
         }
@@ -194,6 +201,7 @@ internal data class BrowserIdentity(
             devicePresetId: String = "auto",
             randomizeSeed: Boolean = false,
             networkType: String = "cellular",
+            webrtcMode: String = "proxy",
         ): ProfileFingerprint {
             val seedSource = if (randomizeSeed) "kun/privacy/v2/$profileId/${UUID.randomUUID()}" else "kun/privacy/v1/$profileId"
             val seed = digest(seedSource)
@@ -212,6 +220,7 @@ internal data class BrowserIdentity(
                 pixelRatio = preset.ratio,
                 platform = "Linux armv8l",
                 networkType = networkType,
+                webrtcMode = webrtcMode,
             )
         }
 
