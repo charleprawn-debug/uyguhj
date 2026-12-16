@@ -31,12 +31,24 @@ function realm(override = {}) {
   class Element {
     getBoundingClientRect() { return new DOMRect(10, 20, 120, 40); }
   }
+  const exportedFns = new WeakSet();
+  class XrayPromise extends Promise {
+    then(onFulfilled, onRejected) {
+      if (typeof onFulfilled === "function" && !(onFulfilled instanceof Function) && !exportedFns.has(onFulfilled)) {
+        throw new Error("Permission denied to access object (unexported onFulfilled)");
+      }
+      if (typeof onRejected === "function" && !(onRejected instanceof Function) && !exportedFns.has(onRejected)) {
+        throw new Error("Permission denied to access object (unexported onRejected)");
+      }
+      return super.then(onFulfilled, onRejected);
+    }
+  }
   class MediaDevices {
-    async enumerateDevices() {
-      return [
+    enumerateDevices() {
+      return XrayPromise.resolve([
         { deviceId: "hw-mic-1", groupId: "hw-grp-1", kind: "audioinput", label: "" },
         { deviceId: "hw-cam-1", groupId: "hw-grp-2", kind: "videoinput", label: "" },
-      ];
+      ]);
     }
   }
   class Screen { get width() { return 393; } get height() { return 873; } }
@@ -88,7 +100,31 @@ function realm(override = {}) {
   class AudioBuffer { getChannelData() { return this.samples; } copyFromChannel() {} }
   class BaseAudioContext { createOscillator() { return { detune: { value: 0 } }; } }
   class Geolocation { getCurrentPosition() {} watchPosition() {} clearWatch() {} }
-  class RTCPeerConnection {}
+  class RTCIceCandidate {
+    constructor(init) { Object.assign(this, init); }
+  }
+  class RTCPeerConnectionIceEvent {
+    constructor(type, init) { this.type = type; this.candidate = init && init.candidate; }
+  }
+  class RTCSessionDescription {
+    constructor(init) { this.type = init.type; this.sdp = init.sdp; }
+  }
+  class RTCPeerConnection {
+    constructor() { this._local = null; this._events = []; }
+    setLocalDescription(desc) {
+      this._local = new RTCSessionDescription(desc);
+      return XrayPromise.resolve();
+    }
+    get localDescription() {
+      if (!(this instanceof RTCPeerConnection)) throw new TypeError("Illegal invocation");
+      return this._local;
+    }
+    dispatchEvent(ev) {
+      this._events.push(ev);
+      if (ev.type === "icecandidate" && typeof this.onicecandidate === "function") this.onicecandidate(ev);
+      return true;
+    }
+  }
   const navInstance = new Navigator();
   navInstance.connection = new NetworkInformation();
   const page = {
@@ -96,8 +132,8 @@ function realm(override = {}) {
     WebGLRenderingContext: WebGL, WebGL2RenderingContext: WebGL,
     CanvasRenderingContext2D, HTMLCanvasElement,
     AudioBuffer, BaseAudioContext, Element, DOMRect, MediaDevices,
-    Geolocation, RTCPeerConnection,
-    Object, Array, Promise, TypeError, devicePixelRatio: 2.75,
+    Geolocation, RTCPeerConnection, RTCIceCandidate, RTCPeerConnectionIceEvent, RTCSessionDescription,
+    Object, Array, Promise: XrayPromise, TypeError, devicePixelRatio: 2.75,
   };
   const originals = {
     nav: Object.getOwnPropertyDescriptor(Navigator.prototype, "userAgent").get,
@@ -111,6 +147,7 @@ function realm(override = {}) {
     window: { wrappedJSObject: page },
     kunProfileEnvironment: { ...config, ...override },
     exportFunction: (fn, scope, opts) => {
+      exportedFns.add(fn);
       if (opts && opts.defineAs) {
         Object.defineProperty(fn, "name", { value: opts.defineAs, configurable: true });
         if (scope && typeof scope === "object") scope[opts.defineAs] = fn;
@@ -243,6 +280,20 @@ test("oscillator methods remain native when audioNoiseSeed is unset", () => {
   assert.equal(page.AudioBuffer.prototype.getChannelData, originals.audio);
   assert.equal(page.BaseAudioContext.prototype.createOscillator, originals.oscillator);
   assert.equal(new page.BaseAudioContext().createOscillator().detune.value, 0);
+});
+
+test("webrtcPublicIp surfaces verified proxy srflx candidate without replacing RTCPeerConnection", async () => {
+  const { page } = realm({ canvasNoiseSeed: 424242, webrtcPublicIp: "198.51.100.77" });
+  assert.equal(page.RTCPeerConnection.name, "RTCPeerConnection");
+  const pc = new page.RTCPeerConnection();
+  let received = null;
+  pc.onicecandidate = (ev) => { received = ev.candidate; };
+  await pc.setLocalDescription({ type: "offer", sdp: "v=0\r\na=ice-ufrag:abcd\r\na=end-of-candidates\r\n" });
+  await new Promise(resolve => setTimeout(resolve, 35));
+  assert.ok(received && received.candidate.includes("198.51.100.77"));
+  assert.ok(received.candidate.includes("typ srflx"));
+  assert.ok(received.candidate.includes("ufrag abcd"));
+  assert.ok(pc.localDescription.sdp.includes("198.51.100.77"));
 });
 
 test("does not fabricate WebRTC, UA client hints or dynamic script elements", () => {

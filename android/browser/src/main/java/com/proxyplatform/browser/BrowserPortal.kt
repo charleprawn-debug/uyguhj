@@ -178,6 +178,7 @@ class BrowserHomeActivity : ComponentActivity() {
             putExtra("kun.browser.location_mode", locationMode)
             putExtra("kun.browser.latitude", latitude)
             putExtra("kun.browser.longitude", longitude)
+            putExtra("kun.browser.detected_ip", profile.detectedIp)
             putExtra("kun.browser.profile_name", profile.name)
             putExtra("kun.browser.profile_id", profile.id)
             putExtra(EXTRA_FINGERPRINT_JSON, profile.resolvedFingerprint.toJson().toString())
@@ -330,7 +331,8 @@ private fun BrowserPortalApp(
         val hasLocalState = java.io.File(dir, "cookies.sqlite").exists() || java.io.File(dir, "privacy-identity-v2.properties").exists()
         val needsRestore = profile.needsCloudDownload || (profile.stateRevision > 0L && !hasLocalState)
         val needsAutoProbe = profile.proxyId != "direct" &&
-            profile.detectedTimeZone.isBlank() &&
+            (profile.detectedTimeZone.isBlank() ||
+                (profile.resolvedFingerprint.normalizedWebrtcMode == "public" && profile.detectedIp.isBlank())) &&
             profile.host.isNotBlank() &&
             profile.port in 1..65535
         if (!needsRestore && !needsAutoProbe) {
@@ -352,7 +354,9 @@ private fun BrowserPortalApp(
                         } else {
                             profile
                         }
-                        if (ready.proxyId != "direct" && ready.detectedTimeZone.isBlank() &&
+                        if (ready.proxyId != "direct" &&
+                            (ready.detectedTimeZone.isBlank() ||
+                                (ready.resolvedFingerprint.normalizedWebrtcMode == "public" && ready.detectedIp.isBlank())) &&
                             ready.host.isNotBlank() && ready.port in 1..65535
                         ) {
                             val geo = ProxyGeoProbe.detect(ready)
@@ -363,6 +367,7 @@ private fun BrowserPortalApp(
                                 detectedTimeZone = geo.timeZone,
                                 detectedLatitude = geo.latitude.toString(),
                                 detectedLongitude = geo.longitude.toString(),
+                                detectedIp = geo.ip,
                                 updatedAt = System.currentTimeMillis(),
                             )
                             store.save(ready)
@@ -1018,7 +1023,7 @@ private fun BrowserProfileEditor(
     var detected by remember(initial?.id) {
         mutableStateOf(
             initial?.takeIf { it.detectedTimeZone.isNotBlank() }?.let {
-                ProxyGeoInfo(it.detectedCountry, it.detectedCountryCode, it.detectedTimeZone, it.detectedLatitude.toDoubleOrNull() ?: Double.NaN, it.detectedLongitude.toDoubleOrNull() ?: Double.NaN)
+                ProxyGeoInfo(it.detectedCountry, it.detectedCountryCode, it.detectedTimeZone, it.detectedLatitude.toDoubleOrNull() ?: Double.NaN, it.detectedLongitude.toDoubleOrNull() ?: Double.NaN, ip = it.detectedIp)
             },
         )
     }
@@ -1253,6 +1258,7 @@ private fun BrowserProfileEditor(
                             detectedTimeZone = detected?.timeZone.orEmpty(),
                             detectedLatitude = detected?.latitude?.takeIf { it.isFinite() }?.toString().orEmpty(),
                             detectedLongitude = detected?.longitude?.takeIf { it.isFinite() }?.toString().orEmpty(),
+                            detectedIp = detected?.ip.orEmpty(),
                             groupName = groupName.trim(),
                             notes = notes.trim(),
                             tags = initial?.tags ?: emptyList(),

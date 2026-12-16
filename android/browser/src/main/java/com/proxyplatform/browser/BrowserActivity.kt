@@ -95,6 +95,7 @@ internal const val EXTRA_SYNC_PROFILE_ID = "kun.browser.sync_profile_id"
 private const val EXTRA_LOCATION_MODE = "kun.browser.location_mode"
 private const val EXTRA_LATITUDE = "kun.browser.latitude"
 private const val EXTRA_LONGITUDE = "kun.browser.longitude"
+private const val EXTRA_DETECTED_IP = "kun.browser.detected_ip"
 private const val PROFILE_EXTENSION_URI = "resource://android/assets/kun-profile/"
 private const val PROFILE_EXTENSION_ID = "kun-profile-environment@kun.app"
 internal const val ACTION_CLEAR_PROFILE = "com.proxyplatform.browser.action.CLEAR_PROFILE"
@@ -113,6 +114,7 @@ internal data class BrowserLaunchConfig(
     val locationMode: String,
     val latitude: String,
     val longitude: String,
+    val detectedIp: String = "",
     val fingerprintJson: String = "",
 ) {
     val connectionReady: Boolean
@@ -120,7 +122,7 @@ internal data class BrowserLaunchConfig(
             (mode in setOf("vpn", "advanced") && localPort in 1024..65535) ||
             (mode == "profile" && proxyHost.isNotBlank() && localPort in 1..65535 && proxyProtocol in setOf("http", "socks5"))
 
-    fun signature(): String = "$mode|$localPort|$proxyProtocol|$proxyHost|$proxyUsername|$proxyPassword|$language|$timeZone|$profileId|$locationMode|$latitude|$longitude|$fingerprintJson"
+    fun signature(): String = "$mode|$localPort|$proxyProtocol|$proxyHost|$proxyUsername|$proxyPassword|$language|$timeZone|$profileId|$locationMode|$latitude|$longitude|$detectedIp|$fingerprintJson"
 
     fun parsedFingerprint(): ProfileFingerprint? =
         fingerprintJson.takeIf(String::isNotBlank)?.let { raw ->
@@ -144,6 +146,7 @@ internal data class BrowserLaunchConfig(
             locationMode = intent?.getStringExtra(EXTRA_LOCATION_MODE).orEmpty().ifBlank { "auto" },
             latitude = intent?.getStringExtra(EXTRA_LATITUDE).orEmpty(),
             longitude = intent?.getStringExtra(EXTRA_LONGITUDE).orEmpty(),
+            detectedIp = intent?.getStringExtra(EXTRA_DETECTED_IP).orEmpty(),
             fingerprintJson = intent?.getStringExtra(EXTRA_FINGERPRINT_JSON).orEmpty(),
         )
     }
@@ -887,7 +890,11 @@ internal class BrowserController(private var activity: BrowserActivity) {
                                 .put("audioNoiseSeed", id?.audioNoiseSeed ?: 0)
                                 .put("rectNoiseSeed", id?.rectNoiseSeed ?: 0)
                                 .put("mediaDeviceSeed", id?.mediaDeviceSeed ?: 0)
-                                .put("networkType", resolvedNet),
+                                .put("networkType", resolvedNet)
+                                .put(
+                                    "webrtcPublicIp",
+                                    if (config.mode != "direct" && fp?.normalizedWebrtcMode == "public") config.detectedIp else "",
+                                ),
                         )
                     }
                     "privacy-startup-error" -> {

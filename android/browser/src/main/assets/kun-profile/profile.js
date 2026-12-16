@@ -259,33 +259,120 @@
       defineMethod(mdProto, "enumerateDevices", function () {
         const promise = origEnumerate.apply(this, arguments);
         if (!promise || typeof promise.then !== "function") return promise;
-        const mapDevices = (devices) => {
-          if (!Array.isArray(devices)) return devices;
-          const out = new page.Array();
-          for (let i = 0; i < devices.length; i++) {
-            const dev = devices[i];
-            if (!dev) continue;
-            const kind = typeof dev.kind === "string" ? dev.kind : "";
-            const label = typeof dev.label === "string" ? dev.label : "";
-            const rawId = typeof dev.deviceId === "string" ? dev.deviceId : "";
-            const rawGroup = typeof dev.groupId === "string" ? dev.groupId : "";
-            const entry = new page.Object();
-            entry.deviceId = rawId ? deriveHexId(rawId + ":" + kind + ":" + i, 0x11223344) : "";
-            entry.groupId = rawGroup ? deriveHexId(rawGroup + ":" + kind, 0x55667788) : "";
-            entry.kind = kind;
-            entry.label = label;
-            out.push(entry);
+        const onFulfilled = exportNative((devices) => {
+          try {
+            if (!devices || typeof devices.length !== "number") return devices;
+            const out = new page.Array();
+            for (let i = 0; i < devices.length; i++) {
+              const dev = devices[i];
+              if (!dev) continue;
+              const kind = typeof dev.kind === "string" ? dev.kind : "";
+              const label = typeof dev.label === "string" ? dev.label : "";
+              const rawId = typeof dev.deviceId === "string" ? dev.deviceId : "";
+              const rawGroup = typeof dev.groupId === "string" ? dev.groupId : "";
+              const entry = new page.Object();
+              entry.deviceId = rawId ? deriveHexId(rawId + ":" + kind + ":" + i, 0x11223344) : "";
+              entry.groupId = rawGroup ? deriveHexId(rawGroup + ":" + kind, 0x55667788) : "";
+              entry.kind = kind;
+              entry.label = label;
+              out.push(entry);
+            }
+            return out;
+          } catch (_) {
+            return devices;
           }
-          return out;
-        };
-        if (typeof page.Promise !== "function") return promise.then(mapDevices);
-        return new page.Promise(exportNative((resolve, reject) => {
-          promise.then(
-            (devices) => resolve(mapDevices(devices)),
-            (err) => reject(err),
-          );
-        }, "executor"));
+        }, "onFulfilled");
+        return promise.then(onFulfilled);
       });
+    }
+  }
+
+  // 6b. Proxy-Matched WebRTC Public IP (Altered srflx candidate; Gecko proxy_only prevents real-IP leaks)
+  const webrtcIp = typeof cfg.webrtcPublicIp === "string" ? cfg.webrtcPublicIp.trim() : "";
+  const isValidIpv4 = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/.test(webrtcIp);
+  if (isValidIpv4) {
+    const rtcProto = page.RTCPeerConnection && page.RTCPeerConnection.prototype;
+    if (rtcProto) {
+      const rtcRng = mulberry32(((canvasSeed || 0x13579bdf) ^ 0x57454252) >>> 0);
+      const foundation = String(1000000000 + Math.floor(rtcRng() * 2000000000));
+      const basePort = 49152 + Math.floor(rtcRng() * 14000);
+      const buildCandidate = (sdp) => {
+        const ufragMatch = typeof sdp === "string" ? /a=ice-ufrag:([^\r\n]+)/.exec(sdp) : null;
+        const ufragPart = ufragMatch && ufragMatch[1] ? (" ufrag " + ufragMatch[1]) : "";
+        return "candidate:" + foundation + " 1 udp 1686052607 " + webrtcIp + " " + basePort +
+          " typ srflx raddr 0.0.0.0 rport 0 generation 0" + ufragPart + " network-cost 999";
+      };
+      const injectCandidateIntoSdp = (sdp) => {
+        if (typeof sdp !== "string" || sdp.includes(webrtcIp)) return sdp;
+        const line = "a=" + buildCandidate(sdp) + "\r\n";
+        const eocIdx = sdp.indexOf("a=end-of-candidates");
+        if (eocIdx !== -1) {
+          return sdp.slice(0, eocIdx) + line + sdp.slice(eocIdx);
+        }
+        return sdp.endsWith("\r\n") ? (sdp + line) : (sdp + "\r\n" + line);
+      };
+
+      const dispatchedPcs = new WeakSet();
+      const origSetLocal = rtcProto.setLocalDescription;
+      if (typeof origSetLocal === "function") {
+        defineMethod(rtcProto, "setLocalDescription", function (description) {
+          const pc = this;
+          const descSdp = description && typeof description.sdp === "string" ? description.sdp : "";
+          const result = origSetLocal.apply(this, arguments);
+          const scheduleDispatch = () => {
+            if (dispatchedPcs.has(pc)) return;
+            dispatchedPcs.add(pc);
+            setTimeout(() => {
+              try {
+                const liveSdp = descSdp || (pc.localDescription && pc.localDescription.sdp) || "";
+                const candStr = buildCandidate(liveSdp);
+                const candInit = new page.Object();
+                candInit.candidate = candStr;
+                candInit.sdpMid = "0";
+                candInit.sdpMLineIndex = 0;
+                const iceCandidate = typeof page.RTCIceCandidate === "function"
+                  ? new page.RTCIceCandidate(candInit)
+                  : candInit;
+                if (typeof page.RTCPeerConnectionIceEvent === "function" && typeof pc.dispatchEvent === "function") {
+                  const evInit = new page.Object();
+                  evInit.candidate = iceCandidate;
+                  pc.dispatchEvent(new page.RTCPeerConnectionIceEvent("icecandidate", evInit));
+                }
+              } catch (_) {}
+            }, 15);
+          };
+          if (result && typeof result.then === "function") {
+            return result.then(exportNative((val) => {
+              scheduleDispatch();
+              return val;
+            }, "onFulfilled"));
+          }
+          scheduleDispatch();
+          return result;
+        });
+      }
+
+      for (const prop of ["localDescription", "currentLocalDescription", "pendingLocalDescription"]) {
+        const desc = Object.getOwnPropertyDescriptor(rtcProto, prop);
+        if (desc && typeof desc.get === "function") {
+          const origGet = desc.get;
+          defineGetter(rtcProto, prop, function () {
+            const val = origGet.call(this);
+            try {
+              if (val && typeof val.sdp === "string" && !val.sdp.includes(webrtcIp)) {
+                const patched = injectCandidateIntoSdp(val.sdp);
+                const init = new page.Object();
+                init.type = val.type;
+                init.sdp = patched;
+                return typeof page.RTCSessionDescription === "function"
+                  ? new page.RTCSessionDescription(init)
+                  : init;
+              }
+            } catch (_) {}
+            return val;
+          });
+        }
+      }
     }
   }
 

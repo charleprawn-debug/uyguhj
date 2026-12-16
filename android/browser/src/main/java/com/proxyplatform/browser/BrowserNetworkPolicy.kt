@@ -26,9 +26,10 @@ internal object BrowserNetworkPolicy {
         val direct = mode == "direct"
         val normalizedWebrtc = webrtcMode.lowercase().takeIf { it in setOf("proxy", "disabled", "public") } ?: "proxy"
         val webrtcEnabled = normalizedWebrtc != "disabled"
+        // Always keep proxy_only locked in proxy modes so direct UDP STUN never leaks the real ISP IP;
+        // in "public" (proxy-matched) mode, profile.js surfaces the verified proxy exit IP safely.
         val webrtcProxyOnly = when {
             normalizedWebrtc == "disabled" -> true
-            normalizedWebrtc == "public" -> false
             else -> !direct
         }
         return linkedMapOf(

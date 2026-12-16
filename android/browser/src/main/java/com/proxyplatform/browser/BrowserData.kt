@@ -53,6 +53,7 @@ internal data class BrowserProfile(
     val detectedTimeZone: String = "",
     val detectedLatitude: String = "",
     val detectedLongitude: String = "",
+    val detectedIp: String = "",
     val groupName: String = "",
     val notes: String = "",
     val tags: List<String> = emptyList(),
@@ -312,6 +313,7 @@ internal class BrowserApi(context: Context) {
             detectedTimeZone = j.optString("detectedTimeZone"),
             detectedLatitude = j.optString("detectedLatitude"),
             detectedLongitude = j.optString("detectedLongitude"),
+            detectedIp = j.optString("detectedIp"),
             groupName = j.optString("groupName"),
             notes = j.optString("notes"),
             tags = tags,
@@ -437,6 +439,7 @@ internal class BrowserProfileStore(context: Context, accountEmail: String) {
         .put("locationMode", p.locationMode).put("latitude", p.latitude).put("longitude", p.longitude)
         .put("detectedCountry", p.detectedCountry).put("detectedCountryCode", p.detectedCountryCode).put("detectedLocale", p.detectedLocale)
         .put("detectedTimeZone", p.detectedTimeZone).put("detectedLatitude", p.detectedLatitude).put("detectedLongitude", p.detectedLongitude)
+        .put("detectedIp", p.detectedIp)
         .put("groupName", p.groupName).put("notes", p.notes).put("tags", JSONArray(p.tags))
         .put("fingerprint", p.resolvedFingerprint.toJson())
         .put("syncVersion", p.syncVersion)
@@ -461,6 +464,7 @@ internal class BrowserProfileStore(context: Context, accountEmail: String) {
             locationMode = j.optString("locationMode", "auto"), latitude = j.optString("latitude"), longitude = j.optString("longitude"),
             detectedCountry = j.optString("detectedCountry"), detectedCountryCode = j.optString("detectedCountryCode"), detectedLocale = j.optString("detectedLocale"),
             detectedTimeZone = j.optString("detectedTimeZone"), detectedLatitude = j.optString("detectedLatitude"), detectedLongitude = j.optString("detectedLongitude"),
+            detectedIp = j.optString("detectedIp"),
             groupName = j.optString("groupName"),
             notes = j.optString("notes"),
             tags = tags,
@@ -521,6 +525,7 @@ internal data class ProxyGeoInfo(
     val latitude: Double,
     val longitude: Double,
     val udpSupported: Boolean = false,
+    val ip: String = "",
 ) {
     val suggestedLanguage: String get() = BrowserEnvironment.proxyAcceptLanguages(countryCode).substringBefore(',')
 }
@@ -575,6 +580,7 @@ internal object ProxyGeoProbe {
                 latitude = latitude,
                 longitude = longitude,
                 udpSupported = udpSupported,
+                ip = json.optString("ip", "").trim(),
             )
         } catch (failure: Exception) {
             runCatching { socket.close() }

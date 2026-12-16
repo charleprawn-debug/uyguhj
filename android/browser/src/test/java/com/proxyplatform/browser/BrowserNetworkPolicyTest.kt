@@ -70,8 +70,8 @@ class BrowserNetworkPolicyTest {
 
         val publicMode = BrowserNetworkPolicy.preferences("profile", "public")
         assertEquals(true, publicMode["media.peerconnection.enabled"])
-        assertEquals(false, publicMode["media.peerconnection.ice.proxy_only"])
-        assertEquals(false, publicMode["media.peerconnection.ice.proxy_only_if_behind_proxy"])
+        assertEquals(true, publicMode["media.peerconnection.ice.proxy_only"])
+        assertEquals(true, publicMode["media.peerconnection.ice.proxy_only_if_behind_proxy"])
         assertEquals(true, publicMode["media.peerconnection.ice.no_host"])
         assertEquals(true, publicMode["network.http.http3.enable"])
 
