@@ -217,77 +217,7 @@
     }
   }
 
-  // 5. Deterministic Per-Profile ClientRects Sub-Pixel Offset (getBoundingClientRect)
-  const rectSeed = typeof cfg.rectNoiseSeed === "number" ? (cfg.rectNoiseSeed | 0) : 0;
-  if (rectSeed !== 0) {
-    const elemProto = page.Element && page.Element.prototype;
-    const origGetBCR = elemProto && elemProto.getBoundingClientRect;
-    if (elemProto && typeof origGetBCR === "function") {
-      const rectRng = mulberry32(rectSeed >>> 0);
-      const dx = (rectRng() - 0.5) * 2e-5; // +-0.00001 px, imperceptible visually
-      const dy = (rectRng() - 0.5) * 2e-5;
-      defineMethod(elemProto, "getBoundingClientRect", function () {
-        const rect = origGetBCR.apply(this, arguments);
-        try {
-          if (rect && rect.width > 0 && rect.height > 0 && typeof page.DOMRect === "function") {
-            return new page.DOMRect(rect.x + dx, rect.y + dy, rect.width, rect.height);
-          }
-        } catch (_) {}
-        return rect;
-      });
-    }
-  }
-
-  // 6. Per-Profile MediaDevices ID Isolation (enumerateDevices)
-  const mediaSeed = typeof cfg.mediaDeviceSeed === "number" ? (cfg.mediaDeviceSeed | 0) : 0;
-  if (mediaSeed !== 0) {
-    const mdProto = page.MediaDevices && page.MediaDevices.prototype;
-    const origEnumerate = mdProto && mdProto.enumerateDevices;
-    if (mdProto && typeof origEnumerate === "function") {
-      const deriveHexId = (input, salt) => {
-        let h = (mediaSeed ^ salt) >>> 0;
-        for (let i = 0; i < input.length; i++) {
-          h = Math.imul(h ^ input.charCodeAt(i), 2654435761) >>> 0;
-        }
-        const rng = mulberry32(h);
-        let out = "";
-        for (let i = 0; i < 8; i++) {
-          out += ((rng() * 0x100000000) >>> 0).toString(16).padStart(8, "0");
-        }
-        return out;
-      };
-      defineMethod(mdProto, "enumerateDevices", function () {
-        const promise = origEnumerate.apply(this, arguments);
-        if (!promise || typeof promise.then !== "function") return promise;
-        const onFulfilled = exportNative((devices) => {
-          try {
-            if (!devices || typeof devices.length !== "number") return devices;
-            const out = new page.Array();
-            for (let i = 0; i < devices.length; i++) {
-              const dev = devices[i];
-              if (!dev) continue;
-              const kind = typeof dev.kind === "string" ? dev.kind : "";
-              const label = typeof dev.label === "string" ? dev.label : "";
-              const rawId = typeof dev.deviceId === "string" ? dev.deviceId : "";
-              const rawGroup = typeof dev.groupId === "string" ? dev.groupId : "";
-              const entry = new page.Object();
-              entry.deviceId = rawId ? deriveHexId(rawId + ":" + kind + ":" + i, 0x11223344) : "";
-              entry.groupId = rawGroup ? deriveHexId(rawGroup + ":" + kind, 0x55667788) : "";
-              entry.kind = kind;
-              entry.label = label;
-              out.push(entry);
-            }
-            return out;
-          } catch (_) {
-            return devices;
-          }
-        }, "onFulfilled");
-        return promise.then(onFulfilled);
-      });
-    }
-  }
-
-  // 6b. Proxy-Matched WebRTC Public IP (Altered srflx candidate; Gecko proxy_only prevents real-IP leaks)
+  // 5. Proxy-Matched WebRTC Public IP (Altered srflx candidate; Gecko proxy_only prevents real-IP leaks)
   const webrtcIp = typeof cfg.webrtcPublicIp === "string" ? cfg.webrtcPublicIp.trim() : "";
   const isValidIpv4 = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/.test(webrtcIp);
   if (isValidIpv4) {
@@ -319,35 +249,33 @@
           const pc = this;
           const descSdp = description && typeof description.sdp === "string" ? description.sdp : "";
           const result = origSetLocal.apply(this, arguments);
-          const scheduleDispatch = () => {
+          const emitCandidate = () => {
             if (dispatchedPcs.has(pc)) return;
             dispatchedPcs.add(pc);
-            setTimeout(() => {
-              try {
-                const liveSdp = descSdp || (pc.localDescription && pc.localDescription.sdp) || "";
-                const candStr = buildCandidate(liveSdp);
-                const candInit = new page.Object();
-                candInit.candidate = candStr;
-                candInit.sdpMid = "0";
-                candInit.sdpMLineIndex = 0;
-                const iceCandidate = typeof page.RTCIceCandidate === "function"
-                  ? new page.RTCIceCandidate(candInit)
-                  : candInit;
-                if (typeof page.RTCPeerConnectionIceEvent === "function" && typeof pc.dispatchEvent === "function") {
-                  const evInit = new page.Object();
-                  evInit.candidate = iceCandidate;
-                  pc.dispatchEvent(new page.RTCPeerConnectionIceEvent("icecandidate", evInit));
-                }
-              } catch (_) {}
-            }, 15);
+            try {
+              const liveSdp = descSdp || (pc.localDescription && pc.localDescription.sdp) || "";
+              const candStr = buildCandidate(liveSdp);
+              const candInit = new page.Object();
+              candInit.candidate = candStr;
+              candInit.sdpMid = "0";
+              candInit.sdpMLineIndex = 0;
+              const iceCandidate = typeof page.RTCIceCandidate === "function"
+                ? new page.RTCIceCandidate(candInit)
+                : candInit;
+              if (typeof page.RTCPeerConnectionIceEvent === "function" && typeof pc.dispatchEvent === "function") {
+                const evInit = new page.Object();
+                evInit.candidate = iceCandidate;
+                pc.dispatchEvent(new page.RTCPeerConnectionIceEvent("icecandidate", evInit));
+              }
+            } catch (_) {}
           };
           if (result && typeof result.then === "function") {
             return result.then(exportNative((val) => {
-              scheduleDispatch();
+              emitCandidate();
               return val;
             }, "onFulfilled"));
           }
-          scheduleDispatch();
+          emitCandidate();
           return result;
         });
       }

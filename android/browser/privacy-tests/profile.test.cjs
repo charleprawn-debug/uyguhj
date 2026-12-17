@@ -250,31 +250,6 @@ test("AudioBuffer noise is deterministic per profile, distinct across profiles, 
   assert.ok(silent.every(v => v === 0), "Silent AudioBuffer must remain untouched");
 });
 
-test("Element.getBoundingClientRect applies deterministic sub-pixel offset while preserving geometry", () => {
-  const { page: pageA } = realm({ rectNoiseSeed: 112233 });
-  const { page: pageB } = realm({ rectNoiseSeed: 998877 });
-  const rA1 = new pageA.Element().getBoundingClientRect();
-  const rA2 = new pageA.Element().getBoundingClientRect();
-  const rB1 = new pageB.Element().getBoundingClientRect();
-  assert.equal(rA1.x, rA2.x);
-  assert.notEqual(rA1.x, rB1.x);
-  assert.equal(rA1.right, rA1.left + rA1.width);
-  assert.equal(rA1.bottom, rA1.top + rA1.height);
-});
-
-test("MediaDevices.enumerateDevices isolates deviceId and groupId deterministically per profile", async () => {
-  const { page: pageA } = realm({ mediaDeviceSeed: 334455 });
-  const { page: pageB } = realm({ mediaDeviceSeed: 778899 });
-  const devA1 = await new pageA.MediaDevices().enumerateDevices();
-  const devA2 = await new pageA.MediaDevices().enumerateDevices();
-  const devB1 = await new pageB.MediaDevices().enumerateDevices();
-  assert.equal(devA1.length, 2);
-  assert.equal(devA1[0].deviceId, devA2[0].deviceId);
-  assert.notEqual(devA1[0].deviceId, devB1[0].deviceId);
-  assert.notEqual(devA1[0].deviceId, "hw-mic-1");
-  assert.equal(devA1[0].deviceId.length, 64);
-});
-
 test("oscillator methods remain native when audioNoiseSeed is unset", () => {
   const { page, originals } = realm({ locationEnabled: true, locationMode: "off" });
   assert.equal(page.AudioBuffer.prototype.getChannelData, originals.audio);
@@ -282,14 +257,13 @@ test("oscillator methods remain native when audioNoiseSeed is unset", () => {
   assert.equal(new page.BaseAudioContext().createOscillator().detune.value, 0);
 });
 
-test("webrtcPublicIp surfaces verified proxy srflx candidate without replacing RTCPeerConnection", async () => {
+test("webrtcPublicIp surfaces verified proxy srflx candidate immediately before end-of-candidates", async () => {
   const { page } = realm({ canvasNoiseSeed: 424242, webrtcPublicIp: "198.51.100.77" });
   assert.equal(page.RTCPeerConnection.name, "RTCPeerConnection");
   const pc = new page.RTCPeerConnection();
   let received = null;
   pc.onicecandidate = (ev) => { received = ev.candidate; };
   await pc.setLocalDescription({ type: "offer", sdp: "v=0\r\na=ice-ufrag:abcd\r\na=end-of-candidates\r\n" });
-  await new Promise(resolve => setTimeout(resolve, 35));
   assert.ok(received && received.candidate.includes("198.51.100.77"));
   assert.ok(received.candidate.includes("typ srflx"));
   assert.ok(received.candidate.includes("ufrag abcd"));

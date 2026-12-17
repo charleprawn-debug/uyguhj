@@ -222,7 +222,11 @@ internal class BrowserApi(context: Context) {
         }
         val saved = request("/me/browser-profiles/${encodeSegment(profile.id)}", "PUT", body)
             .getJSONObject("data")
-        return decodeCloudProfile(saved).copy(localStateRevision = profile.localStateRevision)
+        val decoded = decodeCloudProfile(saved)
+        return decoded.copy(
+            localStateRevision = profile.localStateRevision,
+            detectedIp = decoded.detectedIp.ifBlank { profile.detectedIp },
+        )
     }
 
     fun deleteBrowserProfile(profileId: String) {

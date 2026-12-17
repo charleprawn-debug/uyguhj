@@ -39,8 +39,13 @@ internal object BrowserCloudSync {
             } else {
                 local?.localStateRevision ?: 0L
             }
+            val sameProxy = local != null &&
+                local.host == remote.host &&
+                local.port == remote.port &&
+                local.protocol == remote.protocol
             val combined = remote.copy(
                 localStateRevision = localRev,
+                detectedIp = remote.detectedIp.ifBlank { if (sameProxy) local?.detectedIp.orEmpty() else "" },
                 fingerprint = remote.fingerprint ?: local?.fingerprint ?: remote.resolvedFingerprint,
             )
             merged.add(combined)

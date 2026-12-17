@@ -1191,7 +1191,11 @@ private fun BrowserProfileEditor(
                 detected?.let { geo ->
                     Card(colors = CardDefaults.cardColors(containerColor = Secondary.copy(alpha = .12f)), shape = RoundedCornerShape(18.dp)) {
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("تم اكتشاف خروج البروكسي", color = Secondary, fontWeight = FontWeight.Bold)
+                            Text(
+                                if (geo.ip.isNotBlank()) "تم اكتشاف خروج البروكسي (${geo.ip})" else "تم اكتشاف خروج البروكسي",
+                                color = Secondary,
+                                fontWeight = FontWeight.Bold,
+                            )
                             Text("${geo.country} • ${geo.timeZone} • ${geo.suggestedLanguage}", color = Ink, style = MaterialTheme.typography.bodySmall)
                             Text("إحداثيات تقديرية من موقع IP: ${geo.latitude}, ${geo.longitude}", color = Muted, style = MaterialTheme.typography.bodySmall)
                             Text(
