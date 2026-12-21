@@ -45,6 +45,10 @@ internal data class ProfileFingerprint(
     val normalizedWebrtcMode: String
         get() = webrtcMode.lowercase().takeIf { it in setOf("proxy", "disabled", "public") } ?: "proxy"
 
+    /** Structural + cohort coherence issues; empty means a plausible real-device identity. */
+    val coherenceIssues: List<String> get() = BrowserIdentity.validate(this)
+    val isCoherent: Boolean get() = coherenceIssues.isEmpty()
+
     fun toJson(): JSONObject = JSONObject()
         .put("version", version)
         .put("seed", seed)
@@ -166,6 +170,66 @@ internal data class BrowserIdentity(
             DevicePreset("pixel-6", "Pixel 6 · Android 12", 12, "Pixel 6", "SQ3A.220705.003", "ARM", "Mali-G78", 412, 915, 2.625, 8),
         )
 
+        private val userAgentPattern =
+            Regex("""^Mozilla/5\.0 \(Android (\d+); Mobile; rv:(\d+)\.0\) Gecko/(\d+)\.0 Firefox/(\d+)\.0$""")
+
+        /**
+         * Reject fingerprint combinations no real device in the preset cohort could
+         * produce: UA Android/engine version, platform, GPU vendor/renderer pairing,
+         * screen size, device-pixel ratio, and core count must all come from one
+         * preset. A locked fingerprint from an older Gecko major is coherent (its
+         * UA version is normalized on load); claiming a newer engine than the
+         * pinned GeckoView is not.
+         */
+        fun validate(fingerprint: ProfileFingerprint): List<String> {
+            val issues = mutableListOf<String>()
+            if (!fingerprint.seed.matches(Regex("[0-9a-f]{64}"))) issues += "seed"
+            if (fingerprint.platform != "Linux armv8l") issues += "platform"
+            if (fingerprint.networkType.lowercase() !in setOf("cellular", "wifi", "auto")) issues += "networkType"
+            if (fingerprint.webrtcMode.lowercase() !in setOf("proxy", "disabled", "public")) issues += "webrtcMode"
+            val ua = userAgentPattern.matchEntire(fingerprint.userAgent)
+            if (ua == null) {
+                issues += "userAgent"
+                return issues
+            }
+            val android = ua.groupValues[1].toInt()
+            val rv = ua.groupValues[2].toInt()
+            if (ua.groupValues[3].toInt() != rv || ua.groupValues[4].toInt() != rv) issues += "userAgentVersion"
+            if (rv !in 100..GECKO_MAJOR) issues += "engineVersion"
+            val cohort = presets.filter { preset ->
+                preset.android == android &&
+                    preset.vendor == fingerprint.vendor &&
+                    preset.renderer == fingerprint.renderer &&
+                    preset.width == fingerprint.width &&
+                    preset.height == fingerprint.height &&
+                    preset.ratio == fingerprint.pixelRatio &&
+                    preset.cores == fingerprint.hardwareConcurrency
+            }
+            if (cohort.isEmpty()) issues += "deviceCohort"
+            if (fingerprint.devicePresetId != "auto" &&
+                cohort.none { it.id == fingerprint.devicePresetId }
+            ) issues += "devicePresetId"
+            if (fingerprint.width >= fingerprint.height) issues += "screenOrientation"
+            val physicalWidth = fingerprint.width * fingerprint.pixelRatio
+            val physicalHeight = fingerprint.height * fingerprint.pixelRatio
+            if (physicalWidth !in 700.0..1700.0 || physicalHeight !in 1200.0..3700.0) issues += "physicalScreen"
+            return issues
+        }
+
+        /** Re-stamp a locked UA with the pinned engine version; device cohort is untouched. */
+        fun normalizeUserAgentVersion(userAgent: String): String =
+            userAgent
+                .replace(Regex("""rv:\d+\.0"""), "rv:$GECKO_MAJOR.0")
+                .replace(Regex("""Gecko/\d+\.0"""), "Gecko/$GECKO_MAJOR.0")
+                .replace(Regex("""Firefox/\d+\.0"""), "Firefox/$GECKO_MAJOR.0")
+
+        /** Desktop-mode UA for the same engine; only used after an explicit user toggle. */
+        fun desktopUserAgent(identity: BrowserIdentity): String {
+            val rv = userAgentPattern.matchEntire(identity.userAgent)?.groupValues?.get(2)
+                ?: GECKO_MAJOR.toString()
+            return "Mozilla/5.0 (X11; Linux x86_64; rv:$rv.0) Gecko/20100101 Firefox/$rv.0"
+        }
+
         fun derive(profileId: String): BrowserIdentity {
             require(profileId.isNotBlank() && profileId.length <= 256)
             val seed = digest("kun/privacy/v1/$profileId")
@@ -182,9 +246,14 @@ internal data class BrowserIdentity(
         /** Resolve a profile's exact identity, preferring its cloud-locked fingerprint when present. */
         fun fromProfile(profileId: String, fingerprint: ProfileFingerprint?): BrowserIdentity {
             if (fingerprint != null && fingerprint.isLocked) {
+                // Fail closed rather than render an identity no real device could
+                // produce; the portal can regenerate a coherent fingerprint.
+                check(fingerprint.isCoherent) {
+                    "بصمة هذا الملف غير متسقة (${fingerprint.coherenceIssues.joinToString()}). أعد توليدها من إعدادات الملف قبل التصفح."
+                }
                 return BrowserIdentity(
                     seed = fingerprint.seed,
-                    userAgent = fingerprint.userAgent,
+                    userAgent = normalizeUserAgentVersion(fingerprint.userAgent),
                     vendor = fingerprint.vendor,
                     renderer = fingerprint.renderer,
                     width = fingerprint.width,
@@ -238,7 +307,9 @@ internal data class BrowserIdentity(
                 hardwareConcurrency = preset.cores,
                 networkType = networkType,
                 webrtcMode = webrtcMode,
-            )
+            ).also { created ->
+                check(created.isCoherent) { "Generated fingerprint is incoherent: ${created.coherenceIssues}" }
+            }
         }
 
         fun labelFor(vendor: String, renderer: String): String =
@@ -257,7 +328,8 @@ internal data class BrowserIdentity(
                 val saved = Properties().apply { file.inputStream().use { load(it) } }
                 check(saved.getProperty("version") == VERSION.toString() &&
                     saved.getProperty("seed") == identity.seed &&
-                    saved.getProperty("userAgent") == identity.userAgent) {
+                    // An engine upgrade may re-stamp rv/Gecko/Firefox versions only.
+                    normalizeUserAgentVersion(saved.getProperty("userAgent").orEmpty()) == identity.userAgent) {
                     "تعذّر التحقق من هوية خصوصية الملف؛ لم يتم تغييرها."
                 }
             } else {
