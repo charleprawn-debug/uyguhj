@@ -123,4 +123,68 @@ class BrowserIdentityTest {
             assertEquals(loaded, BrowserIdentity.load(directory, "cloud-prof-1", restored))
         } finally { directory.deleteRecursively() }
     }
+
+    @Test fun everyPresetAndGeneratedFingerprintIsCoherent() {
+        for (preset in BrowserIdentity.presets) {
+            val fp = BrowserIdentity.createFingerprint("p-${preset.id}", devicePresetId = preset.id)
+            assertTrue(preset.id, fp.isCoherent)
+            assertEquals(emptyList<String>(), fp.coherenceIssues)
+        }
+        repeat(200) { index ->
+            assertTrue(BrowserIdentity.createFingerprint("auto-$index").isCoherent)
+            assertTrue(
+                BrowserIdentity.derive("auto-$index").toProfileFingerprint().isCoherent,
+            )
+        }
+    }
+
+    @Test fun incoherentCombinationsAreRejected() {
+        val base = BrowserIdentity.createFingerprint("coherent", devicePresetId = "pixel-8")
+        val incoherent = listOf(
+            base.copy(vendor = "Qualcomm"),                       // GPU vendor/renderer mismatch
+            base.copy(renderer = "Adreno (TM) 740"),              // GPU from another device
+            base.copy(width = 360, height = 780),                 // screen from another device
+            base.copy(pixelRatio = 3.0),                          // DPR from another device
+            base.copy(hardwareConcurrency = 4),                   // core count mismatch
+            base.copy(platform = "Win32"),                        // platform/UA mismatch
+            base.copy(userAgent = base.userAgent.replace("Android 14", "Android 12")),
+            base.copy(userAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"),
+            base.copy(userAgent = base.userAgent.replace("rv:157.0", "rv:999.0")
+                .replace("Gecko/157.0", "Gecko/999.0").replace("Firefox/157.0", "Firefox/999.0")),
+            base.copy(devicePresetId = "galaxy-s22"),             // preset id vs cohort mismatch
+            base.copy(seed = "not-a-seed"),
+            base.copy(networkType = "ethernet"),
+            base.copy(webrtcMode = "open"),
+        )
+        for (fp in incoherent) {
+            assertFalse(fp.toString(), fp.isCoherent)
+            assertTrue(fp.coherenceIssues.isNotEmpty())
+        }
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun lockedIncoherentFingerprintFailsClosedInsteadOfRendering() {
+        val base = BrowserIdentity.createFingerprint("locked", devicePresetId = "pixel-7")
+        BrowserIdentity.fromProfile("locked", base.copy(renderer = "Adreno (TM) 740"))
+    }
+
+    @Test fun olderEngineUserAgentIsNormalizedWithoutRotatingDevice() {
+        val base = BrowserIdentity.createFingerprint("upgrade", devicePresetId = "pixel-7")
+        val old = base.copy(
+            userAgent = base.userAgent.replace("157.0", "128.0"),
+        )
+        assertTrue(old.isCoherent)
+        val identity = BrowserIdentity.fromProfile("upgrade", old)
+        assertEquals(base.userAgent, identity.userAgent)
+        assertEquals(base.seed, identity.seed)
+        assertEquals(base.renderer, identity.renderer)
+    }
+
+    @Test fun desktopUserAgentKeepsEngineVersion() {
+        val identity = BrowserIdentity.derive("desktop")
+        assertEquals(
+            "Mozilla/5.0 (X11; Linux x86_64; rv:157.0) Gecko/20100101 Firefox/157.0",
+            BrowserIdentity.desktopUserAgent(identity),
+        )
+    }
 }
