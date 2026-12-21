@@ -7,6 +7,16 @@ internal data class BrowserPage(val url: String, val title: String = "", val tim
 internal data class BrowserSavedTab(val url: String, val title: String = "")
 internal data class BrowserLiveTab(val id: String, val url: String, val title: String, val privateMode: Boolean)
 
+/** A completed download; [uri] is a MediaStore content URI or an app-private file path. */
+internal data class BrowserDownload(
+    val name: String,
+    val uri: String,
+    val sourceUrl: String = "",
+    val mimeType: String = "",
+    val sizeBytes: Long = 0L,
+    val time: Long = 0L,
+)
+
 /** Profile-local, immutable state; no credentials, private tabs or private history belong here. */
 internal data class BrowserLibrary(
     val bookmarks: List<BrowserPage> = emptyList(),
@@ -17,7 +27,17 @@ internal data class BrowserLibrary(
     val searchEngine: String = "duckduckgo",
     val restoreTabs: Boolean = true,
     val rememberHistory: Boolean = true,
+    val downloads: List<BrowserDownload> = emptyList(),
+    val desktopMode: Boolean = false,
 ) {
+    fun addDownload(download: BrowserDownload): BrowserLibrary = copy(
+        downloads = (listOf(download.copy(name = download.name.take(200))) +
+            downloads.filterNot { it.uri == download.uri }).take(DOWNLOAD_LIMIT),
+    )
+
+    fun removeDownload(uri: String): BrowserLibrary =
+        copy(downloads = downloads.filterNot { it.uri == uri })
+
     fun visit(url: String, title: String, now: Long): BrowserLibrary =
         if (!rememberHistory || !safePage(url)) this else copy(
             history = (listOf(BrowserPage(url, title.take(300), now)) +
@@ -46,6 +66,7 @@ internal data class BrowserLibrary(
         const val HISTORY_LIMIT = 500
         const val BOOKMARK_LIMIT = 500
         const val TAB_LIMIT = 24
+        const val DOWNLOAD_LIMIT = 200
         val themes = setOf("system", "dark", "light")
         val engines = setOf("duckduckgo", "google", "brave")
         fun safePage(url: String): Boolean =
@@ -71,6 +92,14 @@ internal object BrowserLibraryCodec {
                     put(JSONObject().put("url", it.url).put("title", it.title))
                 }
             })
+            .put("downloads", JSONArray().apply {
+                state.downloads.take(BrowserLibrary.DOWNLOAD_LIMIT).forEach {
+                    put(JSONObject().put("name", it.name).put("uri", it.uri)
+                        .put("sourceUrl", it.sourceUrl).put("mimeType", it.mimeType)
+                        .put("sizeBytes", it.sizeBytes).put("time", it.time))
+                }
+            })
+            .put("desktopMode", state.desktopMode)
             .put("selectedTab", state.selectedTab).put("theme", state.theme)
             .put("searchEngine", state.searchEngine).put("restoreTabs", state.restoreTabs)
             .put("rememberHistory", state.rememberHistory).toString().also {
@@ -100,7 +129,25 @@ internal object BrowserLibraryCodec {
             if (row.optBoolean("private", false) || !(BrowserLibrary.safePage(url) || url == "about:blank")) null
             else BrowserSavedTab(url, row.optString("title").take(300))
         }
+        val downloadRows = root.optJSONArray("downloads") ?: JSONArray()
+        val downloads = (0 until minOf(downloadRows.length(), BrowserLibrary.DOWNLOAD_LIMIT)).mapNotNull { index ->
+            val row = downloadRows.optJSONObject(index) ?: return@mapNotNull null
+            val uri = row.optString("uri")
+            val name = BrowserPolicy.sanitizeFileName(row.optString("name"))
+            // Only our own MediaStore entries or app-private paths are ever opened/deleted.
+            if (uri.length !in 1..4096 || !(uri.startsWith("content://") || uri.startsWith("/"))) null
+            else BrowserDownload(
+                name = name,
+                uri = uri,
+                sourceUrl = row.optString("sourceUrl").takeIf(BrowserLibrary::safePage).orEmpty(),
+                mimeType = row.optString("mimeType").take(120),
+                sizeBytes = row.optLong("sizeBytes").coerceAtLeast(0),
+                time = row.optLong("time").coerceAtLeast(0),
+            )
+        }.distinctBy { it.uri }
         return BrowserLibrary(
+            downloads = downloads,
+            desktopMode = root.optBoolean("desktopMode", false),
             bookmarks = pages("bookmarks", BrowserLibrary.BOOKMARK_LIMIT),
             history = pages("history", BrowserLibrary.HISTORY_LIMIT),
             tabs = tabs,
