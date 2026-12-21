@@ -38,7 +38,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -76,6 +78,11 @@ internal fun BrowserScreen(controller: BrowserController) {
     var confirmation by remember { mutableStateOf<String?>(null) }
     var clearBookmarks by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
+    var findOpen by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+    var findLabel by remember { mutableStateOf("") }
+    val clipboard = LocalClipboardManager.current
+    val findFocus = remember { FocusRequester() }
     val focus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -90,6 +97,40 @@ internal fun BrowserScreen(controller: BrowserController) {
     }
     LaunchedEffect(feedback) {
         feedback?.let { snackbar.showSnackbar(it); feedback = null }
+    }
+    LaunchedEffect(controller.transientMessage) {
+        controller.transientMessage?.let {
+            snackbar.showSnackbar(it)
+            controller.dismissTransientMessage()
+        }
+    }
+    fun copyText(text: String, label: String) {
+        clipboard.setText(AnnotatedString(text))
+        feedback = label
+    }
+    fun shareText(text: String, title: String) {
+        runCatching {
+            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, title)
+                putExtra(Intent.EXTRA_TEXT, text)
+            }, "مشاركة"))
+        }.onFailure { feedback = "لا يوجد تطبيق متاح للمشاركة." }
+    }
+    fun runFind(backwards: Boolean) {
+        if (findQuery.isBlank()) { findLabel = ""; return }
+        controller.findInPage(findQuery, backwards) { current, total, found ->
+            findLabel = when {
+                !found -> "لا نتائج"
+                total > 0 -> "$current من $total"
+                else -> "تم العثور على نتيجة"
+            }
+        }
+    }
+    LaunchedEffect(findOpen) { if (findOpen) runCatching { findFocus.requestFocus() } }
+    BackHandler(enabled = findOpen) {
+        findOpen = false
+        controller.clearFind()
     }
     BackHandler(enabled = tab?.canGoBack == true) { controller.goBack() }
     BackHandler(enabled = editing) {
@@ -138,6 +179,39 @@ internal fun BrowserScreen(controller: BrowserController) {
                     Text("تبويب خاص · لا يُحفظ في السجل أو جلسة الاستعادة",
                         Modifier.fillMaxWidth().background(colors.primaryContainer).padding(10.dp),
                         color = colors.onPrimaryContainer, style = MaterialTheme.typography.labelSmall)
+                }
+                if (findOpen && !home) {
+                    Surface(color = colors.surfaceVariant) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            OutlinedTextField(
+                                findQuery,
+                                { findQuery = it; runFind(false) },
+                                Modifier.weight(1f).focusRequester(findFocus),
+                                placeholder = { Text("بحث في الصفحة") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { runFind(false) }),
+                            )
+                            if (findLabel.isNotBlank()) Text(
+                                findLabel, style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                            IconButton(onClick = { runFind(true) }, enabled = findQuery.isNotBlank()) {
+                                Icon(Icons.Default.KeyboardArrowUp, "النتيجة السابقة")
+                            }
+                            IconButton(onClick = { runFind(false) }, enabled = findQuery.isNotBlank()) {
+                                Icon(Icons.Default.KeyboardArrowDown, "النتيجة التالية")
+                            }
+                            IconButton(onClick = { findOpen = false; controller.clearFind() }) {
+                                Icon(Icons.Default.Close, "إغلاق البحث في الصفحة")
+                            }
+                        }
+                    }
                 }
                 if (tab?.loading == true && !home) {
                     LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp),
@@ -203,9 +277,15 @@ internal fun BrowserScreen(controller: BrowserController) {
                                     )
                                 }
                             } else {
-                                tab?.errorMessage?.let {
-                                    BrowserEmptyState(Icons.Default.Warning, "لم نتمكن من تحميل الصفحة", it,
-                                        "إعادة المحاولة", controller::reload, "العودة للرئيسية", controller::goHome)
+                                tab?.errorMessage?.let { message ->
+                                    BrowserEmptyState(
+                                        Icons.Default.Warning,
+                                        tab.errorTitle ?: "لم نتمكن من تحميل الصفحة",
+                                        listOfNotNull(tab.errorHost, message).joinToString("\n"),
+                                        "إعادة المحاولة", controller::reload,
+                                        "العودة للرئيسية", controller::goHome,
+                                        "نسخ العنوان", { copyText(tab.uri, "نُسخ العنوان") },
+                                    )
                                 }
                             }
                         }
@@ -257,7 +337,9 @@ internal fun BrowserScreen(controller: BrowserController) {
                 "bookmarks", "history" -> {
                     val bookmarks = panel == "bookmarks"
                     val pages = if (bookmarks) controller.library.bookmarks else controller.library.history
-                    val filtered = pages.filter { it.title.contains(query, true) || it.url.contains(query, true) }
+                    val filtered = remember(pages, query) {
+                        pages.filter { it.title.contains(query, true) || it.url.contains(query, true) }
+                    }
                     SheetHeading(if (bookmarks) "المحفوظات" else "سجل التصفح",
                         if (bookmarks) "${pages.size} صفحة في هذا الملف" else "الأحدث أولًا · خاص بهذا الملف")
                     OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
@@ -276,6 +358,101 @@ internal fun BrowserScreen(controller: BrowserController) {
                         items(filtered, key = { it.url }) { page ->
                             PageRow(page, showTime = !bookmarks, onClick = { navigate(page.url) },
                                 onDelete = { removePage(page, bookmarks) })
+                        }
+                    }
+                }
+                "downloads" -> {
+                    SheetHeading("التنزيلات", "ملفات محفوظة في مجلد تنزيلات الجهاز")
+                    if (controller.activeDownloads.isEmpty() && controller.library.downloads.isEmpty()) {
+                        CompactEmpty(
+                            Icons.Default.List, "لا توجد تنزيلات بعد",
+                            "عند تنزيل ملف من موقع سيظهر هنا مع إمكانية فتحه أو حذفه.",
+                        )
+                    } else LazyColumn(
+                        Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 520.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(controller.activeDownloads, key = { it.id }) { active ->
+                            Column(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                                    .background(colors.surfaceVariant).padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(active.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    fontWeight = FontWeight.SemiBold)
+                                if (active.totalBytes > 0) {
+                                    LinearProgressIndicator(
+                                        progress = { (active.receivedBytes.toFloat() / active.totalBytes).coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Text(
+                                        "${controller.formatBytes(active.receivedBytes)} من ${controller.formatBytes(active.totalBytes)}",
+                                        style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
+                                    )
+                                } else {
+                                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                                    Text(
+                                        controller.formatBytes(active.receivedBytes),
+                                        style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                        items(controller.library.downloads, key = { it.uri }) { download ->
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                                    .clickable {
+                                        runCatching {
+                                            val viewIntent = if (download.uri.startsWith("content://")) {
+                                                Intent(Intent.ACTION_VIEW).apply {
+                                                    setDataAndType(
+                                                        Uri.parse(download.uri),
+                                                        download.mimeType.ifBlank { "*/*" },
+                                                    )
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                            } else {
+                                                Intent(Intent.ACTION_VIEW).apply {
+                                                    setDataAndType(
+                                                        androidx.core.content.FileProvider.getUriForFile(
+                                                            context,
+                                                            context.packageName + ".fileprovider",
+                                                            java.io.File(download.uri),
+                                                        ),
+                                                        download.mimeType.ifBlank { "*/*" },
+                                                    )
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                            }
+                                            context.startActivity(viewIntent)
+                                        }.onFailure { feedback = "لا يوجد تطبيق لفتح هذا الملف." }
+                                    }
+                                    .padding(vertical = 10.dp, horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(Modifier.size(44.dp), shape = RoundedCornerShape(14.dp), color = colors.surfaceVariant) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Default.List, null, tint = colors.primary)
+                                    }
+                                }
+                                Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(download.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        listOf(
+                                            controller.formatBytes(download.sizeBytes),
+                                            if (download.time > 0) DateFormat.getDateTimeInstance(
+                                                DateFormat.SHORT, DateFormat.SHORT,
+                                            ).format(Date(download.time)) else "",
+                                        ).filter { it.isNotBlank() }.joinToString(" · "),
+                                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                                IconButton(onClick = { controller.deleteDownload(download) }) {
+                                    Icon(Icons.Default.Delete, "حذف ${download.name}", tint = colors.onSurfaceVariant)
+                                }
+                            }
                         }
                     }
                 }
@@ -388,14 +565,37 @@ internal fun BrowserScreen(controller: BrowserController) {
                         }
                         MenuRow(Icons.Default.Star, "المحفوظات", "${controller.library.bookmarks.size} صفحة") { panel = "bookmarks" }
                         MenuRow(Icons.Default.DateRange, "سجل التصفح") { panel = "history" }
-                        MenuRow(Icons.Default.Share, "مشاركة الرابط", enabled = !home) {
-                            runCatching {
-                                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"; putExtra(Intent.EXTRA_TEXT, tab?.uri)
-                                }, "مشاركة الرابط"))
-                            }.onFailure { feedback = "لا يوجد تطبيق متاح للمشاركة." }
+                        MenuRow(Icons.Default.Search, "بحث في الصفحة", enabled = !home) {
+                            panel = null; findOpen = true; findLabel = ""
+                        }
+                        MenuRow(
+                            Icons.Default.Build,
+                            if (tab?.desktopMode == true) "إيقاف وضع سطح المكتب" else "وضع سطح المكتب",
+                            if (tab?.desktopMode == true) "العودة لعرض الهاتف لهذا التبويب"
+                            else "عرض نسخة الحاسوب؛ قد تختلف بصمة الجهاز في هذا الوضع",
+                            enabled = !home && controller.connectionReady,
+                        ) {
+                            panel = null; controller.toggleDesktopMode()
+                        }
+                        MenuRow(Icons.Default.Send, "نسخ الرابط", enabled = !home) {
+                            tab?.uri?.let { copyText(it, "نُسخ الرابط") }
                             panel = null
                         }
+                        MenuRow(Icons.Default.Share, "مشاركة الصفحة", enabled = !home) {
+                            val current = tab
+                            if (current != null) {
+                                shareText(
+                                    listOf(current.title, current.uri).filter { it.isNotBlank() }.joinToString("\n"),
+                                    current.title,
+                                )
+                            }
+                            panel = null
+                        }
+                        MenuRow(
+                            Icons.Default.List, "التنزيلات",
+                            if (controller.activeDownloads.isNotEmpty()) "${controller.activeDownloads.size} قيد التنزيل"
+                            else "${controller.library.downloads.size} ملف في هذا الملف",
+                        ) { panel = "downloads" }
                         HorizontalDivider(Modifier.padding(vertical = 8.dp), color = colors.outlineVariant)
                         MenuRow(Icons.Default.Settings, "المظهر والإعدادات") { panel = "settings" }
                         MenuRow(Icons.Default.Info, "الاتصال والبصمة والخصوصية") { panel = "connection" }
@@ -409,6 +609,75 @@ internal fun BrowserScreen(controller: BrowserController) {
                 }
             }
         }
+    }
+    controller.contextMenu?.let { menu ->
+        val link = menu.linkUri
+        val src = menu.srcUri
+        AlertDialog(
+            onDismissRequest = controller::dismissContextMenu,
+            title = {
+                Text(
+                    when {
+                        src != null && link != null -> "رابط وصورة"
+                        src != null -> "صورة"
+                        else -> "رابط"
+                    },
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        (menu.title ?: menu.altText ?: link ?: src).orEmpty(),
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                    )
+                    Text(
+                        domain((link ?: src).orEmpty()),
+                        style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
+                    )
+                    if (link != null) {
+                        MenuRow(Icons.Default.Search, "فتح الرابط") {
+                            controller.dismissContextMenu(); controller.navigateSelected(link)
+                        }
+                        MenuRow(Icons.Default.Add, "فتح في تبويب جديد") {
+                            controller.dismissContextMenu()
+                            if (!controller.openInNewTab(link, menu.privateMode)) {
+                                feedback = "تعذّر فتح الرابط في تبويب جديد."
+                            }
+                        }
+                        MenuRow(Icons.Default.Send, "نسخ الرابط") {
+                            controller.dismissContextMenu(); copyText(link, "نُسخ الرابط")
+                        }
+                        MenuRow(Icons.Default.Share, "مشاركة الرابط") {
+                            controller.dismissContextMenu(); shareText(link, menu.title.orEmpty())
+                        }
+                        MenuRow(Icons.Default.List, "تنزيل الرابط", "يُفتح في تبويب جديد ويُحفظ إن كان ملفًا") {
+                            controller.dismissContextMenu()
+                            if (!controller.openInNewTab(link, menu.privateMode)) {
+                                feedback = "تعذّر بدء التنزيل."
+                            }
+                        }
+                    }
+                    if (src != null) {
+                        MenuRow(Icons.Default.Search, "فتح الصورة في تبويب جديد") {
+                            controller.dismissContextMenu()
+                            if (!controller.openInNewTab(src, menu.privateMode)) {
+                                feedback = "تعذّر فتح الصورة."
+                            }
+                        }
+                        MenuRow(Icons.Default.Send, "نسخ عنوان الصورة") {
+                            controller.dismissContextMenu(); copyText(src, "نُسخ عنوان الصورة")
+                        }
+                        MenuRow(Icons.Default.Share, "مشاركة عنوان الصورة") {
+                            controller.dismissContextMenu(); shareText(src, menu.altText.orEmpty())
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = controller::dismissContextMenu) { Text("إغلاق") }
+            },
+        )
     }
     confirmation?.let { kind ->
         AlertDialog(
@@ -749,13 +1018,15 @@ private fun CompactEmpty(icon: ImageVector, title: String, subtitle: String) {
 
 @Composable
 private fun BrowserEmptyState(icon: ImageVector, title: String, subtitle: String, action: String, onAction: () -> Unit,
-                              secondary: String? = null, onSecondary: (() -> Unit)? = null) {
+                              secondary: String? = null, onSecondary: (() -> Unit)? = null,
+                              tertiary: String? = null, onTertiary: (() -> Unit)? = null) {
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.Center) {
         Column(Modifier.padding(28.dp).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(18.dp)) {
             CompactEmpty(icon, title, subtitle)
             Button(onAction) { Text(action) }
             if (secondary != null && onSecondary != null) TextButton(onSecondary) { Text(secondary) }
+            if (tertiary != null && onTertiary != null) TextButton(onTertiary) { Text(tertiary) }
         }
     }
 }
