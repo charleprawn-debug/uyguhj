@@ -73,6 +73,8 @@ import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebRequestError
+import org.mozilla.geckoview.WebResponse
+import org.mozilla.geckoview.WebNotificationDelegate
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
 import java.io.File
@@ -98,6 +100,7 @@ private const val EXTRA_LONGITUDE = "kun.browser.longitude"
 private const val EXTRA_DETECTED_IP = "kun.browser.detected_ip"
 private const val PROFILE_EXTENSION_URI = "resource://android/assets/kun-profile/"
 private const val PROFILE_EXTENSION_ID = "kun-profile-environment@kun.app"
+private const val ANDROID_PERMISSION_REQUEST = 4107
 internal const val ACTION_CLEAR_PROFILE = "com.proxyplatform.browser.action.CLEAR_PROFILE"
 
 internal data class BrowserLaunchConfig(
@@ -166,12 +169,27 @@ internal class BrowserTab(
     var canGoForward by mutableStateOf(false)
     var crashed by mutableStateOf(false)
     var secureConnection by mutableStateOf(false)
+    var desktopMode by mutableStateOf(false)
+    var errorTitle by mutableStateOf<String?>(null)
+    var errorHost by mutableStateOf<String?>(null)
     var viewGeneration by mutableStateOf(0)
     var cancelPermission: (() -> Unit)? = null
     var restorePending = false
     var viewReady = false
     var pendingLoadUri: String? = null
 }
+
+/** Long-press target reported by Gecko; URIs are re-validated before any action. */
+internal data class BrowserContextMenu(
+    val linkUri: String?,
+    val srcUri: String?,
+    val type: Int,
+    val title: String?,
+    val altText: String?,
+    val privateMode: Boolean,
+)
+
+internal data class ActiveDownload(val id: String, val name: String, val receivedBytes: Long, val totalBytes: Long)
 
 internal class BrowserController(private var activity: BrowserActivity) {
     val tabs = mutableStateListOf<BrowserTab>()
@@ -201,8 +219,15 @@ internal class BrowserController(private var activity: BrowserActivity) {
         private set
     var storageError by mutableStateOf<String?>(null)
         private set
+    var contextMenu by mutableStateOf<BrowserContextMenu?>(null)
+        private set
+    var transientMessage by mutableStateOf<String?>(null)
+        private set
+    val activeDownloads = mutableStateListOf<ActiveDownload>()
     private var libraryStore: BrowserLibraryStore? = null
     private val storageWriter = Executors.newSingleThreadExecutor()
+    private val downloadWriter = Executors.newSingleThreadExecutor()
+    private var androidPermissionCallback: GeckoSession.PermissionDelegate.Callback? = null
     private var persistTask: Runnable? = null
     private var suppressPersistence = false
 
@@ -253,6 +278,27 @@ internal class BrowserController(private var activity: BrowserActivity) {
         launchConfig = config
         configSignature = config.signature()
         try {
+            // Fail closed on an environment that cannot describe one exit:
+            // browsing with a mismatched timezone/location/WebRTC address is
+            // worse than not browsing. The portal re-probes/regenerates.
+            val environmentIssues = BrowserEnvironment.coherenceIssues(
+                config.language, config.timeZone, config.locationMode, config.latitude, config.longitude,
+            )
+            check(environmentIssues.isEmpty()) {
+                "إعدادات لغة/توقيت/موقع هذا الملف غير متسقة. أعد فحص البروكسي من لوحة المتصفح قبل التصفح."
+            }
+            if (config.mode == "profile" && config.connectionReady) {
+                check(config.timeZone != BrowserEnvironment.DEFAULT_TIME_ZONE) {
+                    "لم تُكتشف المنطقة الزمنية لخروج البروكسي بعد. أعد فحص البروكسي من لوحة المتصفح؛ لن نفتح الملف بتوقيت UTC."
+                }
+                val fp = config.parsedFingerprint()
+                check(fp == null || !fp.isLocked || fp.isCoherent) {
+                    "بصمة هذا الملف غير متسقة. أعد توليدها من إعدادات الملف قبل التصفح."
+                }
+                check(fp?.normalizedWebrtcMode != "public" || BrowserEnvironment.isValidIpv4(config.detectedIp)) {
+                    "وضع WebRTC العام يحتاج عنوان خروج موثّقًا. أعد فحص البروكسي من لوحة المتصفح قبل التصفح."
+                }
+            }
             // Load and verify deterministic or cloud-locked per-profile Android identity, then apply it
             // natively through Gecko runtime prefs so HTTP, DOM, iframes, and workers match.
             val identity = BrowserIdentity.load(profileDirectory(config.profileId), config.profileId, config.parsedFingerprint())
@@ -300,6 +346,15 @@ internal class BrowserController(private var activity: BrowserActivity) {
             settings.setFingerprintingProtectionPrivateBrowsing(false)
             settings.setBaselineFingerprintingProtection(false)
             runtime = createRuntimeWithProfileLocales(settings, requestedLocales)
+            runtime?.setWebNotificationDelegate(object : WebNotificationDelegate {
+                override fun onShowNotification(notification: org.mozilla.geckoview.WebNotification) {
+                    showWebNotification(notification)
+                }
+                override fun onCloseNotification(notification: org.mozilla.geckoview.WebNotification) {
+                    val manager = activity.getSystemService(android.app.NotificationManager::class.java)
+                    manager?.cancel(webNotificationId(notification))
+                }
+            })
             configError = null
             initializePrivacyEnvironment(config)
         } catch (failure: Exception) {
@@ -340,11 +395,21 @@ internal class BrowserController(private var activity: BrowserActivity) {
         val settingsBuilder = GeckoSessionSettings.Builder()
             .usePrivateMode(privateMode)
             .useTrackingProtection(true)
+            .userAgentMode(
+                if (library.desktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                else GeckoSessionSettings.USER_AGENT_MODE_MOBILE,
+            )
+            .viewportMode(
+                if (library.desktopMode) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+                else GeckoSessionSettings.VIEWPORT_MODE_MOBILE,
+            )
         // Private mode is not a substitute for a profile's storage context.
         settingsBuilder.contextId(profileId)
         val session = GeckoSession(settingsBuilder.build())
         configureProfileEnvironment(session)
         val tab = BrowserTab(UUID.randomUUID().toString(), session, privateMode, profileId)
+        tab.desktopMode = library.desktopMode
+        if (tab.desktopMode) applyDesktopUserAgent(session, true)
         tab.uri = initialUri
         tab.restorePending = restoreLazily && initialUri.isNotBlank() && initialUri != "about:blank"
         session.setContentDelegate(object : GeckoSession.ContentDelegate {
@@ -365,6 +430,27 @@ internal class BrowserController(private var activity: BrowserActivity) {
 
             override fun onCrash(session: GeckoSession) = markCrashed(tab)
             override fun onKill(session: GeckoSession) = markCrashed(tab)
+
+            override fun onContextMenu(
+                session: GeckoSession,
+                screenX: Int,
+                screenY: Int,
+                element: GeckoSession.ContentDelegate.ContextElement,
+            ) {
+                if (!isLiveTab(tab) || tab.id != selectedTabId) return
+                val link = element.linkUri?.takeIf { BrowserPolicy.allowsNavigation(it) }
+                val src = element.srcUri?.takeIf { BrowserPolicy.allowsNavigation(it) }
+                if (link == null && src == null) return
+                contextMenu = BrowserContextMenu(link, src, element.type, element.title, element.altText, tab.privateMode)
+            }
+
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                if (!isLiveTab(tab) || !connectionReady) {
+                    runCatching { response.body?.close() }
+                    return
+                }
+                promptDownload(tab, response)
+            }
         })
         session.setNavigationDelegate(object : GeckoSession.NavigationDelegate {
             override fun onLoadRequest(
@@ -374,8 +460,12 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 if (isLiveTab(tab) && connectionReady && BrowserPolicy.allowsNavigation(request.uri)) {
                     return GeckoResult.fromValue(AllowOrDeny.ALLOW)
                 }
-                tab.loading = false
-                tab.errorMessage = "لم يُفتح الرابط: نوع الرابط غير مدعوم أو الاتصال غير جاهز."
+                if (request.isDirectNavigation) {
+                    tab.loading = false
+                    tab.errorTitle = "لم يُفتح الرابط"
+                    tab.errorHost = runCatching { Uri.parse(request.uri).host }.getOrNull()
+                    tab.errorMessage = "نوع الرابط غير مدعوم أو الاتصال غير جاهز بعد."
+                }
                 return GeckoResult.fromValue(AllowOrDeny.DENY)
             }
             override fun onLocationChange(
@@ -402,11 +492,29 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 tab.loading = false
                 tab.secureConnection = false
                 val destinationHost = runCatching { uri?.let { Uri.parse(it).host } }.getOrNull()
+                tab.errorHost = destinationHost
+                tab.errorTitle = when (error.code) {
+                    WebRequestError.ERROR_SECURITY_SSL, WebRequestError.ERROR_SECURITY_BAD_CERT,
+                    WebRequestError.ERROR_BAD_HSTS_CERT -> "اتصال غير آمن"
+                    WebRequestError.ERROR_OFFLINE -> "لا يوجد اتصال"
+                    WebRequestError.ERROR_UNKNOWN_HOST -> "الموقع غير موجود"
+                    else -> "لم نتمكن من تحميل الصفحة"
+                }
                 tab.errorMessage = socks5Bridge?.failureMessageFor(destinationHost) ?: when (error.code) {
-                    WebRequestError.ERROR_UNKNOWN_HOST, WebRequestError.ERROR_UNKNOWN_PROXY_HOST -> "تعذّر العثور على الموقع أو خادم البروكسي. تحقق من العنوان وإعداد الاتصال."
-                    WebRequestError.ERROR_PROXY_CONNECTION_REFUSED, WebRequestError.ERROR_CONNECTION_REFUSED -> "رفض خادم البروكسي الاتصال. تحقق من بيانات البروكسي أو اختر اتصالًا مباشرًا."
+                    WebRequestError.ERROR_UNKNOWN_HOST -> "تعذّر العثور على هذا الموقع. تحقق من كتابة العنوان."
+                    WebRequestError.ERROR_UNKNOWN_PROXY_HOST -> "تعذّر العثور على خادم البروكسي. تحقق من إعداد الاتصال في هذا الملف."
+                    WebRequestError.ERROR_PROXY_CONNECTION_REFUSED -> "رفض خادم البروكسي الاتصال. تحقق من بيانات البروكسي أو اختر اتصالًا آخر."
+                    WebRequestError.ERROR_CONNECTION_REFUSED -> "رفض الموقع الاتصال. قد يكون متوقفًا مؤقتًا؛ حاول لاحقًا."
                     WebRequestError.ERROR_NET_TIMEOUT -> "انتهت مهلة الاتصال. حاول مجددًا أو افحص البروكسي."
-                    WebRequestError.ERROR_SECURITY_SSL, WebRequestError.ERROR_SECURITY_BAD_CERT, WebRequestError.ERROR_BAD_HSTS_CERT -> "تعذّر التحقق من شهادة أمان الموقع. لم نفتح الصفحة لحمايتك."
+                    WebRequestError.ERROR_OFFLINE -> "يبدو أن الجهاز غير متصل بالإنترنت. تحقق من الاتصال ثم أعد المحاولة."
+                    WebRequestError.ERROR_NET_INTERRUPT, WebRequestError.ERROR_NET_RESET ->
+                        "انقطع الاتصال أثناء التحميل. تحقق من الشبكة أو البروكسي ثم أعد المحاولة."
+                    WebRequestError.ERROR_REDIRECT_LOOP -> "أعاد الموقع التوجيه مرات كثيرة ولم نتمكن من فتحه."
+                    WebRequestError.ERROR_MALFORMED_URI, WebRequestError.ERROR_UNKNOWN_PROTOCOL ->
+                        "هذا العنوان غير صالح أو نوع الرابط غير مدعوم."
+                    WebRequestError.ERROR_UNSAFE_CONTENT_TYPE -> "حجبنا هذا المحتوى لأنه غير آمن للعرض."
+                    WebRequestError.ERROR_SECURITY_SSL, WebRequestError.ERROR_SECURITY_BAD_CERT,
+                    WebRequestError.ERROR_BAD_HSTS_CERT -> "تعذّر التحقق من شهادة أمان الموقع. لم نفتح الصفحة لحمايتك."
                     else -> "تعذّر تحميل الصفحة. تحقق من الإنترنت والبروكسي ثم أعد المحاولة."
                 }
                 return null
@@ -429,6 +537,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 tab.secureConnection = false
                 tab.uri = url
                 tab.errorMessage = null
+                tab.errorTitle = null
+                tab.errorHost = null
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
@@ -452,6 +562,20 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 session: GeckoSession,
                 perm: GeckoSession.PermissionDelegate.ContentPermission,
             ): GeckoResult<Int> = requestPermission(tab, perm)
+
+            override fun onMediaPermissionRequest(
+                session: GeckoSession,
+                uri: String,
+                video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+                audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+                callback: GeckoSession.PermissionDelegate.MediaCallback,
+            ) = requestMediaPermission(tab, uri, video, audio, callback)
+
+            override fun onAndroidPermissionsRequest(
+                session: GeckoSession,
+                permissions: Array<out String>?,
+                callback: GeckoSession.PermissionDelegate.Callback,
+            ) = requestAndroidPermissions(tab, permissions, callback)
         })
         if (openImmediately) session.open(currentRuntime)
         tabs.add(tab)
@@ -486,6 +610,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
     }
 
     fun onTabViewReady(tab: BrowserTab) {
+        if (tab.viewReady && tab.pendingLoadUri == null) return
         if (!isLiveTab(tab)) return
         tab.viewReady = true
         val pending = tab.pendingLoadUri ?: return
@@ -570,6 +695,237 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 tab.session.loadUri("about:blank")
             }
         }
+    }
+
+    fun dismissTransientMessage() { transientMessage = null }
+    fun dismissContextMenu() { contextMenu = null }
+
+    /** Open a validated web link in a new tab of the same profile/privacy mode. */
+    fun openInNewTab(url: String, privateMode: Boolean = selectedTab?.privateMode ?: false): Boolean {
+        if (!connectionReady || !BrowserPolicy.allowsNavigation(url)) return false
+        if (tabs.size >= BrowserLibrary.TAB_LIMIT) {
+            transientMessage = "الحد الأقصى ${BrowserLibrary.TAB_LIMIT} تبويبًا. أغلق تبويبًا ثم حاول مجددًا."
+            return false
+        }
+        createTab(privateMode, activeProfileId, url) ?: return false
+        persistLibrary()
+        return true
+    }
+
+    fun navigateSelected(url: String) {
+        if (BrowserPolicy.allowsNavigation(url)) goToAddress(url)
+    }
+
+    // ---- Find in page -----------------------------------------------------
+    fun findInPage(query: String, backwards: Boolean, onResult: (current: Int, total: Int, found: Boolean) -> Unit) {
+        val tab = selectedTab ?: return
+        if (!tab.session.isOpen || query.isEmpty()) {
+            onResult(0, 0, false)
+            return
+        }
+        val finder = tab.session.finder
+        finder.setDisplayFlags(GeckoSession.FINDER_DISPLAY_HIGHLIGHT_ALL)
+        val flags = if (backwards) GeckoSession.FINDER_FIND_BACKWARDS else 0
+        finder.find(query, flags).accept({ result ->
+            activity.runOnUiThread {
+                if (result == null) onResult(0, 0, false)
+                else onResult(result.current, result.total, result.found)
+            }
+        }, {
+            activity.runOnUiThread { onResult(0, 0, false) }
+        })
+    }
+
+    fun clearFind() {
+        selectedTab?.takeIf { it.session.isOpen }?.session?.finder?.clear()
+    }
+
+    // ---- Desktop mode -----------------------------------------------------
+    private fun applyDesktopUserAgent(session: GeckoSession, desktop: Boolean) {
+        val identity = activeIdentity ?: return
+        session.settings.setUserAgentOverride(
+            if (desktop) BrowserIdentity.desktopUserAgent(identity) else identity.userAgent,
+        )
+    }
+
+    fun toggleDesktopMode() {
+        val tab = selectedTab ?: return
+        tab.desktopMode = !tab.desktopMode
+        tab.session.settings.setUserAgentMode(
+            if (tab.desktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+            else GeckoSessionSettings.USER_AGENT_MODE_MOBILE,
+        )
+        tab.session.settings.setViewportMode(
+            if (tab.desktopMode) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+            else GeckoSessionSettings.VIEWPORT_MODE_MOBILE,
+        )
+        applyDesktopUserAgent(tab.session, tab.desktopMode)
+        // Persist as this profile's default for new tabs; other open tabs keep theirs.
+        library = library.copy(desktopMode = tab.desktopMode)
+        persistLibrary(immediate = true)
+        transientMessage = if (tab.desktopMode) "وضع سطح المكتب مفعّل لهذا التبويب" else "وضع الهاتف مفعّل لهذا التبويب"
+        if (connectionReady && tab.session.isOpen && BrowserPolicy.allowsNavigation(tab.uri) &&
+            tab.uri != "about:blank"
+        ) tab.session.reload()
+    }
+
+    // ---- Downloads --------------------------------------------------------
+    private fun promptDownload(tab: BrowserTab, response: WebResponse) {
+        val body = response.body
+        if (body == null || !BrowserPolicy.allowsNavigation(response.uri)) {
+            runCatching { body?.close() }
+            transientMessage = "تعذّر تنزيل هذا الملف."
+            return
+        }
+        val headers = response.headers.entries.associate { it.key.lowercase() to it.value }
+        val mimeType = headers["content-type"]?.substringBefore(';')?.trim().orEmpty()
+        val fileName = BrowserPolicy.downloadFileName(response.uri, headers["content-disposition"], mimeType)
+        val totalBytes = headers["content-length"]?.toLongOrNull()?.takeIf { it >= 0 } ?: -1L
+        // The response stream stalls while the user decides; extend its budget.
+        runCatching { response.setReadTimeoutMillis(180_000L) }
+        val sizeLabel = if (totalBytes >= 0) "\nالحجم: ${formatBytes(totalBytes)}" else ""
+        var decided = false
+        val dialog = android.app.AlertDialog.Builder(activity)
+            .setTitle("تنزيل الملف؟")
+            .setMessage("$fileName$sizeLabel\nسيُحفظ في مجلد التنزيلات على الجهاز.")
+            .setPositiveButton("تنزيل") { _, _ ->
+                decided = true
+                startDownload(tab, response, fileName, mimeType, totalBytes)
+            }
+            .setNegativeButton("إلغاء") { _, _ ->
+                decided = true
+                runCatching { body.close() }
+            }
+            .setOnDismissListener { if (!decided) runCatching { body.close() } }
+            .create()
+        dialog.show()
+    }
+
+    private fun startDownload(
+        tab: BrowserTab,
+        response: WebResponse,
+        fileName: String,
+        mimeType: String,
+        totalBytes: Long,
+    ) {
+        val id = UUID.randomUUID().toString()
+        activeDownloads.add(ActiveDownload(id, fileName, 0L, totalBytes))
+        transientMessage = "بدأ تنزيل $fileName"
+        val privateMode = tab.privateMode
+        val sourceUrl = response.uri
+        downloadWriter.execute {
+            var storedUri: String? = null
+            var received = 0L
+            var lastPostedBytes = 0L
+            val result = runCatching {
+                val output = openDownloadOutput(fileName, mimeType).also { storedUri = it.first }.second
+                response.body.use { input ->
+                    output.use { out ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            out.write(buffer, 0, count)
+                            received += count
+                            if (received - lastPostedBytes < 256 * 1024) continue
+                            lastPostedBytes = received
+                            val snapshot = received
+                            mainHandler.post {
+                                val index = activeDownloads.indexOfFirst { it.id == id }
+                                if (index >= 0) {
+                                    activeDownloads[index] = activeDownloads[index].copy(receivedBytes = snapshot)
+                                }
+                            }
+                        }
+                    }
+                }
+                check(storedUri != null) { "no destination" }
+            }
+            mainHandler.post {
+                activeDownloads.removeAll { it.id == id }
+                if (result.isSuccess && storedUri != null) {
+                    finishDownloadDestination(storedUri!!)
+                    if (!privateMode) {
+                        library = library.addDownload(
+                            BrowserDownload(fileName, storedUri!!, sourceUrl, mimeType, received, System.currentTimeMillis()),
+                        )
+                        persistLibrary(immediate = true)
+                    }
+                    transientMessage = "اكتمل تنزيل $fileName"
+                } else {
+                    storedUri?.let { uri -> downloadWriter.execute { deleteStoredDownload(uri) } }
+                    transientMessage = "تعذّر إكمال تنزيل $fileName. تحقق من الاتصال والمساحة."
+                }
+            }
+        }
+    }
+
+    /** Returns the stored URI/path plus a stream; MediaStore on API 29+, app downloads dir before. */
+    private fun openDownloadOutput(fileName: String, mimeType: String): Pair<String, java.io.OutputStream> {
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Downloads.DISPLAY_NAME, fileName)
+                if (mimeType.isNotBlank()) put(android.provider.MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
+                put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = activity.contentResolver.insert(
+                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values,
+            ) ?: error("MediaStore insert failed")
+            val stream = activity.contentResolver.openOutputStream(uri) ?: error("MediaStore open failed")
+            return uri.toString() to stream
+        }
+        val directory = activity.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)
+            ?: activity.filesDir
+        directory.mkdirs()
+        var candidate = File(directory, fileName)
+        var suffix = 1
+        while (candidate.exists()) {
+            val dot = fileName.lastIndexOf('.')
+            candidate = File(
+                directory,
+                if (dot > 0) fileName.take(dot) + " ($suffix)" + fileName.substring(dot) else "$fileName ($suffix)",
+            )
+            suffix++
+        }
+        return candidate.absolutePath to java.io.FileOutputStream(candidate)
+    }
+
+    private fun finishDownloadDestination(storedUri: String) {
+        if (android.os.Build.VERSION.SDK_INT < 29 || !storedUri.startsWith("content://")) return
+        runCatching {
+            activity.contentResolver.update(
+                Uri.parse(storedUri),
+                android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
+                },
+                null, null,
+            )
+        }
+    }
+
+    private fun deleteStoredDownload(storedUri: String) {
+        runCatching {
+            if (storedUri.startsWith("content://")) {
+                activity.contentResolver.delete(Uri.parse(storedUri), null, null)
+            } else {
+                File(storedUri).delete()
+            }
+        }
+    }
+
+    fun deleteDownload(download: BrowserDownload) {
+        library = library.removeDownload(download.uri)
+        persistLibrary(immediate = true)
+        downloadWriter.execute { deleteStoredDownload(download.uri) }
+        transientMessage = "حُذف ${download.name}"
+    }
+
+    fun formatBytes(bytes: Long): String = when {
+        bytes < 1024 -> "$bytes بايت"
+        bytes < 1024 * 1024 -> "${bytes / 1024} كيلوبايت"
+        bytes < 1024L * 1024 * 1024 -> "%.1f ميغابايت".format(bytes / (1024.0 * 1024.0))
+        else -> "%.2f غيغابايت".format(bytes / (1024.0 * 1024.0 * 1024.0))
     }
 
     fun addBookmark(): Boolean {
@@ -714,6 +1070,9 @@ internal class BrowserController(private var activity: BrowserActivity) {
         runtime = null
         socks5Bridge?.close()
         socks5Bridge = null
+        androidPermissionCallback?.reject()
+        androidPermissionCallback = null
+        downloadWriter.shutdownNow()
         storageWriter.shutdown()
         runCatching { storageWriter.awaitTermination(2, TimeUnit.SECONDS) }
         preferences.edit().commit()
@@ -763,19 +1122,41 @@ internal class BrowserController(private var activity: BrowserActivity) {
     ): GeckoResult<Int> {
         val deny = GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
         val allow = GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
-        if (!isLiveTab(tab) || !connectionReady) return GeckoResult.fromValue(deny)
-        if (permission.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE) {
-            return GeckoResult.fromValue(allow)
+        if (!isLiveTab(tab) || !connectionReady || tab.id != selectedTabId ||
+            activity.isFinishing || activity.isDestroyed
+        ) return GeckoResult.fromValue(deny)
+        when (permission.permission) {
+            GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE ->
+                return GeckoResult.fromValue(allow)
+            GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> {
+                // Real device position is never exposed: profile.js supplies the
+                // profile location (or a standard denial) inside the page. A
+                // native grant here could only leak the true position.
+                transientMessage = "الموقع الحقيقي للجهاز محمي؛ تُستخدم إحداثيات هذا الملف فقط."
+                return GeckoResult.fromValue(deny)
+            }
         }
-        val storageRequest = permission.permission in setOf(
-            GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS,
-            GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE,
-        )
-        if (!storageRequest || !isLiveTab(tab) || !connectionReady ||
-            tab.id != selectedTabId || activity.isFinishing || activity.isDestroyed) {
-            return GeckoResult.fromValue(deny)
+        val host = Uri.parse(permission.uri).host.orEmpty().take(150)
+        if (host.isBlank()) return GeckoResult.fromValue(deny)
+        val thirdPartyHost = permission.thirdPartyOrigin?.let { Uri.parse(it).host }.orEmpty().take(150)
+        val (title, message) = when (permission.permission) {
+            GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS ->
+                "السماح بالتخزين لهذا الموقع؟" to
+                    if (thirdPartyHost.isNotBlank()) "$host يطلب وصول $thirdPartyHost إلى كوكيز تسجيل الدخول داخل هذا الملف فقط."
+                    else "$host يطلب الوصول إلى بياناته المحفوظة داخل هذا الملف."
+            GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE ->
+                "الاحتفاظ ببيانات هذا الموقع؟" to "$host يطلب الاحتفاظ ببياناته على الجهاز داخل هذا الملف."
+            GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION ->
+                "السماح بالإشعارات؟" to "$host يريد إرسال إشعارات إليك من هذا الملف."
+            GeckoSession.PermissionDelegate.PERMISSION_XR ->
+                "السماح بالواقع الممتد؟" to "$host يطلب استخدام أجهزة الواقع الافتراضي/المعزز."
+            GeckoSession.PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS ->
+                "السماح بتشغيل المحتوى المحمي؟" to "$host يطلب الوصول إلى نظام حماية الوسائط لتشغيل محتوى محمي."
+            else -> return GeckoResult.fromValue(deny)
         }
-        tab.cancelPermission?.invoke()
+        rememberedPermission(tab, permission.permission, host)?.let { remembered ->
+            return GeckoResult.fromValue(if (remembered) allow else deny)
+        }
         val result = GeckoResult<Int>()
         var completed = false
         val originAtPrompt = tab.uri
@@ -786,25 +1167,185 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 result.complete(value)
             }
         }
-        val host = Uri.parse(permission.uri).host.orEmpty().take(150)
-        val thirdPartyHost = permission.thirdPartyOrigin?.let { Uri.parse(it).host }.orEmpty().take(150)
-        val dialog = android.app.AlertDialog.Builder(activity)
-            .setTitle("السماح بالتخزين لهذا الموقع؟")
-            .setMessage(
-                if (thirdPartyHost.isNotBlank()) "$host يطلب وصول $thirdPartyHost إلى كوكيز تسجيل الدخول داخل هذا الملف فقط."
-                else "$host يطلب الاحتفاظ ببيانات الموقع داخل هذا الملف.",
-            )
-            .setPositiveButton("السماح") { _, _ ->
-                complete(if (isLiveTab(tab) && tab.id == selectedTabId &&
-                    tab.uri == originAtPrompt && connectionReady) allow else deny)
-            }
-            .setNegativeButton("رفض") { _, _ -> complete(deny) }
-            .setOnDismissListener { complete(deny) }
-            .create()
-        tab.cancelPermission = { dialog.dismiss(); complete(deny) }
-        dialog.show()
         permission.notifyShown()
+        showPermissionPrompt(tab, title, message) { granted, remember ->
+            val stillValid = isLiveTab(tab) && tab.id == selectedTabId &&
+                tab.uri == originAtPrompt && connectionReady
+            if (remember && stillValid) rememberPermission(tab, permission.permission, host, granted)
+            if (granted && stillValid &&
+                permission.permission == GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION
+            ) requestNotificationAndroidPermission()
+            complete(if (granted && stillValid) allow else deny)
+        }
+        val dismissPrompt = tab.cancelPermission
+        tab.cancelPermission = { dismissPrompt?.invoke(); complete(deny) }
         return result
+    }
+
+    private fun requestMediaPermission(
+        tab: BrowserTab,
+        uri: String,
+        video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+        audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+        callback: GeckoSession.PermissionDelegate.MediaCallback,
+    ) {
+        if (!isLiveTab(tab) || !connectionReady || tab.id != selectedTabId ||
+            activity.isFinishing || activity.isDestroyed ||
+            (video.isNullOrEmpty() && audio.isNullOrEmpty())
+        ) {
+            callback.reject()
+            return
+        }
+        val host = Uri.parse(uri).host.orEmpty().take(150)
+        if (host.isBlank()) {
+            callback.reject()
+            return
+        }
+        val wantsCamera = !video.isNullOrEmpty()
+        val wantsMic = !audio.isNullOrEmpty()
+        val kind = when {
+            wantsCamera && wantsMic -> "الكاميرا والميكروفون"
+            wantsCamera -> "الكاميرا"
+            else -> "الميكروفون"
+        }
+        val permissionKey = 1000 + (if (wantsCamera) 1 else 0) + (if (wantsMic) 2 else 0)
+        rememberedPermission(tab, permissionKey, host)?.let { remembered ->
+            if (remembered) callback.grant(video?.firstOrNull(), audio?.firstOrNull()) else callback.reject()
+            return
+        }
+        var completed = false
+        val originAtPrompt = tab.uri
+        fun finish(granted: Boolean) {
+            if (completed) return
+            completed = true
+            tab.cancelPermission = null
+            val stillValid = isLiveTab(tab) && tab.id == selectedTabId &&
+                tab.uri == originAtPrompt && connectionReady
+            if (granted && stillValid) callback.grant(video?.firstOrNull(), audio?.firstOrNull())
+            else callback.reject()
+        }
+        showPermissionPrompt(
+            tab,
+            "السماح باستخدام $kind؟",
+            "$host يطلب استخدام $kind. لن يُسمح له إلا داخل هذا الملف، ويمكنك إيقافه بإغلاق التبويب.",
+        ) { granted, remember ->
+            if (remember && isLiveTab(tab) && tab.uri == originAtPrompt) {
+                rememberPermission(tab, permissionKey, host, granted)
+            }
+            finish(granted)
+        }
+        val dismissPrompt = tab.cancelPermission
+        tab.cancelPermission = { dismissPrompt?.invoke(); finish(false) }
+    }
+
+    /** Arabic prompt with an optional remember-choice; private tabs never remember. */
+    private fun showPermissionPrompt(
+        tab: BrowserTab,
+        title: String,
+        message: String,
+        onDecision: (granted: Boolean, remember: Boolean) -> Unit,
+    ) {
+        tab.cancelPermission?.invoke()
+        val rememberBox = android.widget.CheckBox(activity).apply {
+            text = "تذكّر اختياري لهذا الموقع في هذا الملف"
+            isChecked = false
+            visibility = if (tab.privateMode) android.view.View.GONE else android.view.View.VISIBLE
+        }
+        var decided = false
+        fun decide(granted: Boolean) {
+            if (decided) return
+            decided = true
+            tab.cancelPermission = null
+            onDecision(granted, rememberBox.isChecked && !tab.privateMode)
+        }
+        val dialog = android.app.AlertDialog.Builder(activity)
+            .setTitle(title)
+            .setMessage(message)
+            .setView(rememberBox)
+            .setPositiveButton("السماح") { _, _ -> decide(true) }
+            .setNegativeButton("رفض") { _, _ -> decide(false) }
+            .setOnDismissListener { decide(false) }
+            .create()
+        tab.cancelPermission = { dialog.dismiss(); decide(false) }
+        dialog.show()
+    }
+
+    private fun permissionPreferenceKey(permission: Int, host: String): String =
+        "perm_${permission}_${BrowserPolicy.profileKey(host.lowercase())}"
+
+    private fun rememberedPermission(tab: BrowserTab, permission: Int, host: String): Boolean? {
+        if (tab.privateMode) return null
+        val key = permissionPreferenceKey(permission, host)
+        return if (preferences.contains(key)) preferences.getBoolean(key, false) else null
+    }
+
+    private fun rememberPermission(tab: BrowserTab, permission: Int, host: String, granted: Boolean) {
+        if (tab.privateMode) return
+        preferences.edit().putBoolean(permissionPreferenceKey(permission, host), granted).apply()
+    }
+
+    private fun requestAndroidPermissions(
+        tab: BrowserTab,
+        permissions: Array<out String>?,
+        callback: GeckoSession.PermissionDelegate.Callback,
+    ) {
+        val requested = permissions?.filter { it.isNotBlank() }?.distinct().orEmpty()
+        if (!isLiveTab(tab) || requested.isEmpty() || activity.isFinishing || activity.isDestroyed) {
+            callback.reject()
+            return
+        }
+        val missing = requested.filter {
+            androidx.core.content.ContextCompat.checkSelfPermission(activity, it) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
+            callback.grant()
+            return
+        }
+        androidPermissionCallback?.reject()
+        androidPermissionCallback = callback
+        activity.requestPermissions(missing.toTypedArray(), ANDROID_PERMISSION_REQUEST)
+    }
+
+    fun onAndroidPermissionsResult(requestCode: Int, grantResults: IntArray) {
+        if (requestCode != ANDROID_PERMISSION_REQUEST) return
+        val callback = androidPermissionCallback ?: return
+        androidPermissionCallback = null
+        if (grantResults.isNotEmpty() &&
+            grantResults.all { it == android.content.pm.PackageManager.PERMISSION_GRANTED }
+        ) callback.grant() else callback.reject()
+    }
+
+    private fun requestNotificationAndroidPermission() {
+        if (android.os.Build.VERSION.SDK_INT < 33) return
+        val permission = "android.permission.POST_NOTIFICATIONS"
+        if (androidx.core.content.ContextCompat.checkSelfPermission(activity, permission) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            activity.requestPermissions(arrayOf(permission), ANDROID_PERMISSION_REQUEST + 1)
+        }
+    }
+
+    private fun webNotificationId(notification: org.mozilla.geckoview.WebNotification): Int =
+        (notification.source.orEmpty() + "|" + notification.tag).hashCode()
+
+    private fun showWebNotification(notification: org.mozilla.geckoview.WebNotification) {
+        val manager = activity.getSystemService(android.app.NotificationManager::class.java) ?: return
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            manager.createNotificationChannel(
+                android.app.NotificationChannel(
+                    "kun_web", "إشعارات المواقع", android.app.NotificationManager.IMPORTANCE_DEFAULT,
+                ),
+            )
+        }
+        val built = androidx.core.app.NotificationCompat.Builder(activity, "kun_web")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(notification.title?.take(120).orEmpty().ifBlank { "إشعار موقع" })
+            .setContentText(notification.text?.take(240).orEmpty())
+            .setSubText(notification.source?.let { runCatching { Uri.parse(it).host }.getOrNull() })
+            .setAutoCancel(true)
+            .build()
+        runCatching { manager.notify(webNotificationId(notification), built) }
     }
 
     private fun profileDirectory(profileId: String): File =
@@ -882,14 +1423,11 @@ internal class BrowserController(private var activity: BrowserActivity) {
                                 .put("locationMode", config.locationMode)
                                 .put("latitude", config.latitude.toDoubleOrNull() ?: org.json.JSONObject.NULL)
                                 .put("longitude", config.longitude.toDoubleOrNull() ?: org.json.JSONObject.NULL)
-                                .put("gpuVendor", id?.vendor.orEmpty())
-                                .put("gpuRenderer", id?.renderer.orEmpty())
-                                .put("hardwareConcurrency", id?.hardwareConcurrency ?: 8)
+                                // Only values profile.js actually consumes; GPU strings are
+                                // native prefs and unused seeds never enter the page realm.
                                 .put("canvasNoiseSeed", id?.canvasNoiseSeed ?: 0)
                                 .put("webglNoiseSeed", id?.webglNoiseSeed ?: 0)
                                 .put("audioNoiseSeed", id?.audioNoiseSeed ?: 0)
-                                .put("rectNoiseSeed", id?.rectNoiseSeed ?: 0)
-                                .put("mediaDeviceSeed", id?.mediaDeviceSeed ?: 0)
                                 .put("networkType", resolvedNet)
                                 .put(
                                     "webrtcPublicIp",
@@ -1026,6 +1564,9 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 "  pdfjs.disabled: true",
                 "  general.buildID.override: ${yamlString(BrowserEnvironment.GECKO_BUILD_ID)}",
                 "  dom.netinfo.enabled: true",
+                // Native cap so window and Worker navigator.hardwareConcurrency agree
+                // with the preset cohort without a detectable JS getter override.
+                "  dom.maxHardwareConcurrency: ${identity.hardwareConcurrency}",
                 // Modern cookie partitioning replaces legacy FPI, which breaks SSO.
                 "  privacy.firstparty.isolate: false",
                 "  browser.cache.disk.parent_directory: ${yamlString(File(directory, "cache").absolutePath)}",
@@ -1104,6 +1645,15 @@ class BrowserActivity : ComponentActivity() {
         } else {
             controller.applyLaunchConfig(BrowserLaunchConfig.from(intent))
         }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (::controller.isInitialized) controller.onAndroidPermissionsResult(requestCode, grantResults)
     }
 
     override fun onDestroy() {
