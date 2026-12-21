@@ -102,7 +102,10 @@ internal data class CloudStateDownload(
     val cookieCount: Int,
     val deviceName: String,
     val updatedAt: String,
+    /** Decrypted archive bytes (v2 payloads are decrypted before this is built). */
     val archiveBytes: ByteArray?,
+    /** Wire format reported by the server, e.g. "gecko-zip-v2-e2e" or legacy "gecko-zip-v1". */
+    val format: String = "",
 )
 
 /** Auth, account proxy, and cloud browser-profile sync calls share KUN's production API. */
@@ -114,6 +117,11 @@ internal class BrowserApi(context: Context) {
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
     private val jsonType = "application/json; charset=utf-8".toMediaType()
+
+    private companion object {
+        /** Profile-state wire format for E2E-encrypted (protocol v2) uploads. */
+        const val STATE_FORMAT_E2E_V2 = "gecko-zip-v2-e2e"
+    }
 
     val isSignedIn: Boolean get() = !accessToken().isNullOrBlank()
     val email: String get() = prefs.getString("email", "").orEmpty()
@@ -128,14 +136,35 @@ internal class BrowserApi(context: Context) {
     fun signIn(email: String, password: String) {
         val data = request("/auth/login", "POST", JSONObject().put("email", email.trim()).put("password", password), authenticated = false)
             .getJSONObject("data")
+        // Derive the E2E sync key from the password on-device; only a
+        // Keystore-encrypted copy is stored, and it is never sent to the server.
+        val syncKey = SyncCrypto.deriveKey(password, email)
+        val syncKeyEnc = try {
+            SecretCipher.encrypt(Base64.encodeToString(syncKey, Base64.NO_WRAP))
+        } finally {
+            syncKey.fill(0)
+        }
         prefs.edit()
             .putString("access_token_enc", SecretCipher.encrypt(data.getString("accessToken")))
             .putString("refresh_token_enc", SecretCipher.encrypt(data.optString("refreshToken")))
+            .putString("sync_key_enc", syncKeyEnc)
             .putString("email", email.trim().lowercase())
             .remove("access_token")
             .remove("refresh_token")
             .apply()
     }
+
+    /** The stored E2E sync key, or null if absent/undecryptable (e.g. upgraded install). */
+    private fun syncKey(): ByteArray? {
+        val encrypted = prefs.getString("sync_key_enc", null)?.takeIf(String::isNotBlank) ?: return null
+        return runCatching { Base64.decode(SecretCipher.decrypt(encrypted), Base64.NO_WRAP) }
+            .getOrNull()
+            ?.takeIf { it.size == 32 }
+    }
+
+    private fun requireSyncKey(): ByteArray = syncKey() ?: throw IllegalStateException(
+        "يلزم تسجيل الدخول من جديد لتفعيل التشفير الطرف-لطرف للمزامنة.",
+    )
 
     fun signUp(name: String, email: String, password: String) {
         request("/auth/register", "POST", JSONObject().put("email", email.trim()).put("password", password).put("fullName", name.trim()), authenticated = false)
@@ -178,7 +207,15 @@ internal class BrowserApi(context: Context) {
             profiles.add(profile)
             val libObj = row.optJSONObject("library")
             if (libObj != null && libObj.length() > 0) {
-                runCatching { BrowserLibraryCodec.decode(profile.id, libObj.toString()) }
+                // Decryption failure (wrong password/corrupt data) must surface:
+                // silently dropping the library could let a later upload
+                // overwrite the cloud copy. Legacy plaintext libraries decode as before.
+                val libraryJson = if (libObj.optString("e2e") == "v2") {
+                    decryptLibraryJson(profile.id, libObj)
+                } else {
+                    libObj.toString()
+                }
+                runCatching { BrowserLibraryCodec.decode(profile.id, libraryJson) }
                     .getOrNull()?.let { libraries[profile.id] = it }
             }
         }
@@ -190,6 +227,8 @@ internal class BrowserApi(context: Context) {
     }
 
     fun upsertBrowserProfile(profile: BrowserProfile, library: BrowserLibrary? = null): BrowserProfile {
+        val key = requireSyncKey()
+        val credentialAad = "proxy-credential:${profile.id}"
         val fp = profile.resolvedFingerprint
         val body = JSONObject()
             .put("name", profile.name)
@@ -200,8 +239,9 @@ internal class BrowserApi(context: Context) {
             .put("protocol", profile.protocol)
             .put("host", profile.host)
             .put("port", profile.port)
-            .put("username", profile.username)
-            .put("password", profile.password)
+            // Proxy credentials are E2E-encrypted; blank stays blank.
+            .put("username", if (profile.username.isBlank()) profile.username else SyncCrypto.encryptString(key, profile.username, credentialAad))
+            .put("password", if (profile.password.isBlank()) profile.password else SyncCrypto.encryptString(key, profile.password, credentialAad))
             .put("languageMode", profile.languageMode)
             .put("language", profile.language)
             .put("timeZoneMode", profile.timeZoneMode)
@@ -218,7 +258,7 @@ internal class BrowserApi(context: Context) {
             .put("fingerprint", fp.toJson())
             .put("deviceName", deviceName())
         if (library != null) {
-            body.put("library", JSONObject(BrowserLibraryCodec.encode(profile.id, library)))
+            body.put("library", encryptLibrary(profile.id, library, key))
         }
         val saved = request("/me/browser-profiles/${encodeSegment(profile.id)}", "PUT", body)
             .getJSONObject("data")
@@ -238,23 +278,28 @@ internal class BrowserApi(context: Context) {
         packed: PackedProfileState,
         library: BrowserLibrary?,
     ): CloudStateReceipt {
+        val key = requireSyncKey()
+        // The archive is E2E-encrypted before upload; the checksum sent to (and
+        // echoed by) the server is over the ciphertext, not the plaintext.
+        val ciphertext = SyncCrypto.encryptBytes(key, packed.bytes, "profile-state:$profileId")
+        val ciphertextSha256 = SyncCrypto.sha256Hex(ciphertext)
         val body = JSONObject()
-            .put("payloadBase64", Base64.encodeToString(packed.bytes, Base64.NO_WRAP))
-            .put("checksumSha256", packed.sha256)
-            .put("format", ProfileStateArchive.FORMAT)
+            .put("payloadBase64", Base64.encodeToString(ciphertext, Base64.NO_WRAP))
+            .put("checksumSha256", ciphertextSha256)
+            .put("format", STATE_FORMAT_E2E_V2)
             .put("uncompressedSizeBytes", packed.uncompressedSizeBytes)
             .put("cookieCount", packed.fileCount)
             .put("deviceName", deviceName())
         if (library != null) {
-            body.put("library", JSONObject(BrowserLibraryCodec.encode(profileId, library)))
+            body.put("library", encryptLibrary(profileId, library, key))
         }
         val data = request("/me/browser-profiles/${encodeSegment(profileId)}/state", "PUT", body)
             .getJSONObject("data")
         return CloudStateReceipt(
             profileId = data.optString("profileId", profileId),
             revision = data.optLong("revision", 1L),
-            checksumSha256 = data.optString("checksumSha256", packed.sha256),
-            compressedSizeBytes = data.optLong("compressedSizeBytes", packed.bytes.size.toLong()),
+            checksumSha256 = data.optString("checksumSha256", ciphertextSha256),
+            compressedSizeBytes = data.optLong("compressedSizeBytes", ciphertext.size.toLong()),
             uncompressedSizeBytes = data.optLong("uncompressedSizeBytes", packed.uncompressedSizeBytes),
             cookieCount = data.optInt("cookieCount", packed.fileCount),
             syncedAt = data.optString("syncedAt"),
@@ -268,6 +313,17 @@ internal class BrowserApi(context: Context) {
             val data = request(path, "GET").getJSONObject("data")
             val unchanged = data.optBoolean("unchanged", false)
             val b64 = data.optString("payloadBase64")
+            val format = data.optString("format")
+            val payload = if (!unchanged && b64.isNotBlank()) Base64.decode(b64, Base64.DEFAULT) else null
+            // v2 payloads are E2E ciphertext and are decrypted here; legacy v1
+            // payloads arrive as plaintext from the server and are used as-is.
+            // checksumSha256 is over the wire payload (ciphertext for v2).
+            val archiveBytes = when {
+                payload == null -> null
+                format == STATE_FORMAT_E2E_V2 ->
+                    SyncCrypto.decryptBytes(requireSyncKey(), payload, "profile-state:$profileId")
+                else -> payload
+            }
             CloudStateDownload(
                 profileId = data.optString("profileId", profileId),
                 revision = data.optLong("revision", knownRevision),
@@ -278,7 +334,8 @@ internal class BrowserApi(context: Context) {
                 cookieCount = data.optInt("cookieCount", 0),
                 deviceName = data.optString("deviceName"),
                 updatedAt = data.optString("updatedAt"),
-                archiveBytes = if (!unchanged && b64.isNotBlank()) Base64.decode(b64, Base64.DEFAULT) else null,
+                archiveBytes = archiveBytes,
+                format = format,
             )
         } catch (error: ApiHttpException) {
             if (error.statusCode == 404) null else throw error
@@ -289,6 +346,31 @@ internal class BrowserApi(context: Context) {
 
     private fun encodeSegment(value: String): String =
         java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+    /** Decrypts an `e2e:v2:` credential; legacy plaintext values pass through unchanged. */
+    private fun decryptCredential(value: String, profileId: String): String =
+        if (SyncCrypto.isEncryptedString(value)) {
+            SyncCrypto.decryptString(requireSyncKey(), value, "proxy-credential:$profileId")
+        } else {
+            value
+        }
+
+    /** Library wire form: `{"e2e":"v2","data":"<base64(iv||ciphertext)>"}`. */
+    private fun encryptLibrary(profileId: String, library: BrowserLibrary, key: ByteArray): JSONObject {
+        val libraryJson = BrowserLibraryCodec.encode(profileId, library)
+        val ciphertext = SyncCrypto.encryptBytes(
+            key, libraryJson.toByteArray(Charsets.UTF_8), "library:$profileId",
+        )
+        return JSONObject()
+            .put("e2e", "v2")
+            .put("data", Base64.encodeToString(ciphertext, Base64.NO_WRAP))
+    }
+
+    private fun decryptLibraryJson(profileId: String, encrypted: JSONObject): String {
+        val ciphertext = Base64.decode(encrypted.optString("data"), Base64.DEFAULT)
+        return SyncCrypto.decryptBytes(requireSyncKey(), ciphertext, "library:$profileId")
+            .toString(Charsets.UTF_8)
+    }
 
     private fun decodeCloudProfile(j: JSONObject): BrowserProfile {
         val tagsArray = j.optJSONArray("tags") ?: JSONArray()
@@ -302,8 +384,8 @@ internal class BrowserApi(context: Context) {
             protocol = j.optString("protocol", "socks5"),
             host = j.optString("host"),
             port = j.optInt("port", 0),
-            username = j.optString("username"),
-            password = j.optString("password"),
+            username = decryptCredential(j.optString("username"), j.getString("id")),
+            password = decryptCredential(j.optString("password"), j.getString("id")),
             languageMode = j.optString("languageMode", "auto"),
             language = j.optString("language"),
             timeZoneMode = j.optString("timeZoneMode", "auto"),
