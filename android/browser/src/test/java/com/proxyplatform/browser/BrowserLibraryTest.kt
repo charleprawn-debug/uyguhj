@@ -147,4 +147,44 @@ class BrowserLibraryTest {
             .put("selectedTab", 999)
         assertEquals(0, BrowserLibraryCodec.decode("a", json.toString()).selectedTab)
     }
+
+    @Test fun downloadsAndDesktopModeRoundTrip() {
+        val original = BrowserLibrary(
+            desktopMode = true,
+            downloads = listOf(
+                BrowserDownload("report.pdf", "content://media/external/downloads/42", a, "application/pdf", 1234, 99),
+            ),
+        )
+        assertEquals(original, BrowserLibraryCodec.decode("p", BrowserLibraryCodec.encode("p", original)))
+    }
+
+    @Test fun legacyLibraryWithoutDownloadsOrDesktopModeStillDecodes() {
+        val json = JSONObject(BrowserLibraryCodec.encode("p", BrowserLibrary()))
+        json.remove("downloads"); json.remove("desktopMode")
+        val decoded = BrowserLibraryCodec.decode("p", json.toString())
+        assertEquals(emptyList<BrowserDownload>(), decoded.downloads)
+        assertFalse(decoded.desktopMode)
+    }
+
+    @Test fun storedDownloadsWithUnsafeUrisAreDropped() {
+        val json = JSONObject(BrowserLibraryCodec.encode("p", BrowserLibrary()))
+        val rows = json.getJSONArray("downloads")
+        rows.put(JSONObject().put("name", "x").put("uri", "javascript:alert(1)"))
+        rows.put(JSONObject().put("name", "../evil").put("uri", "content://media/external/downloads/1"))
+        val decoded = BrowserLibraryCodec.decode("p", json.toString())
+        assertEquals(1, decoded.downloads.size)
+        assertEquals("evil", decoded.downloads.first().name)
+    }
+
+    @Test fun downloadListIsBoundedAndDeduplicatedByUri() {
+        var state = BrowserLibrary()
+        repeat(250) { index ->
+            state = state.addDownload(BrowserDownload("f$index", "content://media/$index"))
+        }
+        assertEquals(BrowserLibrary.DOWNLOAD_LIMIT, state.downloads.size)
+        state = state.addDownload(BrowserDownload("again", "content://media/249"))
+        assertEquals(BrowserLibrary.DOWNLOAD_LIMIT, state.downloads.size)
+        assertEquals("again", state.downloads.first().name)
+        assertEquals(BrowserLibrary.DOWNLOAD_LIMIT - 1, state.removeDownload("content://media/249").downloads.size)
+    }
 }
