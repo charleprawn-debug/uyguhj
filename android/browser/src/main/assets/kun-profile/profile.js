@@ -1,7 +1,9 @@
 /* global kunProfileEnvironment, exportFunction */
-/* Per-profile deterministic Canvas/WebGL noise, NetworkInformation, and Geolocation.
- * WebGL vendor/renderer, UA, platform, locale, and timezone are applied natively in Gecko C++
- * so window, iframes, Dedicated/Shared Workers, and ServiceWorkerGlobalScope stay identical. */
+/* Per-profile deterministic Canvas/WebGL/Audio noise, NetworkInformation, and Geolocation.
+ * Everything Gecko can apply natively stays native (UA, platform, WebGL vendor/renderer,
+ * locale, timezone, hardwareConcurrency cap) so window, iframes, Dedicated/Shared Workers,
+ * and ServiceWorkerGlobalScope stay identical. Only surfaces with no native per-profile
+ * equivalent are hooked here, in every frame (allFrames document_start). */
 (() => {
   "use strict";
   const cfg = kunProfileEnvironment;
@@ -148,6 +150,21 @@
       return clone;
     };
 
+    const offscreenCtxProto = page.OffscreenCanvasRenderingContext2D &&
+      page.OffscreenCanvasRenderingContext2D.prototype;
+    const origOffscreenGetImageData = offscreenCtxProto && offscreenCtxProto.getImageData;
+    if (offscreenCtxProto && typeof origOffscreenGetImageData === "function") {
+      defineMethod(offscreenCtxProto, "getImageData", function (sx, sy, sw, sh) {
+        const imageData = origOffscreenGetImageData.apply(this, arguments);
+        try {
+          if (imageData && imageData.data) {
+            perturbRgbaBytes(imageData.data, imageData.width || sw || 0, imageData.height || sh || 0, canvasSeed);
+          }
+        } catch (_) {}
+        return imageData;
+      });
+    }
+
     if (canvasProto && typeof canvasProto.toDataURL === "function") {
       const origToDataURL = canvasProto.toDataURL;
       defineMethod(canvasProto, "toDataURL", function () {
@@ -173,47 +190,64 @@
     }
   }
 
-  // 3. Hardware Concurrency alignment (matches selected device preset)
-  const hwCores = typeof cfg.hardwareConcurrency === "number" ? (cfg.hardwareConcurrency | 0) : 0;
-  if (hwCores >= 2 && hwCores <= 16) {
-    const navProto = page.Navigator && page.Navigator.prototype;
-    if (navProto) {
-      defineGetter(navProto, "hardwareConcurrency", () => hwCores);
-    }
-  }
+  // hardwareConcurrency is capped natively (dom.maxHardwareConcurrency) so the
+  // window and Worker values can never disagree; no JS getter is installed.
 
-  // 4. Deterministic Per-Profile AudioBuffer Noise (getChannelData)
+  // 4. Deterministic Per-Profile AudioBuffer Noise (getChannelData + copyFromChannel)
+  // Both readback paths apply the identical delta set, so cross-checking them
+  // cannot reveal a clean copy.
   const audioSeed = typeof cfg.audioNoiseSeed === "number" ? (cfg.audioNoiseSeed | 0) : 0;
   if (audioSeed !== 0) {
     const audioBufProto = page.AudioBuffer && page.AudioBuffer.prototype;
     const origGetChannelData = audioBufProto && audioBufProto.getChannelData;
+    const origCopyFromChannel = audioBufProto && audioBufProto.copyFromChannel;
     if (audioBufProto && typeof origGetChannelData === "function") {
       const perturbedBuffers = new WeakSet();
+      const perturbSamples = (samples, channel, seedLength) => {
+        if (!samples || typeof samples.length !== "number" || samples.length < 128) return;
+        let hasSignal = false;
+        for (let i = 0; i < samples.length; i += 17) {
+          if (samples[i] !== 0) { hasSignal = true; break; }
+        }
+        if (!hasSignal) return;
+        const rng = mulberry32((audioSeed ^ Math.imul((channel | 0) + 1, 2654435761) ^ (seedLength || samples.length)) >>> 0);
+        const count = Math.min(8, seedLength || samples.length);
+        for (let k = 0; k < count; k++) {
+          const idx = Math.floor(rng() * (seedLength || samples.length));
+          if (idx >= samples.length) { rng(); continue; }
+          const val = samples[idx];
+          if (val !== 0 && Number.isFinite(val)) {
+            const delta = (rng() < 0.5 ? -1 : 1) * 1e-7;
+            samples[idx] = val + delta;
+          }
+        }
+      };
       defineMethod(audioBufProto, "getChannelData", function (channel) {
         const samples = origGetChannelData.apply(this, arguments);
         try {
-          if (samples && typeof samples.length === "number" && samples.length >= 128 && !perturbedBuffers.has(samples)) {
-            let hasSignal = false;
-            for (let i = 0; i < samples.length; i += 17) {
-              if (samples[i] !== 0) { hasSignal = true; break; }
-            }
-            if (hasSignal) {
-              const rng = mulberry32((audioSeed ^ Math.imul((channel | 0) + 1, 2654435761) ^ samples.length) >>> 0);
-              const count = Math.min(8, samples.length);
-              for (let k = 0; k < count; k++) {
-                const idx = Math.floor(rng() * samples.length);
-                const val = samples[idx];
-                if (val !== 0 && Number.isFinite(val)) {
-                  const delta = (rng() < 0.5 ? -1 : 1) * 1e-7;
-                  samples[idx] = val + delta;
-                }
-              }
-              perturbedBuffers.add(samples);
-            }
+          if (samples && !perturbedBuffers.has(samples)) {
+            perturbSamples(samples, channel);
+            perturbedBuffers.add(samples);
           }
         } catch (_) {}
         return samples;
       });
+      if (typeof origCopyFromChannel === "function") {
+        defineMethod(audioBufProto, "copyFromChannel", function (destination, channelNumber, startInChannel) {
+          const result = origCopyFromChannel.apply(this, arguments);
+          try {
+            // If getChannelData already perturbed the source buffer, the copy
+            // is already noisy; only perturb a still-clean destination, and
+            // only for a full-buffer copy so indices line up with getChannelData.
+            const source = origGetChannelData.call(this, channelNumber);
+            const start = startInChannel | 0;
+            if (destination && start === 0 && !perturbedBuffers.has(source)) {
+              perturbSamples(destination, channelNumber, source.length);
+            }
+          } catch (_) {}
+          return result;
+        });
+      }
     }
   }
 
@@ -245,7 +279,8 @@
       const dispatchedPcs = new WeakSet();
       const origSetLocal = rtcProto.setLocalDescription;
       if (typeof origSetLocal === "function") {
-        defineMethod(rtcProto, "setLocalDescription", function (description) {
+        defineMethod(rtcProto, "setLocalDescription", function () {
+          const description = arguments[0];
           const pc = this;
           const descSdp = description && typeof description.sdp === "string" ? description.sdp : "";
           const result = origSetLocal.apply(this, arguments);
@@ -334,7 +369,9 @@
   const origWatchPos = geo.watchPosition;
   const origClearWatch = geo.clearWatch;
 
-  if (cfg.locationMode === "off") {
+  if (cfg.locationMode === "off" || cfg.locationMode === "auto") {
+    // "auto" here means the proxy exit location could not be resolved; deny
+    // with the standard error instead of falling back to the real position.
     // Deny on the native side as well; this supplies a standard Firefox permission error.
     defineMethod(geo, "getCurrentPosition", function (success) {
       if (!(this instanceof page.Geolocation)) return origGetPos.apply(this, arguments);
