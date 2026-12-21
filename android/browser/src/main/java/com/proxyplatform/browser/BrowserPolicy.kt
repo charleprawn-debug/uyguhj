@@ -76,7 +76,10 @@ internal object BrowserPolicy {
                 runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault(it)
             }
         }.getOrNull()
-        var name = sanitizeFileName(fromHeader ?: fromUrl ?: "download")
+        // A bare URL path segment without an extension (e.g. /get) is an
+        // endpoint name, not a file name; fall back to download + MIME ext.
+        val fromUrlName = fromUrl?.takeIf { '.' in it }
+        var name = sanitizeFileName(fromHeader ?: fromUrlName ?: "download")
         if ('.' !in name) {
             val extension = when (mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)) {
                 "application/pdf" -> "pdf"
@@ -103,8 +106,10 @@ internal object BrowserPolicy {
         if (cleaned.isBlank()) return "download"
         if (cleaned.length <= 120) return cleaned
         val dot = cleaned.lastIndexOf('.')
-        return if (dot in 1..115) cleaned.take(120 - (cleaned.length - dot)) + cleaned.substring(dot)
-        else cleaned.take(120)
+        val extensionLength = cleaned.length - dot
+        return if (dot > 0 && extensionLength in 2..11) {
+            cleaned.take(120 - extensionLength) + cleaned.substring(dot)
+        } else cleaned.take(120)
     }
 
     private fun search(value: String, engine: String): String {

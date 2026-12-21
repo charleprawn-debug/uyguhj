@@ -819,7 +819,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
             var lastPostedBytes = 0L
             val result = runCatching {
                 val output = openDownloadOutput(fileName, mimeType).also { storedUri = it.first }.second
-                response.body.use { input ->
+                val body = response.body ?: throw IllegalStateException("empty download response body")
+                body.use { input ->
                     output.use { out ->
                         val buffer = ByteArray(64 * 1024)
                         while (true) {
@@ -1330,7 +1331,23 @@ internal class BrowserController(private var activity: BrowserActivity) {
         (notification.source.orEmpty() + "|" + notification.tag).hashCode()
 
     private fun showWebNotification(notification: org.mozilla.geckoview.WebNotification) {
-        val manager = activity.getSystemService(android.app.NotificationManager::class.java) ?: return
+        // GeckoView 145+: the embedder must report the outcome back to Gecko,
+        // show() once the system notification is posted, dismiss() on failure.
+        // Skipping this leaves the page's Notification onshow/onclose broken.
+        val manager = activity.getSystemService(android.app.NotificationManager::class.java)
+        if (manager == null) {
+            runCatching { notification.dismiss() }
+            return
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                activity, "android.permission.POST_NOTIFICATIONS",
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            // Posting would be silently dropped by Android; tell Gecko instead.
+            runCatching { notification.dismiss() }
+            return
+        }
         if (android.os.Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(
                 android.app.NotificationChannel(
@@ -1345,7 +1362,10 @@ internal class BrowserController(private var activity: BrowserActivity) {
             .setSubText(notification.source?.let { runCatching { Uri.parse(it).host }.getOrNull() })
             .setAutoCancel(true)
             .build()
-        runCatching { manager.notify(webNotificationId(notification), built) }
+        val posted = runCatching {
+            manager.notify(webNotificationId(notification), built)
+        }.isSuccess
+        runCatching { if (posted) notification.show() else notification.dismiss() }
     }
 
     private fun profileDirectory(profileId: String): File =
@@ -1649,7 +1669,7 @@ class BrowserActivity : ComponentActivity() {
 
     override fun onRequestPermissionsResult(
         requestCode: Int,
-        permissions: Array<out String>,
+        permissions: Array<String>,
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
