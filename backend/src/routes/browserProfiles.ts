@@ -15,6 +15,35 @@ const VALID_LOCATION_MODES = new Set(['auto', 'custom', 'off']);
 const PROFILE_ID_REGEX = /^[A-Za-z0-9._:@-]{1,128}$/;
 const SHA256_REGEX = /^[0-9a-f]{64}$/i;
 
+/**
+ * End-to-end sync protocol (v2): the client encrypts with a key the server
+ * never sees (AES-256-GCM; state payload is base64 of iv||ciphertext, where
+ * the GCM tag is appended to the ciphertext by the client). The server is a
+ * dumb opaque store for these values:
+ *  - state archive: format "gecko-zip-v2-e2e", stored in payload_encrypted
+ *    as "e2e:v2:" + payloadBase64, returned byte-identical on download.
+ *  - proxy username/password: sent as "e2e:v2:<base64>", stored and returned
+ *    verbatim in username_encrypted/password_encrypted.
+ *  - library: sent as {"e2e":"v2","data":"<base64>"} and stored as-is in
+ *    library_json (see sanitizeJsonObject; only the size cap applies).
+ * The server must never attempt to decrypt any of these.
+ *
+ * DEPRECATED legacy protocol (v1, old clients): format "gecko-zip-v1" (or
+ * missing) and unprefixed credentials are plaintext on the wire (TLS only)
+ * and encrypted/decrypted by the server with encryptionService. Kept only
+ * so old clients keep syncing; new clients must use v2.
+ */
+const E2E_PREFIX = 'e2e:v2:';
+const STATE_FORMAT_E2E = 'gecko-zip-v2-e2e';
+const STATE_FORMAT_LEGACY = 'gecko-zip-v1';
+// Smallest structurally valid v2 payload: 12-byte GCM IV + 16-byte GCM tag,
+// with zero bytes of actual archive. Anything shorter cannot be iv||ct.
+const MIN_E2E_STATE_BYTES = 12 + 16;
+// Credential input cap. Legacy plaintext was capped at 512 chars; an e2e:v2:
+// value is base64(iv||ct||tag) of that plaintext, so allow room for the
+// prefix + base64 expansion instead of silently truncating ciphertext.
+const MAX_CREDENTIAL_INPUT_CHARS = 4096;
+
 function str(value: unknown, maxLength: number): string {
   if (typeof value !== 'string') return '';
   return value.trim().slice(0, maxLength);
@@ -25,12 +54,26 @@ function rawStr(value: unknown, maxLength: number): string {
   return value.slice(0, maxLength);
 }
 
-function encryptOptional(value: string): string {
-  return value ? encryptionService.encrypt(value) : '';
+/**
+ * Prepare a proxy credential for storage. An "e2e:v2:" value is already
+ * client-encrypted and is stored verbatim — the server cannot (and must
+ * not try to) decrypt it. DEPRECATED: an unprefixed value is legacy
+ * plaintext from an old client and is server-encrypted at rest.
+ */
+function storeCredential(value: string): string {
+  if (!value) return '';
+  if (value.startsWith(E2E_PREFIX)) return value;
+  return encryptionService.encrypt(value);
 }
 
-function decryptOptional(value: unknown): string {
+/**
+ * Read a stored proxy credential back for the client. "e2e:v2:" values are
+ * returned verbatim for the client to decrypt. DEPRECATED: unprefixed
+ * values are legacy server-encrypted blobs and are decrypted here.
+ */
+function readCredential(value: unknown): string {
   if (typeof value !== 'string' || !value) return '';
+  if (value.startsWith(E2E_PREFIX)) return value;
   return encryptionService.decrypt(value);
 }
 
@@ -47,6 +90,13 @@ function sanitizeTags(value: unknown): string[] {
   return Array.from(unique);
 }
 
+/**
+ * Size-capped passthrough for JSON columns (fingerprint, library_json).
+ * The library may arrive as an opaque E2E envelope {"e2e":"v2","data":
+ * "<base64>"}: it is stored and returned exactly as sent, subject only to
+ * the byte cap below (base64 inflates the plaintext by ~33%, which the
+ * 512 KB library cap already accommodates). No server-side decryption.
+ */
 function sanitizeJsonObject(value: unknown, maxBytes: number): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   const serialized = JSON.stringify(value);
@@ -67,8 +117,8 @@ function mapProfileRow(row: Record<string, any>) {
     protocol: row.protocol ?? 'socks5',
     host: row.host ?? '',
     port: Number(row.port ?? 0),
-    username: decryptOptional(row.username_encrypted),
-    password: decryptOptional(row.password_encrypted),
+    username: readCredential(row.username_encrypted),
+    password: readCredential(row.password_encrypted),
     languageMode: row.language_mode ?? 'auto',
     language: row.language ?? '',
     timeZoneMode: row.time_zone_mode ?? 'auto',
@@ -125,7 +175,7 @@ router.get('/', async (req, res) => {
   }
 });
 
-/** Create or update a browser profile with its locked fingerprint and encrypted proxy credentials. */
+/** Create or update a browser profile with its locked fingerprint and proxy credentials (e2e:v2: values stored verbatim; legacy plaintext server-encrypted). */
 router.put('/:profileId', async (req, res) => {
   const profileId = String(req.params.profileId ?? '').trim();
   if (!PROFILE_ID_REGEX.test(profileId)) {
@@ -184,8 +234,8 @@ router.put('/:profileId', async (req, res) => {
     protocol,
     host,
     port,
-    username_encrypted: protocol === 'direct' ? '' : encryptOptional(rawStr(body.username, 512)),
-    password_encrypted: protocol === 'direct' ? '' : encryptOptional(rawStr(body.password, 512)),
+    username_encrypted: protocol === 'direct' ? '' : storeCredential(rawStr(body.username, MAX_CREDENTIAL_INPUT_CHARS)),
+    password_encrypted: protocol === 'direct' ? '' : storeCredential(rawStr(body.password, MAX_CREDENTIAL_INPUT_CHARS)),
     language_mode: languageMode,
     language: str(body.language, 255),
     time_zone_mode: str(body.timeZoneMode, 16) || 'auto',
@@ -259,7 +309,15 @@ router.delete('/:profileId', async (req, res) => {
   return res.json({ data: { id: profileId, deleted: true, deletedAt: now } });
 });
 
-/** Upload an encrypted Gecko profile archive (cookies, localStorage, IndexedDB, permissions, identity, library). */
+/**
+ * Upload a Gecko profile archive (cookies, localStorage, IndexedDB,
+ * permissions, identity, library). Format "gecko-zip-v2-e2e": payloadBase64
+ * is client-side AES-256-GCM ciphertext (base64 of iv||ct) and
+ * checksumSha256 is the SHA-256 of those ciphertext bytes; the payload is
+ * stored opaque as "e2e:v2:" + payloadBase64 and never decrypted here.
+ * DEPRECATED format "gecko-zip-v1" (or missing): payloadBase64 is the
+ * plaintext archive, server-encrypted at rest for old clients.
+ */
 router.put('/:profileId/state', async (req, res) => {
   const profileId = String(req.params.profileId ?? '').trim();
   if (!PROFILE_ID_REGEX.test(profileId)) {
@@ -269,13 +327,19 @@ router.put('/:profileId/state', async (req, res) => {
   const body = req.body ?? {};
   const payloadBase64 = typeof body.payloadBase64 === 'string' ? body.payloadBase64.trim() : '';
   const checksumSha256 = typeof body.checksumSha256 === 'string' ? body.checksumSha256.trim().toLowerCase() : '';
-  const format = str(body.format, 32) || 'gecko-zip-v1';
+  const format = str(body.format, 32) || STATE_FORMAT_LEGACY;
+  const isE2eState = format === STATE_FORMAT_E2E;
   const uncompressedSizeBytes = Number(body.uncompressedSizeBytes ?? 0);
   const cookieCount = Math.max(0, Math.min(1_000_000, Math.floor(Number(body.cookieCount ?? 0) || 0)));
   const deviceName = str(body.deviceName, 255);
 
   if (!payloadBase64 || !SHA256_REGEX.test(checksumSha256)) {
     return res.status(400).json({ error: { code: 'INVALID_STATE_PAYLOAD', message: 'بيانات الحالة أو بصمة التحقق غير صالحة.' } });
+  }
+  if (!isE2eState && format !== STATE_FORMAT_LEGACY) {
+    // Reject unknown formats instead of guessing: silently server-encrypting
+    // a future E2E format (or vice versa) would corrupt the sync protocol.
+    return res.status(400).json({ error: { code: 'INVALID_STATE_FORMAT', message: 'صيغة بيانات الحالة غير مدعومة.' } });
   }
   if (!Number.isFinite(uncompressedSizeBytes) || uncompressedSizeBytes < 0 || uncompressedSizeBytes > MAX_UNCOMPRESSED_STATE_BYTES) {
     return res.status(400).json({ error: { code: 'STATE_TOO_LARGE', message: 'حجم بيانات الملف يتجاوز الحد المسموح (64 MB).' } });
@@ -285,7 +349,12 @@ router.put('/:profileId/state', async (req, res) => {
   if (rawBytes.length === 0 || rawBytes.length > MAX_COMPRESSED_STATE_BYTES) {
     return res.status(413).json({ error: { code: 'STATE_TOO_LARGE', message: 'حجم الأرشيف المضغوط يتجاوز الحد المسموح (15 MB).' } });
   }
+  if (isE2eState && rawBytes.length < MIN_E2E_STATE_BYTES) {
+    return res.status(400).json({ error: { code: 'INVALID_STATE_PAYLOAD', message: 'بيانات الحالة المشفرة غير صالحة.' } });
+  }
 
+  // For v2 this hashes the client ciphertext bytes (the server has no key
+  // and cannot hash the plaintext); for legacy v1 it hashes the archive.
   const actualSha256 = crypto.createHash('sha256').update(rawBytes).digest('hex');
   if (actualSha256 !== checksumSha256) {
     return res.status(400).json({ error: { code: 'CHECKSUM_MISMATCH', message: 'فشل التحقق من سلامة بيانات الكوكيز والملف (SHA-256).' } });
@@ -304,7 +373,9 @@ router.put('/:profileId/state', async (req, res) => {
 
   const now = new Date().toISOString();
   const nextRevision = Number(profile.state_revision ?? 0) + 1;
-  const payloadEncrypted = encryptionService.encrypt(payloadBase64);
+  // v2: store the client ciphertext opaque behind the e2e:v2: marker.
+  // DEPRECATED v1: server-encrypt the plaintext archive at rest.
+  const payloadEncrypted = isE2eState ? E2E_PREFIX + payloadBase64 : encryptionService.encrypt(payloadBase64);
 
   let libraryJson: Record<string, unknown> | undefined;
   if (body.library !== undefined) {
@@ -376,7 +447,12 @@ router.put('/:profileId/state', async (req, res) => {
   });
 });
 
-/** Download the encrypted Gecko profile archive for restoration on any device. */
+/**
+ * Download the Gecko profile archive for restoration on any device. A
+ * stored "e2e:v2:" payload is returned byte-identical (prefix stripped,
+ * format preserved) for the client to decrypt; only DEPRECATED legacy v1
+ * blobs are server-decrypted here.
+ */
 router.get('/:profileId/state', async (req, res) => {
   const profileId = String(req.params.profileId ?? '').trim();
   if (!PROFILE_ID_REGEX.test(profileId)) {
@@ -416,7 +492,12 @@ router.get('/:profileId/state', async (req, res) => {
   }
 
   try {
-    const payloadBase64 = encryptionService.decrypt(state.payload_encrypted);
+    // The e2e:v2: storage marker is authoritative: opaque client ciphertext
+    // is returned as-is, never fed to the server decryptor.
+    const storedPayload = typeof state.payload_encrypted === 'string' ? state.payload_encrypted : '';
+    const payloadBase64 = storedPayload.startsWith(E2E_PREFIX)
+      ? storedPayload.slice(E2E_PREFIX.length)
+      : encryptionService.decrypt(storedPayload);
     return res.json({
       data: {
         profileId,
