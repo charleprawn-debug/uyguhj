@@ -111,7 +111,7 @@ class BrowserLibraryTest {
             .put("selectedTab", -999)
         val state = BrowserLibraryCodec.decode("a", json.toString())
         assertEquals("system", state.theme)
-        assertEquals("duckduckgo", state.searchEngine)
+        assertEquals("google", state.searchEngine)
         assertEquals(0, state.selectedTab)
     }
 
@@ -129,6 +129,16 @@ class BrowserLibraryTest {
         val restored = BrowserLibraryCodec.decode("a", BrowserLibraryCodec.encode("a", original))
         assertEquals(0L, restored.history.first().time)
         assertEquals("", restored.bookmarks.first().title)
+    }
+
+    @Test fun googleIsTheDefaultSearchEngine() {
+        assertEquals("google", BrowserLibrary().searchEngine)
+        assertEquals("https://www.google.com/search?q=hello%20world", BrowserLibrary().address("hello world"))
+        // An explicitly saved choice is respected, not silently overridden.
+        val saved = BrowserLibraryCodec.decode(
+            "a", BrowserLibraryCodec.encode("a", BrowserLibrary(searchEngine = "duckduckgo")),
+        )
+        assertEquals("duckduckgo", saved.searchEngine)
     }
 
     @Test fun searchEngineOnlyChangesTextSearchesNotExplicitUrls() {

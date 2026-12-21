@@ -26,6 +26,14 @@ internal data class ProfileFingerprint(
     val hardwareConcurrency: Int = 8,
     val networkType: String = "cellular",
     val webrtcMode: String = "proxy",
+    /**
+     * «حماية عالية بدون عزل»: protection (proxy fail-closed, DNS/WebRTC policy,
+     * language/timezone/location, per-profile data) stays on, but no fingerprint
+     * spoofing/noise is applied, so sites see the real phone. Stored inside the
+     * fingerprint JSON so it syncs through the existing opaque JSONB column;
+     * old clients/backends ignore the unknown field, absent means false.
+     */
+    val highProtectionNoIsolation: Boolean = false,
 ) {
     val isLocked: Boolean
         get() = seed.matches(Regex("[0-9a-f]{64}")) &&
@@ -64,6 +72,7 @@ internal data class ProfileFingerprint(
         .put("hardwareConcurrency", normalizedHardwareConcurrency)
         .put("networkType", normalizedNetworkType)
         .put("webrtcMode", normalizedWebrtcMode)
+        .put("highProtectionNoIsolation", highProtectionNoIsolation)
 
     companion object {
         fun fromJson(json: JSONObject?): ProfileFingerprint? {
@@ -85,8 +94,9 @@ internal data class ProfileFingerprint(
                     .takeIf { it in setOf("cellular", "wifi", "auto") } ?: "cellular",
                 webrtcMode = json.optString("webrtcMode", "proxy").lowercase()
                     .takeIf { it in setOf("proxy", "disabled", "public") } ?: "proxy",
+                highProtectionNoIsolation = json.optBoolean("highProtectionNoIsolation", false),
             )
-            return fp.takeIf { it.isLocked || it.devicePresetId != "auto" || it.seed.isNotBlank() }
+            return fp.takeIf { it.isLocked || it.devicePresetId != "auto" || it.seed.isNotBlank() || it.highProtectionNoIsolation }
         }
     }
 }
@@ -120,6 +130,7 @@ internal data class BrowserIdentity(
         deviceLabel: String = "",
         networkType: String = "cellular",
         webrtcMode: String = "proxy",
+        highProtectionNoIsolation: Boolean = false,
     ): ProfileFingerprint =
         ProfileFingerprint(
             version = VERSION,
@@ -136,6 +147,7 @@ internal data class BrowserIdentity(
             hardwareConcurrency = hardwareConcurrency,
             networkType = networkType,
             webrtcMode = webrtcMode,
+            highProtectionNoIsolation = highProtectionNoIsolation,
         )
 
     companion object {
@@ -248,7 +260,9 @@ internal data class BrowserIdentity(
             if (fingerprint != null && fingerprint.isLocked) {
                 // Fail closed rather than render an identity no real device could
                 // produce; the portal can regenerate a coherent fingerprint.
-                check(fingerprint.isCoherent) {
+                // In no-isolation mode the spoofed identity is never rendered
+                // (real phone values show), so incoherence must not block launch.
+                check(fingerprint.highProtectionNoIsolation || fingerprint.isCoherent) {
                     "بصمة هذا الملف غير متسقة (${fingerprint.coherenceIssues.joinToString()}). أعد توليدها من إعدادات الملف قبل التصفح."
                 }
                 return BrowserIdentity(
@@ -287,6 +301,7 @@ internal data class BrowserIdentity(
             randomizeSeed: Boolean = false,
             networkType: String = "cellular",
             webrtcMode: String = "proxy",
+            highProtectionNoIsolation: Boolean = false,
         ): ProfileFingerprint {
             val seedSource = if (randomizeSeed) "kun/privacy/v2/$profileId/${UUID.randomUUID()}" else "kun/privacy/v1/$profileId"
             val seed = digest(seedSource)
@@ -307,6 +322,7 @@ internal data class BrowserIdentity(
                 hardwareConcurrency = preset.cores,
                 networkType = networkType,
                 webrtcMode = webrtcMode,
+                highProtectionNoIsolation = highProtectionNoIsolation,
             ).also { created ->
                 check(created.isCoherent) { "Generated fingerprint is incoherent: ${created.coherenceIssues}" }
             }

@@ -468,7 +468,7 @@ internal fun BrowserScreen(controller: BrowserController) {
                     }
                     SettingLabel("محرك البحث")
                     Column {
-                        listOf("duckduckgo" to "DuckDuckGo", "google" to "Google", "brave" to "Brave Search").forEach { (value, label) ->
+                        listOf("google" to "Google", "duckduckgo" to "DuckDuckGo", "brave" to "Brave Search").forEach { (value, label) ->
                             Row(Modifier.fillMaxWidth().clickable { controller.updatePreferences(engine = value) }.heightIn(min = 48.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 RadioButton(controller.library.searchEngine == value, { controller.updatePreferences(engine = value) })
@@ -801,9 +801,9 @@ internal data class BrowserStartState(val profileName: String, val direct: Boole
 internal fun BrowserStartPage(state: BrowserStartState, onSearch: () -> Unit, onNavigate: (String) -> Unit, onPanel: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val searchHome = when (state.library.searchEngine) {
-        "google" -> "https://www.google.com/"
+        "duckduckgo" -> "https://duckduckgo.com/"
         "brave" -> "https://search.brave.com/"
-        else -> "https://duckduckgo.com/"
+        else -> "https://www.google.com/"
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp)) {

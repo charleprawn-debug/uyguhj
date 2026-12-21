@@ -180,6 +180,24 @@ class BrowserIdentityTest {
         assertEquals(base.renderer, identity.renderer)
     }
 
+    @Test fun highProtectionNoIsolationRoundTripsAndDefaultsOff() {
+        val fp = BrowserIdentity.createFingerprint("no-iso", highProtectionNoIsolation = true)
+        assertTrue(fp.highProtectionNoIsolation)
+        assertEquals(fp, ProfileFingerprint.fromJson(fp.toJson()))
+        // Legacy JSON without the field (old clients/cloud rows) means isolation on.
+        val legacy = fp.toJson().apply { remove("highProtectionNoIsolation") }
+        assertEquals(false, ProfileFingerprint.fromJson(legacy)?.highProtectionNoIsolation)
+        assertEquals(false, BrowserIdentity.createFingerprint("iso").highProtectionNoIsolation)
+    }
+
+    @Test fun noIsolationIncoherentFingerprintDoesNotBlockLaunch() {
+        val base = BrowserIdentity.createFingerprint("no-iso-locked", devicePresetId = "pixel-7")
+        val incoherent = base.copy(renderer = "Adreno (TM) 740", highProtectionNoIsolation = true)
+        assertFalse(incoherent.isCoherent)
+        // Real phone values render in this mode, so identity resolution must not fail closed.
+        assertEquals(base.seed, BrowserIdentity.fromProfile("no-iso-locked", incoherent).seed)
+    }
+
     @Test fun desktopUserAgentKeepsEngineVersion() {
         val identity = BrowserIdentity.derive("desktop")
         assertEquals(

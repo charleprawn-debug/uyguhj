@@ -69,10 +69,18 @@ internal data class BrowserProfile(
     val updatedAt: Long = 0L,
 ) {
     val authenticated: Boolean get() = username.isNotBlank() || password.isNotBlank()
+    /** «حماية عالية بدون عزل»: real phone values, protection unchanged. */
+    val highProtectionNoIsolation: Boolean get() = fingerprint?.highProtectionNoIsolation == true
     val resolvedFingerprint: ProfileFingerprint
         get() = fingerprint?.takeIf { it.isLocked }
             ?: BrowserIdentity.fromProfile(id, fingerprint)
-                .toProfileFingerprint(fingerprint?.devicePresetId ?: "auto", fingerprint?.deviceLabel.orEmpty())
+                .toProfileFingerprint(
+                    fingerprint?.devicePresetId ?: "auto",
+                    fingerprint?.deviceLabel.orEmpty(),
+                    fingerprint?.normalizedNetworkType ?: "cellular",
+                    fingerprint?.normalizedWebrtcMode ?: "proxy",
+                    highProtectionNoIsolation,
+                )
     val needsCloudDownload: Boolean get() = stateRevision > 0L && stateRevision > localStateRevision
 }
 

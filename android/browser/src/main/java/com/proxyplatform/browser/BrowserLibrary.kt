@@ -24,7 +24,7 @@ internal data class BrowserLibrary(
     val tabs: List<BrowserSavedTab> = emptyList(),
     val selectedTab: Int = 0,
     val theme: String = "system",
-    val searchEngine: String = "duckduckgo",
+    val searchEngine: String = "google",
     val restoreTabs: Boolean = true,
     val rememberHistory: Boolean = true,
     val downloads: List<BrowserDownload> = emptyList(),
@@ -68,7 +68,7 @@ internal data class BrowserLibrary(
         const val TAB_LIMIT = 24
         const val DOWNLOAD_LIMIT = 200
         val themes = setOf("system", "dark", "light")
-        val engines = setOf("duckduckgo", "google", "brave")
+        val engines = setOf("google", "duckduckgo", "brave")
         fun safePage(url: String): Boolean =
             url.length <= 8192 && (url.startsWith("https://") || url.startsWith("http://")) &&
                 BrowserPolicy.webAddress(url) == url
@@ -153,7 +153,7 @@ internal object BrowserLibraryCodec {
             tabs = tabs,
             selectedTab = root.optInt("selectedTab").coerceIn(0, (tabs.size - 1).coerceAtLeast(0)),
             theme = root.optString("theme").takeIf { it in BrowserLibrary.themes } ?: "system",
-            searchEngine = root.optString("searchEngine").takeIf { it in BrowserLibrary.engines } ?: "duckduckgo",
+            searchEngine = root.optString("searchEngine").takeIf { it in BrowserLibrary.engines } ?: "google",
             restoreTabs = root.optBoolean("restoreTabs", true),
             rememberHistory = root.optBoolean("rememberHistory", true),
         )

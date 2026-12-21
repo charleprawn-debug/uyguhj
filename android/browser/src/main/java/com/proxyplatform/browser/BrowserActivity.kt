@@ -216,6 +216,9 @@ internal class BrowserController(private var activity: BrowserActivity) {
         private set
     var activeWebrtcMode by mutableStateOf("proxy")
         private set
+    /** «حماية عالية بدون عزل»: no spoofing/noise; real phone values show. */
+    var activeNoIsolation by mutableStateOf(false)
+        private set
     var library by mutableStateOf(BrowserLibrary())
         private set
     var storageError by mutableStateOf<String?>(null)
@@ -293,7 +296,10 @@ internal class BrowserController(private var activity: BrowserActivity) {
                     "لم تُكتشف المنطقة الزمنية لخروج البروكسي بعد. أعد فحص البروكسي من لوحة المتصفح؛ لن نفتح الملف بتوقيت UTC."
                 }
                 val fp = config.parsedFingerprint()
-                check(fp == null || !fp.isLocked || fp.isCoherent) {
+                // No-isolation profiles never render the spoofed identity, so
+                // its coherence cannot block launch; environment (language/
+                // timezone/location/IP) coherence above still fail-closes.
+                check(fp == null || !fp.isLocked || fp.isCoherent || fp.highProtectionNoIsolation) {
                     "بصمة هذا الملف غير متسقة. أعد توليدها من إعدادات الملف قبل التصفح."
                 }
                 check(fp?.normalizedWebrtcMode != "public" || BrowserEnvironment.isValidIpv4(config.detectedIp)) {
@@ -304,6 +310,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
             // natively through Gecko runtime prefs so HTTP, DOM, iframes, and workers match.
             val identity = BrowserIdentity.load(profileDirectory(config.profileId), config.profileId, config.parsedFingerprint())
             activeIdentity = identity
+            activeNoIsolation = config.parsedFingerprint()?.highProtectionNoIsolation == true
+            if (activeNoIsolation) scrubIdentityOverridePrefs(config.profileId)
             activeWebrtcMode = config.parsedFingerprint()?.normalizedWebrtcMode ?: "proxy"
             libraryStore = BrowserLibraryStore(profileDirectory(config.profileId), config.profileId)
             library = libraryStore?.load() ?: BrowserLibrary(
@@ -750,6 +758,12 @@ internal class BrowserController(private var activity: BrowserActivity) {
 
     // ---- Desktop mode -----------------------------------------------------
     private fun applyDesktopUserAgent(session: GeckoSession, desktop: Boolean) {
+        if (activeNoIsolation) {
+            // Real phone UA in mobile mode; Gecko's own desktop UA in desktop
+            // mode (setUserAgentMode already applied by the caller).
+            session.settings.setUserAgentOverride(null)
+            return
+        }
         val identity = activeIdentity ?: return
         session.settings.setUserAgentOverride(
             if (desktop) BrowserIdentity.desktopUserAgent(identity) else identity.userAgent,
@@ -1441,7 +1455,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
                         stage("registration")
                         val id = activeIdentity
                         val fp = config.parsedFingerprint()
-                        val resolvedNet = fp?.normalizedNetworkType
+                        val noIsolation = fp?.highProtectionNoIsolation == true
+                        val resolvedNet = if (noIsolation) "auto" else fp?.normalizedNetworkType
                             ?: if (config.mode == "direct") "auto" else "cellular"
                         privacyReply(
                             org.json.JSONObject()
@@ -1453,9 +1468,11 @@ internal class BrowserController(private var activity: BrowserActivity) {
                                 .put("longitude", config.longitude.toDoubleOrNull() ?: org.json.JSONObject.NULL)
                                 // Only values profile.js actually consumes; GPU strings are
                                 // native prefs and unused seeds never enter the page realm.
-                                .put("canvasNoiseSeed", id?.canvasNoiseSeed ?: 0)
-                                .put("webglNoiseSeed", id?.webglNoiseSeed ?: 0)
-                                .put("audioNoiseSeed", id?.audioNoiseSeed ?: 0)
+                                // Zero seeds install no noise hooks at all, so
+                                // canvas/WebGL/audio read back the real phone.
+                                .put("canvasNoiseSeed", if (noIsolation) 0 else id?.canvasNoiseSeed ?: 0)
+                                .put("webglNoiseSeed", if (noIsolation) 0 else id?.webglNoiseSeed ?: 0)
+                                .put("audioNoiseSeed", if (noIsolation) 0 else id?.audioNoiseSeed ?: 0)
                                 .put("networkType", resolvedNet)
                                 .put(
                                     "webrtcPublicIp",
@@ -1521,6 +1538,27 @@ internal class BrowserController(private var activity: BrowserActivity) {
         selectedTabId = null
     }
 
+    /**
+     * Remove identity-override prefs persisted in prefs.js by an earlier
+     * isolation-mode run of this same profile, so no-isolation mode really
+     * shows the phone. Runs before the runtime starts; other prefs untouched.
+     */
+    private fun scrubIdentityOverridePrefs(profileId: String) {
+        val prefsFile = File(profileDirectory(profileId), "prefs.js")
+        if (!prefsFile.isFile) return
+        val overridePrefs = listOf(
+            "general.useragent.override", "general.appversion.override",
+            "general.platform.override", "general.oscpu.override",
+            "webgl.vendor-string-override", "webgl.renderer-string-override",
+        )
+        runCatching {
+            val kept = prefsFile.readLines().filter { line ->
+                overridePrefs.none { line.contains("\"$it\"") }
+            }
+            prefsFile.writeText(kept.joinToString("\n", postfix = "\n"))
+        }
+    }
+
     private fun writeRuntimeConfig(config: BrowserLaunchConfig, identity: BrowserIdentity, socks5BridgePort: Int): File {
         val directory = profileDirectory(config.profileId)
         val file = File(directory, "gecko-runtime.yaml")
@@ -1563,6 +1601,23 @@ internal class BrowserController(private var activity: BrowserActivity) {
             )
         }
         val safeTimeZone = BrowserEnvironment.proxyTimeZone(config.timeZone)
+        val noIsolation = config.parsedFingerprint()?.highProtectionNoIsolation == true
+        // Identity-spoofing prefs only in isolation mode. In no-isolation mode
+        // they are omitted (and scrubbed from prefs.js) so the real phone UA,
+        // platform, GPU, and core count show; language/timezone/proxy below
+        // are protection and stay exactly as in isolation mode.
+        val identityPrefs = if (noIsolation) listOf(
+            // Stock Firefox cap; overwrites any cap persisted by isolation mode.
+            "  dom.maxHardwareConcurrency: 16",
+        ) else listOf(
+            "  general.useragent.override: ${yamlString(identity.userAgent)}",
+            "  general.appversion.override: ${yamlString(identity.firefoxAppVersion)}",
+            "  general.platform.override: ${yamlString(identity.platform)}",
+            "  general.oscpu.override: ${yamlString(identity.platform)}",
+            "  webgl.vendor-string-override: ${yamlString(identity.vendor)}",
+            "  webgl.renderer-string-override: ${yamlString(identity.renderer)}",
+            "  dom.maxHardwareConcurrency: ${identity.hardwareConcurrency}",
+        )
         // GeckoView applies this environment map to its runtime; never call Android's TimeZone.setDefault().
         val yaml = (
             listOf(
@@ -1578,13 +1633,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 "  privacy.resistFingerprinting: false",
                 "  privacy.fingerprintingProtection.overrides: ${yamlString(CANVAS_EXTRACTION_OVERRIDES)}",
                 "  privacy.baselineFingerprintingProtection.overrides: ${yamlString(CANVAS_EXTRACTION_OVERRIDES)}",
-                "  general.useragent.override: ${yamlString(identity.userAgent)}",
-                "  general.appversion.override: ${yamlString(identity.firefoxAppVersion)}",
-                "  general.platform.override: ${yamlString(identity.platform)}",
-                "  general.oscpu.override: ${yamlString(identity.platform)}",
                 "  webgl.enable-debug-renderer-info: true",
-                "  webgl.vendor-string-override: ${yamlString(identity.vendor)}",
-                "  webgl.renderer-string-override: ${yamlString(identity.renderer)}",
                 "  intl.accept_languages: ${yamlString(safeLanguage)}",
                 // Match standard release Firefox for Android defaults: no Sec-GPC header, no desktop PDF
                 // plugin list, frozen release buildID (20181001000000), and native Network Information API.
@@ -1594,9 +1643,6 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 "  pdfjs.disabled: true",
                 "  general.buildID.override: ${yamlString(BrowserEnvironment.GECKO_BUILD_ID)}",
                 "  dom.netinfo.enabled: true",
-                // Native cap so window and Worker navigator.hardwareConcurrency agree
-                // with the preset cohort without a detectable JS getter override.
-                "  dom.maxHardwareConcurrency: ${identity.hardwareConcurrency}",
                 // Modern cookie partitioning replaces legacy FPI, which breaks SSO.
                 "  privacy.firstparty.isolate: false",
                 "  browser.cache.disk.parent_directory: ${yamlString(File(directory, "cache").absolutePath)}",
@@ -1606,7 +1652,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 "  network.trr.mode: 5",
                 "  security.mixed_content.block_active_content: true",
                 "  signon.rememberSignons: false",
-            ) + BrowserNetworkPolicy.proxyPreferences(proxyPrefs).map { "  $it" } +
+            ) + identityPrefs + BrowserNetworkPolicy.proxyPreferences(proxyPrefs).map { "  $it" } +
                 BrowserNetworkPolicy.preferences(
                     config.mode,
                     config.parsedFingerprint()?.normalizedWebrtcMode ?: "proxy",
