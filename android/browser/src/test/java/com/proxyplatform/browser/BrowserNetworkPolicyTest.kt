@@ -92,4 +92,22 @@ class BrowserNetworkPolicyTest {
             assertTrue(prefs.getValue("network.dns.disablePrefetchFromHTTPS"))
         }
     }
+
+    @Test fun unknownWebrtcModeFallsBackToProxyOnlyNeverPublic() {
+        for (mode in listOf("profile", "vpn", "")) {
+            val prefs = BrowserNetworkPolicy.preferences(mode, "totally-open")
+            assertEquals(true, prefs["media.peerconnection.ice.proxy_only"])
+            assertEquals(false, prefs["network.http.http3.enable"])
+            assertEquals(false, prefs["network.proxy.failover_direct"])
+            assertEquals(true, prefs["network.proxy.socks5_remote_dns"])
+            assertEquals(true, prefs["network.dns.disableIPv6"])
+        }
+    }
+
+    @Test fun directModeWithDisabledWebrtcStaysDisabledAndProxyOnly() {
+        val prefs = BrowserNetworkPolicy.preferences("direct", "disabled")
+        assertEquals(false, prefs["media.peerconnection.enabled"])
+        assertEquals(true, prefs["media.peerconnection.ice.proxy_only"])
+        assertEquals(true, prefs["media.peerconnection.ice.no_host"])
+    }
 }
