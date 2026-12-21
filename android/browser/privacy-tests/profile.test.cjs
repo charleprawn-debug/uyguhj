@@ -87,15 +87,41 @@ function realm(override = {}) {
     }
   }
   class CanvasRenderingContext2D {
+    constructor(canvas) { this.canvas = canvas || null; }
     getImageData(_sx, _sy, sw, sh) {
+      if (this.canvas && this.canvas._pixels && sw === this.canvas.width && sh === this.canvas.height) {
+        return { width: sw, height: sh, data: new Uint8ClampedArray(this.canvas._pixels) };
+      }
       const data = new Uint8ClampedArray(sw * sh * 4).fill(128);
       return { width: sw, height: sh, data };
     }
+    putImageData(imageData) {
+      if (this.canvas) this.canvas._pixels = new Uint8ClampedArray(imageData.data);
+    }
+    drawImage(source) {
+      if (this.canvas && source && source._pixels) {
+        this.canvas._pixels = new Uint8ClampedArray(source._pixels);
+      }
+    }
   }
   class HTMLCanvasElement {
-    constructor() { this.width = 16; this.height = 16; }
-    toDataURL() { return "data:image/png;base64,native"; }
-    toBlob(cb) { cb("blob"); }
+    constructor() {
+      this.width = 16; this.height = 16;
+      this._pixels = new Uint8ClampedArray(16 * 16 * 4).fill(128);
+    }
+    getContext() { return new CanvasRenderingContext2D(this); }
+    _encode() {
+      const px = this._pixels || new Uint8ClampedArray(this.width * this.height * 4).fill(128);
+      return Buffer.from(px).toString("base64");
+    }
+    toDataURL(type) {
+      if (!(this instanceof HTMLCanvasElement)) throw new TypeError("Illegal invocation");
+      return "data:" + (type || "image/png") + ";base64," + this._encode();
+    }
+    toBlob(cb) {
+      if (!(this instanceof HTMLCanvasElement)) throw new TypeError("Illegal invocation");
+      cb({ bytes: this._encode() });
+    }
   }
   class AudioBuffer {
     getChannelData() { return this.samples; }
@@ -145,6 +171,7 @@ function realm(override = {}) {
     AudioBuffer, BaseAudioContext, Element, DOMRect, MediaDevices,
     Geolocation, RTCPeerConnection, RTCIceCandidate, RTCPeerConnectionIceEvent, RTCSessionDescription,
     Object, Array, Promise: XrayPromise, TypeError, devicePixelRatio: 2.75,
+    document: { createElement: () => new HTMLCanvasElement() },
   };
   const originals = {
     nav: Object.getOwnPropertyDescriptor(Navigator.prototype, "userAgent").get,
@@ -155,7 +182,13 @@ function realm(override = {}) {
     oscillator: BaseAudioContext.prototype.createOscillator,
   };
   vm.runInNewContext(script, {
-    window: { wrappedJSObject: page },
+    window: {
+      wrappedJSObject: page,
+      document: page.document,
+      HTMLCanvasElement, CanvasRenderingContext2D, OffscreenCanvasRenderingContext2D,
+      WebGLRenderingContext: WebGL, WebGL2RenderingContext: WebGL,
+      AudioBuffer, RTCPeerConnection, Geolocation,
+    },
     kunProfileEnvironment: { ...config, ...override },
     exportFunction: (fn, scope, opts) => {
       exportedFns.add(fn);
@@ -268,6 +301,41 @@ test("audio copyFromChannel matches getChannelData noise and cannot reveal a cle
   assert.deepEqual(Array.from(after), viaGet);
 });
 
+test("canvas toDataURL/toBlob return natural PNG data with stable per-profile noise (BrowserLeaks shape)", () => {
+  const make = (seed) => {
+    const { page } = realm({ canvasNoiseSeed: seed });
+    const canvas = page.document.createElement("canvas");
+    canvas.width = 220; canvas.height = 30;
+    canvas._pixels = new Uint8ClampedArray(220 * 30 * 4).fill(128);
+    return { page, canvas };
+  };
+  const a = make(111111);
+  const b = make(999999);
+  const urlA1 = a.canvas.toDataURL("image/png");
+  const urlA2 = a.canvas.toDataURL("image/png");
+  const urlB = b.canvas.toDataURL("image/png");
+  // BrowserLeaks marks Canvas toDataURL False unless this prefix is returned.
+  assert.ok(urlA1.startsWith("data:image/png"), urlA1.slice(0, 32));
+  assert.equal(urlA1, urlA2, "repeated extraction must be stable within a profile");
+  assert.notEqual(urlA1, urlB, "different profiles must produce different signatures");
+  const raw = "data:image/png;base64," + Buffer.from(new Uint8ClampedArray(220 * 30 * 4).fill(128)).toString("base64");
+  assert.notEqual(urlA1, raw, "signature must not be the raw device canvas");
+  // toBlob agrees with toDataURL, and getImageData carries the same noise.
+  let blobBytes = null;
+  a.canvas.toBlob((blob) => { blobBytes = blob.bytes; });
+  assert.equal("data:image/png;base64," + blobBytes, urlA1);
+  const viaPixels = Buffer.from(a.canvas.getContext("2d").getImageData(0, 0, 220, 30).data).toString("base64");
+  assert.equal("data:image/png;base64," + viaPixels, urlA1);
+  // Invalid receiver still throws the native-style TypeError.
+  assert.throws(() => a.page.HTMLCanvasElement.prototype.toDataURL.call({}), TypeError);
+  // Native appearance: name/arity preserved, no page-realm .apply from content script.
+  assert.equal(a.page.HTMLCanvasElement.prototype.toDataURL.name, "toDataURL");
+  assert.equal(a.page.HTMLCanvasElement.prototype.toDataURL.length, 0);
+  assert.equal(script.includes(".apply(this"), false);
+  assert.equal(script.includes("page.document.createElement"), false);
+  assert.ok(script.includes("Reflect.apply(origToDataURL"));
+});
+
 test("offscreen canvas readback shares canvas noise", () => {
   const { page } = realm({ canvasNoiseSeed: 111111 });
   const off = Array.from(new page.OffscreenCanvasRenderingContext2D().getImageData(0, 0, 16, 16).data);
@@ -336,6 +404,12 @@ test("native Gecko runtime disables global FPP (no Mali-G51 Worker leak or Resis
   assert.ok(activity.includes("privacy.fingerprintingProtection: false"));
   assert.ok(activity.includes("privacy.baselineFingerprintingProtection: false"));
   assert.ok(activity.includes("privacy.resistFingerprinting: false"));
+  assert.ok(activity.includes("setFingerprintingProtectionOverrides(CANVAS_EXTRACTION_OVERRIDES)"));
+  assert.ok(activity.includes("setBaselineFingerprintingProtectionOverrides(CANVAS_EXTRACTION_OVERRIDES)"));
+  assert.ok(activity.includes("privacy.fingerprintingProtection.overrides:"));
+  assert.ok(activity.includes("privacy.baselineFingerprintingProtection.overrides:"));
+  assert.ok(activity.includes("-CanvasImageExtractionPrompt"));
+  assert.ok(activity.includes("-CanvasExtractionBeforeUserInputIsBlocked"));
   assert.equal(activity.includes(".userAgentOverride("), false);
   assert.ok(activity.includes("general.useragent.override:"));
   assert.ok(activity.includes("general.appversion.override:"));

@@ -43,7 +43,7 @@
         enumerable: desc.enumerable,
         get: exportNative(function () {
           // Validate receiver natively so proto[prop] or getter.call({}) throws the exact WebIDL TypeError.
-          origGet.call(this);
+          Reflect.apply(origGet, this, []);
           return getter.call(this);
         }, getterName),
         set: desc.set,
@@ -51,6 +51,26 @@
     } catch (_) {
       // Ignore non-configurable properties on restricted realms.
     }
+  };
+
+
+  // Native methods must be captured through the Xray view (window.*) and invoked
+  // with Reflect.apply. Calling page-realm functions (window.wrappedJSObject.*)
+  // via .apply/.call from the content-script compartment throws
+  // "Permission denied to access object" in Gecko, which made canvas
+  // toDataURL() fail outright (BrowserLeaks: Canvas toDataURL False).
+  const xrayProto = (name) => {
+    try {
+      const ctor = window[name];
+      if (ctor && ctor.prototype) return ctor.prototype;
+    } catch (_) {}
+    const pageCtor = page[name];
+    return (pageCtor && pageCtor.prototype) || null;
+  };
+  const nativeMethod = (name, method) => {
+    const proto = xrayProto(name);
+    const fn = proto && proto[method];
+    return typeof fn === "function" ? fn : null;
   };
 
   // Deterministic Mulberry32 PRNG for reproducible per-profile pixel perturbation.
@@ -95,10 +115,10 @@
   const patchWebGLReadPixels = (ctor) => {
     const proto = ctor && ctor.prototype;
     if (!proto || webglSeed === 0) return;
-    const origReadPixels = proto.readPixels;
+    const origReadPixels = nativeMethod(ctor.name, "readPixels") || proto.readPixels;
     if (typeof origReadPixels !== "function") return;
     defineMethod(proto, "readPixels", function (x, y, width, height, format, type, pixels) {
-      const res = origReadPixels.apply(this, arguments);
+      const res = Reflect.apply(origReadPixels, this, arguments);
       try {
         if (pixels && typeof pixels.length === "number" && pixels.BYTES_PER_ELEMENT === 1) {
           perturbRgbaBytes(pixels, width || 0, height || 0, webglSeed);
@@ -117,10 +137,11 @@
   const canvasSeed = typeof cfg.canvasNoiseSeed === "number" ? (cfg.canvasNoiseSeed | 0) : 0;
   if (canvasSeed !== 0) {
     const ctx2dProto = page.CanvasRenderingContext2D && page.CanvasRenderingContext2D.prototype;
-    const origGetImageData = ctx2dProto && ctx2dProto.getImageData;
+    const origGetImageData = nativeMethod("CanvasRenderingContext2D", "getImageData") ||
+      (ctx2dProto && ctx2dProto.getImageData);
     if (ctx2dProto && typeof origGetImageData === "function") {
       defineMethod(ctx2dProto, "getImageData", function (sx, sy, sw, sh) {
-        const imageData = origGetImageData.apply(this, arguments);
+        const imageData = Reflect.apply(origGetImageData, this, arguments);
         try {
           if (imageData && imageData.data) {
             perturbRgbaBytes(imageData.data, imageData.width || sw || 0, imageData.height || sh || 0, canvasSeed);
@@ -131,31 +152,41 @@
     }
 
     const canvasProto = page.HTMLCanvasElement && page.HTMLCanvasElement.prototype;
+    const xrayCanvasProto = xrayProto("HTMLCanvasElement") || canvasProto;
+    const xrayCtx2dProto = xrayProto("CanvasRenderingContext2D") || ctx2dProto;
+    const xrayGetContext = xrayCanvasProto && xrayCanvasProto.getContext;
+    const xrayDrawImage = xrayCtx2dProto && xrayCtx2dProto.drawImage;
+    const xrayPutImageData = xrayCtx2dProto && xrayCtx2dProto.putImageData;
     const cloneWithNoise = (sourceCanvas) => {
-      if (!(sourceCanvas instanceof page.HTMLCanvasElement)) return null;
+      if (!sourceCanvas) return null;
       const w = sourceCanvas.width | 0;
       const h = sourceCanvas.height | 0;
-      if (w < 16 || h < 16 || !page.document || typeof page.document.createElement !== "function") return null;
-      const clone = page.document.createElement("canvas");
+      const doc = window.document || page.document;
+      if (w < 16 || h < 16 || !doc || typeof doc.createElement !== "function") return null;
+      if (typeof xrayGetContext !== "function" || typeof xrayDrawImage !== "function" ||
+          typeof xrayPutImageData !== "function" || typeof origGetImageData !== "function") return null;
+      const clone = doc.createElement("canvas");
       clone.width = w;
       clone.height = h;
-      const ctx = clone.getContext && clone.getContext("2d");
-      if (!ctx || typeof origGetImageData !== "function") return null;
-      ctx.drawImage(sourceCanvas, 0, 0);
-      const imageData = origGetImageData.call(ctx, 0, 0, w, h);
+      const ctx = Reflect.apply(xrayGetContext, clone, ["2d"]);
+      if (!ctx) return null;
+      Reflect.apply(xrayDrawImage, ctx, [sourceCanvas, 0, 0]);
+      const imageData = Reflect.apply(origGetImageData, ctx, [0, 0, w, h]);
       if (imageData && imageData.data) {
         perturbRgbaBytes(imageData.data, w, h, canvasSeed);
-        ctx.putImageData(imageData, 0, 0);
+        Reflect.apply(xrayPutImageData, ctx, [imageData, 0, 0]);
       }
-      return clone;
+      return clone.wrappedJSObject || clone;
     };
 
     const offscreenCtxProto = page.OffscreenCanvasRenderingContext2D &&
       page.OffscreenCanvasRenderingContext2D.prototype;
-    const origOffscreenGetImageData = offscreenCtxProto && offscreenCtxProto.getImageData;
+    const origOffscreenGetImageData =
+      nativeMethod("OffscreenCanvasRenderingContext2D", "getImageData") ||
+      (offscreenCtxProto && offscreenCtxProto.getImageData);
     if (offscreenCtxProto && typeof origOffscreenGetImageData === "function") {
       defineMethod(offscreenCtxProto, "getImageData", function (sx, sy, sw, sh) {
-        const imageData = origOffscreenGetImageData.apply(this, arguments);
+        const imageData = Reflect.apply(origOffscreenGetImageData, this, arguments);
         try {
           if (imageData && imageData.data) {
             perturbRgbaBytes(imageData.data, imageData.width || sw || 0, imageData.height || sh || 0, canvasSeed);
@@ -166,26 +197,25 @@
     }
 
     if (canvasProto && typeof canvasProto.toDataURL === "function") {
-      const origToDataURL = canvasProto.toDataURL;
+      const origToDataURL = nativeMethod("HTMLCanvasElement", "toDataURL") || canvasProto.toDataURL;
       defineMethod(canvasProto, "toDataURL", function () {
-        if (!(this instanceof page.HTMLCanvasElement)) return origToDataURL.apply(this, arguments);
         try {
           const noisy = cloneWithNoise(this);
-          if (noisy) return origToDataURL.apply(noisy, arguments);
+          if (noisy) return Reflect.apply(origToDataURL, noisy, arguments);
         } catch (_) {}
-        return origToDataURL.apply(this, arguments);
+        // Invalid receivers throw the native WebIDL TypeError here, as stock.
+        return Reflect.apply(origToDataURL, this, arguments);
       });
     }
 
     if (canvasProto && typeof canvasProto.toBlob === "function") {
-      const origToBlob = canvasProto.toBlob;
+      const origToBlob = nativeMethod("HTMLCanvasElement", "toBlob") || canvasProto.toBlob;
       defineMethod(canvasProto, "toBlob", function (callback) {
-        if (!(this instanceof page.HTMLCanvasElement)) return origToBlob.apply(this, arguments);
         try {
           const noisy = cloneWithNoise(this);
-          if (noisy) return origToBlob.apply(noisy, arguments);
+          if (noisy) return Reflect.apply(origToBlob, noisy, arguments);
         } catch (_) {}
-        return origToBlob.apply(this, arguments);
+        return Reflect.apply(origToBlob, this, arguments);
       });
     }
   }
@@ -199,8 +229,10 @@
   const audioSeed = typeof cfg.audioNoiseSeed === "number" ? (cfg.audioNoiseSeed | 0) : 0;
   if (audioSeed !== 0) {
     const audioBufProto = page.AudioBuffer && page.AudioBuffer.prototype;
-    const origGetChannelData = audioBufProto && audioBufProto.getChannelData;
-    const origCopyFromChannel = audioBufProto && audioBufProto.copyFromChannel;
+    const origGetChannelData = nativeMethod("AudioBuffer", "getChannelData") ||
+      (audioBufProto && audioBufProto.getChannelData);
+    const origCopyFromChannel = nativeMethod("AudioBuffer", "copyFromChannel") ||
+      (audioBufProto && audioBufProto.copyFromChannel);
     if (audioBufProto && typeof origGetChannelData === "function") {
       const perturbedBuffers = new WeakSet();
       const perturbSamples = (samples, channel, seedLength) => {
@@ -223,7 +255,7 @@
         }
       };
       defineMethod(audioBufProto, "getChannelData", function (channel) {
-        const samples = origGetChannelData.apply(this, arguments);
+        const samples = Reflect.apply(origGetChannelData, this, arguments);
         try {
           if (samples && !perturbedBuffers.has(samples)) {
             perturbSamples(samples, channel);
@@ -234,12 +266,12 @@
       });
       if (typeof origCopyFromChannel === "function") {
         defineMethod(audioBufProto, "copyFromChannel", function (destination, channelNumber, startInChannel) {
-          const result = origCopyFromChannel.apply(this, arguments);
+          const result = Reflect.apply(origCopyFromChannel, this, arguments);
           try {
             // If getChannelData already perturbed the source buffer, the copy
             // is already noisy; only perturb a still-clean destination, and
             // only for a full-buffer copy so indices line up with getChannelData.
-            const source = origGetChannelData.call(this, channelNumber);
+            const source = Reflect.apply(origGetChannelData, this, [channelNumber]);
             const start = startInChannel | 0;
             if (destination && start === 0 && !perturbedBuffers.has(source)) {
               perturbSamples(destination, channelNumber, source.length);
@@ -277,13 +309,14 @@
       };
 
       const dispatchedPcs = new WeakSet();
-      const origSetLocal = rtcProto.setLocalDescription;
+      const origSetLocal = nativeMethod("RTCPeerConnection", "setLocalDescription") ||
+        rtcProto.setLocalDescription;
       if (typeof origSetLocal === "function") {
         defineMethod(rtcProto, "setLocalDescription", function () {
           const description = arguments[0];
           const pc = this;
           const descSdp = description && typeof description.sdp === "string" ? description.sdp : "";
-          const result = origSetLocal.apply(this, arguments);
+          const result = Reflect.apply(origSetLocal, this, arguments);
           const emitCandidate = () => {
             if (dispatchedPcs.has(pc)) return;
             dispatchedPcs.add(pc);
@@ -320,7 +353,7 @@
         if (desc && typeof desc.get === "function") {
           const origGet = desc.get;
           defineGetter(rtcProto, prop, function () {
-            const val = origGet.call(this);
+            const val = Reflect.apply(origGet, this, []);
             try {
               if (val && typeof val.sdp === "string" && !val.sdp.includes(webrtcIp)) {
                 const patched = injectCandidateIntoSdp(val.sdp);
@@ -365,16 +398,16 @@
   if (!cfg.locationEnabled) return;
   const geo = page.Geolocation && page.Geolocation.prototype;
   if (!geo) return;
-  const origGetPos = geo.getCurrentPosition;
-  const origWatchPos = geo.watchPosition;
-  const origClearWatch = geo.clearWatch;
+  const origGetPos = nativeMethod("Geolocation", "getCurrentPosition") || geo.getCurrentPosition;
+  const origWatchPos = nativeMethod("Geolocation", "watchPosition") || geo.watchPosition;
+  const origClearWatch = nativeMethod("Geolocation", "clearWatch") || geo.clearWatch;
 
   if (cfg.locationMode === "off" || cfg.locationMode === "auto") {
     // "auto" here means the proxy exit location could not be resolved; deny
     // with the standard error instead of falling back to the real position.
     // Deny on the native side as well; this supplies a standard Firefox permission error.
     defineMethod(geo, "getCurrentPosition", function (success) {
-      if (!(this instanceof page.Geolocation)) return origGetPos.apply(this, arguments);
+      if (!(this instanceof page.Geolocation)) return Reflect.apply(origGetPos, this, arguments);
       const failure = arguments[1];
       if (typeof success !== "function") throw new page.TypeError("A callback is required.");
       if (typeof failure === "function") {
@@ -385,7 +418,7 @@
       }
     });
     defineMethod(geo, "watchPosition", function (success) {
-      if (!(this instanceof page.Geolocation)) return origWatchPos.apply(this, arguments);
+      if (!(this instanceof page.Geolocation)) return Reflect.apply(origWatchPos, this, arguments);
       const failure = arguments[1];
       if (typeof success !== "function") throw new page.TypeError("A callback is required.");
       if (typeof failure === "function") {
@@ -414,12 +447,12 @@
       callback(position);
     }, 0);
     defineMethod(geo, "getCurrentPosition", function (success) {
-      if (!(this instanceof page.Geolocation)) return origGetPos.apply(this, arguments);
+      if (!(this instanceof page.Geolocation)) return Reflect.apply(origGetPos, this, arguments);
       if (typeof success !== "function") throw new page.TypeError("A callback is required.");
       deliver(success);
     });
     defineMethod(geo, "watchPosition", function (success) {
-      if (!(this instanceof page.Geolocation)) return origWatchPos.apply(this, arguments);
+      if (!(this instanceof page.Geolocation)) return Reflect.apply(origWatchPos, this, arguments);
       if (typeof success !== "function") throw new page.TypeError("A callback is required.");
       const id = nextWatch++;
       watchers.add(id);
@@ -427,7 +460,7 @@
       return id;
     });
     defineMethod(geo, "clearWatch", function (id) {
-      if (!(this instanceof page.Geolocation)) return origClearWatch.apply(this, arguments);
+      if (!(this instanceof page.Geolocation)) return Reflect.apply(origClearWatch, this, arguments);
       watchers.delete(id);
     });
   }

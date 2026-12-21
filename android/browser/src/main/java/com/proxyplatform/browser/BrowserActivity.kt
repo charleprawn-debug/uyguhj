@@ -101,6 +101,7 @@ private const val EXTRA_DETECTED_IP = "kun.browser.detected_ip"
 private const val PROFILE_EXTENSION_URI = "resource://android/assets/kun-profile/"
 private const val PROFILE_EXTENSION_ID = "kun-profile-environment@kun.app"
 private const val ANDROID_PERMISSION_REQUEST = 4107
+private const val CANVAS_EXTRACTION_OVERRIDES = "-CanvasImageExtractionPrompt,-CanvasExtractionBeforeUserInputIsBlocked,-CanvasExtractionFromThirdPartiesIsBlocked"
 internal const val ACTION_CLEAR_PROFILE = "com.proxyplatform.browser.action.CLEAR_PROFILE"
 
 internal data class BrowserLaunchConfig(
@@ -345,6 +346,13 @@ internal class BrowserController(private var activity: BrowserActivity) {
             settings.setFingerprintingProtection(false)
             settings.setFingerprintingProtectionPrivateBrowsing(false)
             settings.setBaselineFingerprintingProtection(false)
+            // Even if a persisted profile/Nimbus re-enables FPP or baseline FPP,
+            // canvas extraction must never be blocked or prompt-gated (on Android
+            // there is no prompt UI, so extraction silently returns blank and
+            // sites report Canvas toDataURL as unsupported). Per-profile canvas
+            // isolation comes from the deterministic noise in profile.js.
+            settings.setFingerprintingProtectionOverrides(CANVAS_EXTRACTION_OVERRIDES)
+            settings.setBaselineFingerprintingProtectionOverrides(CANVAS_EXTRACTION_OVERRIDES)
             runtime = createRuntimeWithProfileLocales(settings, requestedLocales)
             runtime?.setWebNotificationDelegate(object : WebNotificationDelegate {
                 override fun onShowNotification(notification: org.mozilla.geckoview.WebNotification) {
@@ -1568,6 +1576,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 "  privacy.fingerprintingProtection.pbmode: false",
                 "  privacy.baselineFingerprintingProtection: false",
                 "  privacy.resistFingerprinting: false",
+                "  privacy.fingerprintingProtection.overrides: ${yamlString(CANVAS_EXTRACTION_OVERRIDES)}",
+                "  privacy.baselineFingerprintingProtection.overrides: ${yamlString(CANVAS_EXTRACTION_OVERRIDES)}",
                 "  general.useragent.override: ${yamlString(identity.userAgent)}",
                 "  general.appversion.override: ${yamlString(identity.firefoxAppVersion)}",
                 "  general.platform.override: ${yamlString(identity.platform)}",
