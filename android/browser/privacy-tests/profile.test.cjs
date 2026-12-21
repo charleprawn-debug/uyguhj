@@ -97,7 +97,18 @@ function realm(override = {}) {
     toDataURL() { return "data:image/png;base64,native"; }
     toBlob(cb) { cb("blob"); }
   }
-  class AudioBuffer { getChannelData() { return this.samples; } copyFromChannel() {} }
+  class AudioBuffer {
+    getChannelData() { return this.samples; }
+    copyFromChannel(destination, _channel, start = 0) {
+      destination.set(this.samples.subarray(start, start + destination.length));
+    }
+  }
+  class OffscreenCanvasRenderingContext2D {
+    getImageData(_sx, _sy, sw, sh) {
+      const data = new Uint8ClampedArray(sw * sh * 4).fill(128);
+      return { width: sw, height: sh, data };
+    }
+  }
   class BaseAudioContext { createOscillator() { return { detune: { value: 0 } }; } }
   class Geolocation { getCurrentPosition() {} watchPosition() {} clearWatch() {} }
   class RTCIceCandidate {
@@ -130,7 +141,7 @@ function realm(override = {}) {
   const page = {
     Navigator, Screen, NetworkInformation, navigator: navInstance,
     WebGLRenderingContext: WebGL, WebGL2RenderingContext: WebGL,
-    CanvasRenderingContext2D, HTMLCanvasElement,
+    CanvasRenderingContext2D, HTMLCanvasElement, OffscreenCanvasRenderingContext2D,
     AudioBuffer, BaseAudioContext, Element, DOMRect, MediaDevices,
     Geolocation, RTCPeerConnection, RTCIceCandidate, RTCPeerConnectionIceEvent, RTCSessionDescription,
     Object, Array, Promise: XrayPromise, TypeError, devicePixelRatio: 2.75,
@@ -224,12 +235,51 @@ test("navigator.connection.type reports cellular for 4G/5G proxies, throws on in
   assert.equal(autoPage.navigator.connection.type, "wifi");
 });
 
-test("hardwareConcurrency matches device preset and rejects invalid receiver", () => {
+test("hardwareConcurrency stays native in JS and is capped by Gecko pref so workers match", () => {
   const { page } = realm({ hardwareConcurrency: 9 });
-  assert.equal(new page.Navigator().hardwareConcurrency, 9);
-  const desc = Object.getOwnPropertyDescriptor(page.Navigator.prototype, "hardwareConcurrency");
-  assert.equal(desc.get.name, "get hardwareConcurrency");
-  assert.throws(() => desc.get.call({}), TypeError);
+  // No JS getter override: the realm value is untouched even if a stale config
+  // still carries the field; dom.maxHardwareConcurrency does the capping.
+  assert.equal(new page.Navigator().hardwareConcurrency, 4);
+  assert.ok(activity.includes("dom.maxHardwareConcurrency:"));
+  assert.equal(script.includes("\"hardwareConcurrency\""), false);
+  assert.equal(activity.includes('.put("hardwareConcurrency"'), false);
+  assert.equal(activity.includes('.put("gpuVendor"'), false);
+  assert.equal(activity.includes('.put("rectNoiseSeed"'), false);
+  assert.equal(activity.includes('.put("mediaDeviceSeed"'), false);
+});
+
+test("audio copyFromChannel matches getChannelData noise and cannot reveal a clean copy", () => {
+  const { page } = realm({ audioNoiseSeed: 12345 });
+  const make = () => {
+    const buf = new page.AudioBuffer();
+    buf.samples = new Float32Array(256).fill(0.5);
+    return buf;
+  };
+  const viaCopy = new Float32Array(256);
+  make().copyFromChannel(viaCopy, 0);
+  const viaGet = Array.from(make().getChannelData(0));
+  assert.deepEqual(Array.from(viaCopy), viaGet);
+  assert.ok(viaGet.some(v => v !== 0.5), "noise must actually be applied");
+  // Copying after getChannelData must not double-apply the delta.
+  const buf = make();
+  buf.getChannelData(0);
+  const after = new Float32Array(256);
+  buf.copyFromChannel(after, 0);
+  assert.deepEqual(Array.from(after), viaGet);
+});
+
+test("offscreen canvas readback shares canvas noise", () => {
+  const { page } = realm({ canvasNoiseSeed: 111111 });
+  const off = Array.from(new page.OffscreenCanvasRenderingContext2D().getImageData(0, 0, 16, 16).data);
+  const on = Array.from(new page.CanvasRenderingContext2D().getImageData(0, 0, 16, 16).data);
+  assert.deepEqual(off, on);
+  assert.ok(off.some(v => v !== 128));
+});
+
+test("unresolved auto geolocation denies instead of exposing the real position", async () => {
+  const { page } = realm({ locationEnabled: true, locationMode: "auto" });
+  const error = await new Promise(resolve => new page.Geolocation().getCurrentPosition(() => {}, resolve));
+  assert.equal(error.code, 1);
 });
 
 test("AudioBuffer noise is deterministic per profile, distinct across profiles, and skips silent buffers", () => {
@@ -268,6 +318,7 @@ test("webrtcPublicIp surfaces verified proxy srflx candidate immediately before 
   assert.ok(received.candidate.includes("typ srflx"));
   assert.ok(received.candidate.includes("ufrag abcd"));
   assert.ok(pc.localDescription.sdp.includes("198.51.100.77"));
+  assert.equal(page.RTCPeerConnection.prototype.setLocalDescription.length, 0);
 });
 
 test("does not fabricate WebRTC, UA client hints or dynamic script elements", () => {
