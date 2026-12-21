@@ -67,4 +67,48 @@ class BrowserEnvironmentTest {
         assertTrue("-NetworkConnection" in tokens)
         assertEquals("20181001000000", BrowserEnvironment.GECKO_BUILD_ID)
     }
+
+    @Test
+    fun coherenceAcceptsResolvedProxyEnvironment() {
+        assertEquals(
+            emptyList<String>(),
+            BrowserEnvironment.coherenceIssues("ar-SA,en-US", "Asia/Riyadh", "resolved", "24.71", "46.67"),
+        )
+        assertEquals(
+            emptyList<String>(),
+            BrowserEnvironment.coherenceIssues("en-US", "UTC", "off", "", ""),
+        )
+    }
+
+    @Test
+    fun coherenceRejectsSyntheticLocationWithoutCoordinates() {
+        assertTrue(
+            "coordinates" in BrowserEnvironment.coherenceIssues("en-US", "Europe/London", "resolved", "", ""),
+        )
+        assertTrue(
+            "coordinates" in BrowserEnvironment.coherenceIssues("en-US", "Europe/London", "custom", "91", "0"),
+        )
+        assertTrue(
+            "coordinates" in BrowserEnvironment.coherenceIssues("en-US", "Europe/London", "custom", "10", ""),
+        )
+        assertTrue(
+            "locationMode" in BrowserEnvironment.coherenceIssues("en-US", "Europe/London", "gps", "", ""),
+        )
+        assertTrue(
+            "timeZone" in BrowserEnvironment.coherenceIssues("en-US", "Not/AZone", "off", "", ""),
+        )
+        assertTrue(
+            "language" in BrowserEnvironment.coherenceIssues("not a tag", "UTC", "off", "", ""),
+        )
+    }
+
+    @Test
+    fun ipv4ValidationRejectsLeadingZerosAndOverflow() {
+        assertTrue(BrowserEnvironment.isValidIpv4("203.0.113.7"))
+        assertFalse(BrowserEnvironment.isValidIpv4("203.0.113.256"))
+        assertFalse(BrowserEnvironment.isValidIpv4("203.0.113.07"))
+        assertFalse(BrowserEnvironment.isValidIpv4("203.0.113"))
+        assertFalse(BrowserEnvironment.isValidIpv4(""))
+        assertFalse(BrowserEnvironment.isValidIpv4("example.com"))
+    }
 }
