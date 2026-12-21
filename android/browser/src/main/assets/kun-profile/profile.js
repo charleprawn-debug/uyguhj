@@ -375,7 +375,8 @@
   // 7. Network Information API alignment (cellular 4G/5G vs wifi)
   const netType = typeof cfg.networkType === "string" ? cfg.networkType.toLowerCase() : "auto";
   if (netType === "cellular" || netType === "wifi") {
-    const netRng = mulberry32((canvasSeed ^ 0x4e455431) >>> 0);
+    const netSeed = typeof cfg.networkSeed === "number" ? (cfg.networkSeed | 0) : canvasSeed;
+    const netRng = mulberry32((netSeed ^ 0x4e455431) >>> 0);
     const cellularDownlink = Math.round((18 + netRng() * 24) * 10) / 10; // 18.0 - 42.0 Mbps
     const cellularRtt = netRng() < 0.6 ? 50 : 100;
     const values = netType === "cellular"

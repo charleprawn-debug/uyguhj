@@ -1456,7 +1456,10 @@ internal class BrowserController(private var activity: BrowserActivity) {
                         val id = activeIdentity
                         val fp = config.parsedFingerprint()
                         val noIsolation = fp?.highProtectionNoIsolation == true
-                        val resolvedNet = if (noIsolation) "auto" else fp?.normalizedNetworkType
+                        // Network type is a connection/protection choice, not a
+                        // device surface: the user's chosen type applies in
+                        // no-isolation mode exactly as in isolation mode.
+                        val resolvedNet = fp?.normalizedNetworkType
                             ?: if (config.mode == "direct") "auto" else "cellular"
                         privacyReply(
                             org.json.JSONObject()
@@ -1474,6 +1477,10 @@ internal class BrowserController(private var activity: BrowserActivity) {
                                 .put("webglNoiseSeed", if (noIsolation) 0 else id?.webglNoiseSeed ?: 0)
                                 .put("audioNoiseSeed", if (noIsolation) 0 else id?.audioNoiseSeed ?: 0)
                                 .put("networkType", resolvedNet)
+                                // Per-profile seed for plausible connection
+                                // speed values; kept even in no-isolation
+                                // mode where the noise seeds above are zero.
+                                .put("networkSeed", id?.canvasNoiseSeed ?: 0)
                                 .put(
                                     "webrtcPublicIp",
                                     if (config.mode != "direct" && fp?.normalizedWebrtcMode == "public") config.detectedIp else "",

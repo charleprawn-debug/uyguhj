@@ -268,6 +268,29 @@ test("navigator.connection.type reports cellular for 4G/5G proxies, throws on in
   assert.equal(autoPage.navigator.connection.type, "wifi");
 });
 
+test("no-isolation env: chosen network type applies while device noise stays off", () => {
+  // Shape BrowserActivity sends for highProtectionNoIsolation profiles:
+  // zero noise seeds, but the user's chosen networkType + networkSeed.
+  const { page } = realm({
+    canvasNoiseSeed: 0, webglNoiseSeed: 0, audioNoiseSeed: 0,
+    networkType: "cellular", networkSeed: 987654,
+  });
+  assert.equal(page.navigator.connection.type, "cellular");
+  assert.equal(page.navigator.connection.effectiveType, "4g");
+  assert.ok(page.navigator.connection.downlink >= 18);
+  const { page: wifiPage } = realm({
+    canvasNoiseSeed: 0, webglNoiseSeed: 0, audioNoiseSeed: 0,
+    networkType: "wifi", networkSeed: 987654,
+  });
+  assert.equal(wifiPage.navigator.connection.type, "wifi");
+  // Env generation must not force auto in no-isolation mode, and the editor
+  // must keep the network chooser visible in that mode.
+  assert.equal(activity.includes('if (noIsolation) "auto"'), false);
+  const portal = fs.readFileSync(
+    path.join(root, "src/main/java/com/proxyplatform/browser/BrowserPortal.kt"), "utf8");
+  assert.equal(portal.includes("if (!fingerprint.highProtectionNoIsolation) {\n            SectionRule(\"نوع اتصال الشبكة"), false);
+});
+
 test("hardwareConcurrency stays native in JS and is capped by Gecko pref so workers match", () => {
   const { page } = realm({ hardwareConcurrency: 9 });
   // No JS getter override: the realm value is untouched even if a stale config

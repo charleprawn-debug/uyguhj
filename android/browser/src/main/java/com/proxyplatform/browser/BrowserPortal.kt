@@ -1081,7 +1081,7 @@ private fun BrowserProfileEditor(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text("حماية عالية بدون عزل", color = Ink, fontWeight = FontWeight.Bold)
                         Text(
-                            "تظهر قيم هاتفك الحقيقية للمواقع دون أي تعديل أو إخفاء، وتبقى الحماية كاملة: البروكسي ومنع التسريب واللغة والمنطقة الزمنية والموقع كما هي في هذا الملف.",
+                            "تظهر قيم هاتفك الحقيقية فقط (الجهاز والأنوية والأبعاد والكانفس وWebGL) دون أي تعديل. وتبقى كل الحماية والاتصال كما تختارها في هذا الملف: البروكسي والمنطقة واللغة والتوقيت وWebRTC ونوع الشبكة (واي فاي أو 4G/5G) والموقع ومنع التسريب.",
                             color = Muted,
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -1129,7 +1129,8 @@ private fun BrowserProfileEditor(
             } else if (initial != null && !fingerprint.highProtectionNoIsolation) {
                 Text("البصمة مقفلة لهذا الملف وتُزامَن كما هي على كل هاتف لمنع كشف تغيير الجهاز.", style = MaterialTheme.typography.bodySmall, color = Muted)
             }
-            if (!fingerprint.highProtectionNoIsolation) {
+            // Network type is a connection choice, not device isolation: it
+            // stays visible and applied in no-isolation mode too.
             SectionRule("نوع اتصال الشبكة (navigator.connection)")
             ChoiceRow(
                 listOf("شريحة 4G/5G" to "cellular", "واي فاي (Wi-Fi)" to "wifi", "تلقائي" to "auto"),
@@ -1138,7 +1139,6 @@ private fun BrowserProfileEditor(
                 fingerprint = fingerprint.copy(networkType = selectedNet)
             }
             Text("اختر شريحة 4G/5G عند استخدام بروكسي موبايل لمطابقة navigator.connection.type مع شبكة البروكسي.", style = MaterialTheme.typography.bodySmall, color = Muted)
-            }
 
             SectionRule("سياسة WebRTC")
             ChoiceRow(
