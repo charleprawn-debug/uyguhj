@@ -11,11 +11,21 @@ internal data class SyncSummary(
 )
 
 /**
- * Coordinates end-to-end cloud synchronization of browser profiles, locked fingerprints,
- * encrypted proxy settings, bookmarks/history/tabs, and full Gecko session archives
- * (cookies, localStorage, IndexedDB, permissions, NSS certs).
+ * Coordinates cloud synchronization of browser profiles, locked fingerprints,
+ * bookmarks/history/tabs, and full Gecko session archives (cookies,
+ * localStorage, IndexedDB, permissions, NSS certs).
+ *
+ * Proxy credentials, the browser library, and profile-state archives are
+ * end-to-end encrypted on-device (see [SyncCrypto]) before upload; profile
+ * metadata (name, proxy host/port, fingerprint, ...) is sent in plaintext.
+ * Consequently `BrowserProfile.stateSha256` is the server-reported checksum
+ * of the wire payload (ciphertext for v2), not of the local plaintext
+ * archive — the last synced plaintext SHA-256 is tracked locally instead
+ * (see [lastSyncedPlaintextSha]).
  */
 internal object BrowserCloudSync {
+    private const val LOCAL_SYNC_PREFS = "kun_browser_sync_local"
+
     fun profileDirectory(context: Context, profileId: String): File =
         File(context.noBackupFilesDir, "browser-profiles/${BrowserPolicy.profileKey(profileId)}")
 
@@ -34,6 +44,8 @@ internal object BrowserCloudSync {
         // 1. Merge cloud profiles (cloud is authoritative for metadata, fingerprint, and state revision).
         for (remote in cloud.profiles) {
             val local = localById[remote.id]
+            // stateSha256 is the server-reported wire-payload checksum (ciphertext
+            // under v2); equality means this device already holds that exact blob.
             val localRev = if (local != null && local.stateSha256 == remote.stateSha256 && remote.stateSha256.isNotBlank()) {
                 remote.stateRevision
             } else {
@@ -103,10 +115,14 @@ internal object BrowserCloudSync {
             return updated
         }
 
-        val restored = ProfileStateArchive.unpack(dir, profile.id, download.archiveBytes, download.checksumSha256)
+        // archiveBytes is already decrypted; download.checksumSha256 covers the
+        // wire payload (ciphertext for v2), so verify/record the plaintext hash.
+        val plaintextSha256 = SyncCrypto.sha256Hex(download.archiveBytes)
+        val restored = ProfileStateArchive.unpack(dir, profile.id, download.archiveBytes, plaintextSha256)
         if (restored.library != null) {
             BrowserLibraryStore(dir, profile.id).save(restored.library)
         }
+        rememberSyncedPlaintextSha(context, profile.id, plaintextSha256)
 
         val updated = profile.copy(
             stateRevision = download.revision,
@@ -123,7 +139,10 @@ internal object BrowserCloudSync {
 
     /**
      * Packs and uploads the profile's cookies, localStorage, IndexedDB, permissions,
-     * identity, and decrypted BrowserLibrary to the cloud. Skips upload if SHA-256 is unchanged.
+     * identity, and BrowserLibrary to the cloud; the archive and library are
+     * E2E-encrypted by [BrowserApi] before they leave the device. Skips upload
+     * when the packed plaintext SHA-256 matches the last synced one recorded
+     * locally (the server only knows the ciphertext checksum).
      */
     fun uploadProfileState(
         context: Context,
@@ -139,7 +158,9 @@ internal object BrowserCloudSync {
         if (!force && packed.fileCount == 0 && library == null) {
             return profile to false
         }
-        if (!force && profile.stateRevision > 0L && packed.sha256.equals(profile.stateSha256, ignoreCase = true)) {
+        if (!force && profile.stateRevision > 0L &&
+            packed.sha256.equals(lastSyncedPlaintextSha(context, profile.id), ignoreCase = true)
+        ) {
             return profile to false
         }
 
@@ -156,7 +177,25 @@ internal object BrowserCloudSync {
             lastDeviceName = api.deviceName(),
         )
         store.save(updated)
+        rememberSyncedPlaintextSha(context, profile.id, packed.sha256)
         return updated to true
+    }
+
+    /**
+     * SHA-256 of the plaintext archive last uploaded/downloaded for [profileId]
+     * on this device, or null if none is recorded. Kept locally because the
+     * server-side `stateSha256` is a ciphertext checksum under protocol v2.
+     */
+    private fun lastSyncedPlaintextSha(context: Context, profileId: String): String? =
+        context.getSharedPreferences(LOCAL_SYNC_PREFS, Context.MODE_PRIVATE)
+            .getString(profileId, null)
+            ?.takeIf(String::isNotBlank)
+
+    private fun rememberSyncedPlaintextSha(context: Context, profileId: String, sha256: String) {
+        context.getSharedPreferences(LOCAL_SYNC_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(profileId, sha256)
+            .apply()
     }
 
     /** Syncs one profile bidirectionally: pulls if cloud is newer, otherwise pushes local changes. */
