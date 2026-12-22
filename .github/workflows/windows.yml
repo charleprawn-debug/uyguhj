@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build KUN Browser (Windows x64)
+    name: Build privA (Windows x64)
     runs-on: windows-latest
     defaults:
       run:
@@ -54,7 +54,7 @@ jobs:
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: kun-browser-windows-x64
+          name: priva-windows-x64
           path: |
             windows/dist/*.exe
             windows/dist/SHA256SUMS.txt
