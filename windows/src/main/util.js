@@ -191,7 +191,9 @@ function withTimeout(promise, timeoutMs, message) {
       error.code = 'TIMEOUT';
       reject(error);
     }, ms);
-    if (timer && typeof timer.unref === 'function') timer.unref();
+    // No unref: the deadline must fire even when nothing else keeps the
+    // event loop alive (CI cancelled the hung-promise test otherwise).
+    // The timer is always cleared when the race settles.
   });
   return Promise.race([Promise.resolve(promise), deadline])
     .finally(() => { if (timer) clearTimeout(timer); });
