@@ -36,6 +36,46 @@ const SHA256_REGEX = /^[0-9a-f]{64}$/i;
 const E2E_PREFIX = 'e2e:v2:';
 const STATE_FORMAT_E2E = 'gecko-zip-v2-e2e';
 const STATE_FORMAT_LEGACY = 'gecko-zip-v1';
+// Windows client state archive: same opaque e2e:v2: storage as Android v2
+// (base64 of iv||ct, checksum over ciphertext, never decrypted here), but a
+// separate per-platform row so Windows and Android archives/revisions never
+// overwrite each other. 'windows-zip-v2-e2e' is accepted as an alias.
+const STATE_FORMAT_WINDOWS_E2E = 'windows-state-v2-e2e';
+const STATE_FORMAT_WINDOWS_ZIP_E2E = 'windows-zip-v2-e2e';
+
+/**
+ * Per-platform state sync API:
+ *  - GET  /:profileId/state?platform=android|windows   (query; default android)
+ *  - PUT  /:profileId/state  with "platform" in the JSON body and/or the
+ *    ?platform= query; if both are present they must agree. Default android,
+ *    so existing Android clients (which send no platform) are unchanged.
+ *  - Accepted formats: android -> "gecko-zip-v2-e2e" or legacy
+ *    "gecko-zip-v1" (missing format also means legacy, as before);
+ *    windows -> "windows-state-v2-e2e" (alias "windows-zip-v2-e2e"), format
+ *    is required. Unknown platform, or a format that does not belong to the
+ *    platform, is rejected with 400.
+ *  - Revisions and knownRevision are per platform.
+ *  - The aggregate columns on browser_profiles (state_revision/state_sha256/
+ *    state_size_bytes/state_cookie_count/state_synced_at, plus library_json
+ *    and last_device_name/updated_at) describe the ANDROID state only and are
+ *    updated only by android uploads. A windows upload touches no
+ *    browser_profiles column at all, so it can never corrupt Android's
+ *    revision/checksum bookkeeping (Android decides downloads from them).
+ *    Windows clients sync profile metadata/library via PUT /:profileId.
+ * Requires database/12_browser_profile_state_platforms.sql to be applied
+ * before this backend is deployed (platform column + per-platform unique key).
+ */
+type StatePlatform = 'android' | 'windows';
+const STATE_PLATFORMS = new Set<string>(['android', 'windows']);
+
+/** Parse a platform value; undefined/null/'' means "not sent" (default). */
+function parseStatePlatform(value: unknown): StatePlatform | null | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return undefined;
+  return STATE_PLATFORMS.has(normalized) ? (normalized as StatePlatform) : null;
+}
 // Smallest structurally valid v2 payload: 12-byte GCM IV + 16-byte GCM tag,
 // with zero bytes of actual archive. Anything shorter cannot be iv||ct.
 const MIN_E2E_STATE_BYTES = 12 + 16;
@@ -276,7 +316,7 @@ router.put('/:profileId', async (req, res) => {
   return res.json({ data: mapProfileRow(saved as Record<string, any>) });
 });
 
-/** Soft-delete a browser profile and purge its encrypted state archive. */
+/** Soft-delete a browser profile and purge its encrypted state archives (all platforms). */
 router.delete('/:profileId', async (req, res) => {
   const profileId = String(req.params.profileId ?? '').trim();
   if (!PROFILE_ID_REGEX.test(profileId)) {
@@ -310,13 +350,14 @@ router.delete('/:profileId', async (req, res) => {
 });
 
 /**
- * Upload a Gecko profile archive (cookies, localStorage, IndexedDB,
- * permissions, identity, library). Format "gecko-zip-v2-e2e": payloadBase64
- * is client-side AES-256-GCM ciphertext (base64 of iv||ct) and
- * checksumSha256 is the SHA-256 of those ciphertext bytes; the payload is
- * stored opaque as "e2e:v2:" + payloadBase64 and never decrypted here.
- * DEPRECATED format "gecko-zip-v1" (or missing): payloadBase64 is the
- * plaintext archive, server-encrypted at rest for old clients.
+ * Upload a per-platform profile archive (see the platform API note above).
+ * Android format "gecko-zip-v2-e2e" and Windows formats
+ * "windows-state-v2-e2e"/"windows-zip-v2-e2e": payloadBase64 is client-side
+ * AES-256-GCM ciphertext (base64 of iv||ct) and checksumSha256 is the
+ * SHA-256 of those ciphertext bytes; the payload is stored opaque as
+ * "e2e:v2:" + payloadBase64 and never decrypted here.
+ * DEPRECATED Android format "gecko-zip-v1" (or missing, android only):
+ * payloadBase64 is the plaintext archive, server-encrypted at rest.
  */
 router.put('/:profileId/state', async (req, res) => {
   const profileId = String(req.params.profileId ?? '').trim();
@@ -325,10 +366,23 @@ router.put('/:profileId/state', async (req, res) => {
   }
 
   const body = req.body ?? {};
+  // Platform: JSON body field and/or ?platform= query; both present must agree.
+  const bodyPlatform = parseStatePlatform(body.platform);
+  const queryPlatform = parseStatePlatform(req.query.platform);
+  if (bodyPlatform === null || queryPlatform === null || (bodyPlatform && queryPlatform && bodyPlatform !== queryPlatform)) {
+    return res.status(400).json({ error: { code: 'INVALID_STATE_PLATFORM', message: 'منصة بيانات الحالة غير مدعومة.' } });
+  }
+  const platform: StatePlatform = bodyPlatform ?? queryPlatform ?? 'android';
   const payloadBase64 = typeof body.payloadBase64 === 'string' ? body.payloadBase64.trim() : '';
   const checksumSha256 = typeof body.checksumSha256 === 'string' ? body.checksumSha256.trim().toLowerCase() : '';
-  const format = str(body.format, 32) || STATE_FORMAT_LEGACY;
-  const isE2eState = format === STATE_FORMAT_E2E;
+  // Missing format defaults to legacy v1 for android only (old clients);
+  // windows has no legacy format, so a missing/foreign format is rejected below.
+  const format = str(body.format, 32) || (platform === 'android' ? STATE_FORMAT_LEGACY : '');
+  const isE2eState = format === STATE_FORMAT_E2E ||
+    format === STATE_FORMAT_WINDOWS_E2E || format === STATE_FORMAT_WINDOWS_ZIP_E2E;
+  const formatMatchesPlatform = platform === 'android'
+    ? format === STATE_FORMAT_E2E || format === STATE_FORMAT_LEGACY
+    : format === STATE_FORMAT_WINDOWS_E2E || format === STATE_FORMAT_WINDOWS_ZIP_E2E;
   const uncompressedSizeBytes = Number(body.uncompressedSizeBytes ?? 0);
   const cookieCount = Math.max(0, Math.min(1_000_000, Math.floor(Number(body.cookieCount ?? 0) || 0)));
   const deviceName = str(body.deviceName, 255);
@@ -336,10 +390,11 @@ router.put('/:profileId/state', async (req, res) => {
   if (!payloadBase64 || !SHA256_REGEX.test(checksumSha256)) {
     return res.status(400).json({ error: { code: 'INVALID_STATE_PAYLOAD', message: 'بيانات الحالة أو بصمة التحقق غير صالحة.' } });
   }
-  if (!isE2eState && format !== STATE_FORMAT_LEGACY) {
-    // Reject unknown formats instead of guessing: silently server-encrypting
-    // a future E2E format (or vice versa) would corrupt the sync protocol.
-    return res.status(400).json({ error: { code: 'INVALID_STATE_FORMAT', message: 'صيغة بيانات الحالة غير مدعومة.' } });
+  if (!formatMatchesPlatform) {
+    // Reject unknown formats and formats belonging to the other platform
+    // instead of guessing: silently server-encrypting a future E2E format
+    // (or storing a Windows archive as Android state) would corrupt sync.
+    return res.status(400).json({ error: { code: 'INVALID_STATE_FORMAT', message: 'صيغة بيانات الحالة غير مدعومة لهذه المنصة.' } });
   }
   if (!Number.isFinite(uncompressedSizeBytes) || uncompressedSizeBytes < 0 || uncompressedSizeBytes > MAX_UNCOMPRESSED_STATE_BYTES) {
     return res.status(400).json({ error: { code: 'STATE_TOO_LARGE', message: 'حجم بيانات الملف يتجاوز الحد المسموح (64 MB).' } });
@@ -371,8 +426,26 @@ router.put('/:profileId/state', async (req, res) => {
     return res.status(404).json({ error: { code: 'BROWSER_PROFILE_NOT_FOUND', message: 'ملف المتصفح غير موجود في السحابة.' } });
   }
 
+  // Revisions are per platform: read this platform's existing state row.
+  const { data: existingState, error: existingStateError } = await supabaseAdmin
+    .from('browser_profile_states')
+    .select('revision')
+    .eq('user_id', req.user!.id)
+    .eq('profile_id', profileId)
+    .eq('platform', platform)
+    .maybeSingle();
+
+  if (existingStateError) {
+    return res.status(500).json({ error: { code: 'STATE_SAVE_FAILED', message: 'تعذر حفظ بيانات الكوكيز والملف في السحابة.' } });
+  }
+
   const now = new Date().toISOString();
-  const nextRevision = Number(profile.state_revision ?? 0) + 1;
+  // Android keeps its historical monotonicity: never go below the aggregate
+  // state_revision + 1 (e.g. after a delete/recreate purged the state row),
+  // so a client's knownRevision can never falsely report "unchanged".
+  const nextRevision = platform === 'android'
+    ? Math.max(Number(profile.state_revision ?? 0), Number(existingState?.revision ?? 0)) + 1
+    : Number(existingState?.revision ?? 0) + 1;
   // v2: store the client ciphertext opaque behind the e2e:v2: marker.
   // DEPRECATED v1: server-encrypt the plaintext archive at rest.
   const payloadEncrypted = isE2eState ? E2E_PREFIX + payloadBase64 : encryptionService.encrypt(payloadBase64);
@@ -392,6 +465,7 @@ router.put('/:profileId/state', async (req, res) => {
       {
         user_id: req.user!.id,
         profile_id: profileId,
+        platform,
         revision: nextRevision,
         format,
         checksum_sha256: actualSha256,
@@ -402,40 +476,49 @@ router.put('/:profileId/state', async (req, res) => {
         device_name: deviceName,
         updated_at: now,
       },
-      { onConflict: 'user_id,profile_id' },
+      { onConflict: 'user_id,profile_id,platform' },
     );
 
   if (stateError) {
     return res.status(500).json({ error: { code: 'STATE_SAVE_FAILED', message: 'تعذر حفظ بيانات الكوكيز والملف في السحابة.' } });
   }
 
-  const profileUpdate: Record<string, unknown> = {
-    state_revision: nextRevision,
-    state_sha256: actualSha256,
-    state_size_bytes: rawBytes.length,
-    state_cookie_count: cookieCount,
-    state_synced_at: now,
-    last_opened_at: now,
-    last_device_name: deviceName,
-    updated_at: now,
-  };
-  if (libraryJson !== undefined) {
-    profileUpdate.library_json = libraryJson;
-  }
+  // Aggregate browser_profiles columns describe the Android state only (see
+  // platform API note): a windows upload must not touch them, library_json,
+  // or updated_at, otherwise Android clients would see a foreign
+  // revision/checksum and skip or mis-restore their own archive. A library
+  // sent with a windows upload is size-validated above but not applied;
+  // Windows syncs library/metadata via PUT /:profileId.
+  if (platform === 'android') {
+    const profileUpdate: Record<string, unknown> = {
+      state_revision: nextRevision,
+      state_sha256: actualSha256,
+      state_size_bytes: rawBytes.length,
+      state_cookie_count: cookieCount,
+      state_synced_at: now,
+      last_opened_at: now,
+      last_device_name: deviceName,
+      updated_at: now,
+    };
+    if (libraryJson !== undefined) {
+      profileUpdate.library_json = libraryJson;
+    }
 
-  const { error: metaError } = await supabaseAdmin
-    .from('browser_profiles')
-    .update(profileUpdate)
-    .eq('user_id', req.user!.id)
-    .eq('profile_id', profileId);
+    const { error: metaError } = await supabaseAdmin
+      .from('browser_profiles')
+      .update(profileUpdate)
+      .eq('user_id', req.user!.id)
+      .eq('profile_id', profileId);
 
-  if (metaError) {
-    return res.status(500).json({ error: { code: 'STATE_METADATA_FAILED', message: 'تعذر تحديث بيانات مزامنة الملف.' } });
+    if (metaError) {
+      return res.status(500).json({ error: { code: 'STATE_METADATA_FAILED', message: 'تعذر تحديث بيانات مزامنة الملف.' } });
+    }
   }
 
   return res.json({
     data: {
       profileId,
+      platform,
       revision: nextRevision,
       format,
       checksumSha256: actualSha256,
@@ -448,7 +531,8 @@ router.put('/:profileId/state', async (req, res) => {
 });
 
 /**
- * Download the Gecko profile archive for restoration on any device. A
+ * Download the per-platform profile archive (?platform=android|windows,
+ * default android; knownRevision applies to that platform's revision). A
  * stored "e2e:v2:" payload is returned byte-identical (prefix stripped,
  * format preserved) for the client to decrypt; only DEPRECATED legacy v1
  * blobs are server-decrypted here.
@@ -459,13 +543,19 @@ router.get('/:profileId/state', async (req, res) => {
     return res.status(400).json({ error: { code: 'INVALID_PROFILE_ID', message: 'معرّف الملف غير صالح.' } });
   }
 
+  const queryPlatform = parseStatePlatform(req.query.platform);
+  if (queryPlatform === null) {
+    return res.status(400).json({ error: { code: 'INVALID_STATE_PLATFORM', message: 'منصة بيانات الحالة غير مدعومة.' } });
+  }
+  const platform: StatePlatform = queryPlatform ?? 'android';
   const knownRevision = Number(req.query.knownRevision ?? 0);
 
   const { data: state, error } = await supabaseAdmin
     .from('browser_profile_states')
-    .select('profile_id,revision,format,checksum_sha256,uncompressed_size_bytes,compressed_size_bytes,cookie_count,payload_encrypted,device_name,updated_at')
+    .select('profile_id,platform,revision,format,checksum_sha256,uncompressed_size_bytes,compressed_size_bytes,cookie_count,payload_encrypted,device_name,updated_at')
     .eq('user_id', req.user!.id)
     .eq('profile_id', profileId)
+    .eq('platform', platform)
     .maybeSingle();
 
   if (error) {
@@ -480,8 +570,10 @@ router.get('/:profileId/state', async (req, res) => {
     return res.json({
       data: {
         profileId,
+        platform,
         revision,
         unchanged: true,
+        format: state.format,
         checksumSha256: state.checksum_sha256,
         compressedSizeBytes: Number(state.compressed_size_bytes ?? 0),
         uncompressedSizeBytes: Number(state.uncompressed_size_bytes ?? 0),
@@ -501,6 +593,7 @@ router.get('/:profileId/state', async (req, res) => {
     return res.json({
       data: {
         profileId,
+        platform,
         revision,
         unchanged: false,
         format: state.format,

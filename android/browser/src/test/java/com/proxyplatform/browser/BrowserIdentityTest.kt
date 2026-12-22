@@ -1,6 +1,7 @@
 package com.proxyplatform.browser
 
 import java.nio.file.Files
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -196,6 +197,61 @@ class BrowserIdentityTest {
         assertFalse(incoherent.isCoherent)
         // Real phone values render in this mode, so identity resolution must not fail closed.
         assertEquals(base.seed, BrowserIdentity.fromProfile("no-iso-locked", incoherent).seed)
+    }
+
+    @Test fun windowsFingerprintObjectRoundTripsUntouched() {
+        // Opaque Windows-client object nested in the synced fingerprint JSON:
+        // Android must preserve it verbatim through fromJson/toJson, through
+        // regeneration (createFingerprint) and identity resolution
+        // (toProfileFingerprint), without interpreting it.
+        val windows = JSONObject()
+            .put("version", 1)
+            .put("seed", "b".repeat(64))
+            .put("userAgent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:157.0) Gecko/20100101 Firefox/157.0")
+            .put("screen", JSONObject().put("width", 1920).put("height", 1080))
+            .put("fonts", org.json.JSONArray(listOf("Segoe UI", "Arial")))
+        val base = BrowserIdentity.createFingerprint("win-shared", devicePresetId = "pixel-8")
+        val shared = base.copy(windowsJson = windows.toString())
+        assertTrue(shared.isCoherent) // windows object does not affect Android coherence
+
+        val json = shared.toJson()
+        assertEquals("b".repeat(64), json.getJSONObject("windows").getString("seed"))
+        assertEquals(1920, json.getJSONObject("windows").getJSONObject("screen").getInt("width"))
+        assertEquals("Arial", json.getJSONObject("windows").getJSONArray("fonts").getString(1))
+
+        val restored = ProfileFingerprint.fromJson(json)!!
+        // Semantic round-trip (key order in raw text may normalize).
+        assertEquals(
+            windows.getString("userAgent"),
+            JSONObject(restored.windowsJson).getString("userAgent"),
+        )
+        assertEquals(restored, ProfileFingerprint.fromJson(restored.toJson()))
+        assertEquals(base.seed, restored.seed)
+        assertTrue(restored.isLocked)
+
+        // Regeneration / resolution keep the windows object.
+        val regenerated = BrowserIdentity.createFingerprint(
+            "win-shared", randomizeSeed = true, windowsJson = restored.windowsJson,
+        )
+        assertEquals(restored.windowsJson, regenerated.windowsJson)
+        val resolved = BrowserIdentity.fromProfile("win-shared", restored)
+            .toProfileFingerprint(windowsJson = restored.windowsJson)
+        assertEquals(restored.windowsJson, resolved.windowsJson)
+
+        // Windows-only fingerprint (profile created on Windows): fromJson must
+        // not drop it, or the next Android sync would erase it from the cloud.
+        val windowsOnly = ProfileFingerprint.fromJson(JSONObject().put("windows", windows))
+        assertTrue(windowsOnly != null)
+        assertEquals(
+            "b".repeat(64),
+            windowsOnly!!.toJson().getJSONObject("windows").getString("seed"),
+        )
+
+        // Absent / non-object windows values stay absent; no key is emitted.
+        assertEquals("", ProfileFingerprint.fromJson(base.toJson())!!.windowsJson)
+        assertFalse(base.toJson().has("windows"))
+        val nonObject = base.toJson().put("windows", "not-an-object")
+        assertEquals("", ProfileFingerprint.fromJson(nonObject)!!.windowsJson)
     }
 
     @Test fun desktopUserAgentKeepsEngineVersion() {

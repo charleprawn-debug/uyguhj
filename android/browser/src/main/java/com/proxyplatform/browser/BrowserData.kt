@@ -80,6 +80,9 @@ internal data class BrowserProfile(
                     fingerprint?.normalizedNetworkType ?: "cellular",
                     fingerprint?.normalizedWebrtcMode ?: "proxy",
                     highProtectionNoIsolation,
+                    // Preserve the opaque Windows fingerprint object through
+                    // resolution, or syncing from Android would strip it.
+                    fingerprint?.windowsJson.orEmpty(),
                 )
     val needsCloudDownload: Boolean get() = stateRevision > 0L && stateRevision > localStateRevision
 }

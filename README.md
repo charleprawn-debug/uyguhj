@@ -76,7 +76,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 ## Database
 
-Run `database/01_schema.sql`, the corrected `database/02_seed_data.sql`, then `database/03_wallet_plans.sql`, `database/04_user_feature_grants.sql`, `database/05_subscription_plans.sql`, `database/06_market_proxy_purchases.sql`, `database/07_provider_marketplace.sql`, `database/08_wallet_topups.sql`, `database/09_provider_topup_verification.sql`, `database/10_external_proxy_providers.sql`, and `database/11_browser_cloud_sync.sql` in the Supabase SQL editor. The migrations add wallet balances, transaction history, independent subscription packages, atomic wallet purchases, individual admin feature grants, provider-backed proxy checkout, and auditable wallet top-up requests. Configure the payment addresses, minimums, and exchange rates from the admin dashboard under **طرق الشحن**; methods stay unavailable until an address is configured and enabled. Top-up requests are credited only through the admin's atomic approval action, with a unique method/reference constraint to prevent duplicate credits. Automatic provider verification can be added when official provider API credentials/webhooks are configured; the safe fallback never credits based only on a user-entered reference. The Android marketplace no longer displays `proxy_products`; the provider catalog supplies countries, states, providers, plans, and prices. The schema uses Supabase Auth's `auth.users` table and requires Supabase rather than plain PostgreSQL.
+Run `database/01_schema.sql`, the corrected `database/02_seed_data.sql`, then `database/03_wallet_plans.sql`, `database/04_user_feature_grants.sql`, `database/05_subscription_plans.sql`, `database/06_market_proxy_purchases.sql`, `database/07_provider_marketplace.sql`, `database/08_wallet_topups.sql`, `database/09_provider_topup_verification.sql`, `database/10_external_proxy_providers.sql`, `database/11_browser_cloud_sync.sql`, and `database/12_browser_profile_state_platforms.sql` (per-platform browser profile state for the Windows client; apply it before deploying the matching backend) in the Supabase SQL editor. The migrations add wallet balances, transaction history, independent subscription packages, atomic wallet purchases, individual admin feature grants, provider-backed proxy checkout, and auditable wallet top-up requests. Configure the payment addresses, minimums, and exchange rates from the admin dashboard under **طرق الشحن**; methods stay unavailable until an address is configured and enabled. Top-up requests are credited only through the admin's atomic approval action, with a unique method/reference constraint to prevent duplicate credits. Automatic provider verification can be added when official provider API credentials/webhooks are configured; the safe fallback never credits based only on a user-entered reference. The Android marketplace no longer displays `proxy_products`; the provider catalog supplies countries, states, providers, plans, and prices. The schema uses Supabase Auth's `auth.users` table and requires Supabase rather than plain PostgreSQL.
 
 ## VPN transport
 
@@ -111,3 +111,32 @@ Wireless ADB pairing supports both six-digit code entry in the app and a notific
 ## WebRTC and UDP in normal VPN mode
 
 The normal Android `VpnService` mode routes both IPv4 and IPv6 into the sing-box TUN and uses the selected proxy as its final outbound. With SOCKS5, sing-box can send UDP through the upstream SOCKS5 UDP relay; before starting this mode, the app verifies that the server accepts an authenticated `UDP ASSOCIATE` request. If it does not, the app refuses to start rather than claiming WebRTC UDP is proxied. This handshake confirms relay availability, but a provider can still filter particular UDP destinations. HTTP CONNECT proxies do not carry arbitrary UDP, so WebRTC UDP requires a SOCKS5 profile that supports UDP. Advanced mode remains an Android system HTTP proxy and does not capture WebRTC/UDP traffic.
+
+## Windows browser client
+
+- **`windows/`** — KUN Browser for Windows (Electron/Chromium): the same
+  account and browser profiles as `android/browser`, with isolated
+  per-profile sessions, per-profile HTTP/SOCKS5 proxy with fail-closed
+  pre-launch geo checks, locked Windows + Android fingerprints generated from
+  one seed, an Arabic RTL portal/browser UI, and end-to-end encrypted sync of
+  profiles, libraries and Windows cookie state (`platform=windows`,
+  `windows-state-v2-e2e`). Design, protection model and explicit limits
+  (unsigned builds/SmartScreen, Workers/Client Hints, no
+  localStorage/IndexedDB state export) are in
+  [`docs/WINDOWS_BROWSER.md`](docs/WINDOWS_BROWSER.md); build and packaging
+  steps are in [`windows/README.md`](windows/README.md).
+
+```powershell
+cd windows
+npm ci        # exact locked dependencies
+npm test
+npm start     # run locally
+npm run dist  # NSIS installer + portable .exe (x64) in windows/dist
+```
+
+CI (`.github/workflows/windows.yml`) builds the installer and portable
+executable on `windows-latest` and uploads them with `SHA256SUMS.txt` as a
+workflow artifact; it publishes no release. Builds are unsigned, so
+SmartScreen warns on first run. **Before Windows state sync can work,
+database migration 12 and the matching backend deploy must be applied** on
+Supabase/Render; profile and library sync use the existing API.

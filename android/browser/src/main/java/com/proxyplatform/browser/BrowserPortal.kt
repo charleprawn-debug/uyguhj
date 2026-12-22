@@ -1115,10 +1115,10 @@ private fun BrowserProfileEditor(
                     listOf("تلقائي" to "auto") + BrowserIdentity.presets.map { it.model to it.id },
                     fingerprint.devicePresetId,
                 ) { presetId ->
-                    fingerprint = BrowserIdentity.createFingerprint(profileId, presetId, randomizeSeed = false, networkType = fingerprint.normalizedNetworkType, webrtcMode = fingerprint.normalizedWebrtcMode, highProtectionNoIsolation = fingerprint.highProtectionNoIsolation)
+                    fingerprint = BrowserIdentity.createFingerprint(profileId, presetId, randomizeSeed = false, networkType = fingerprint.normalizedNetworkType, webrtcMode = fingerprint.normalizedWebrtcMode, highProtectionNoIsolation = fingerprint.highProtectionNoIsolation, windowsJson = fingerprint.windowsJson)
                 }
                 OutlinedButton(
-                    onClick = { fingerprint = BrowserIdentity.createFingerprint(profileId, fingerprint.devicePresetId, randomizeSeed = true, networkType = fingerprint.normalizedNetworkType, webrtcMode = fingerprint.normalizedWebrtcMode, highProtectionNoIsolation = fingerprint.highProtectionNoIsolation) },
+                    onClick = { fingerprint = BrowserIdentity.createFingerprint(profileId, fingerprint.devicePresetId, randomizeSeed = true, networkType = fingerprint.normalizedNetworkType, webrtcMode = fingerprint.normalizedWebrtcMode, highProtectionNoIsolation = fingerprint.highProtectionNoIsolation, windowsJson = fingerprint.windowsJson) },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(13.dp),
                 ) {

@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="system">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>KUN Browser</title>
+<link rel="stylesheet" href="browser.css">
+</head>
+<body>
+<div id="chrome" class="chrome">
+  <div class="tabbar">
+    <div id="tabs" class="tabs" role="tablist"></div>
+    <button id="btn-new-tab" type="button" class="icon-btn" title="تبويب جديد (Ctrl+T)" aria-label="تبويب جديد">+</button>
+    <button id="btn-new-private" type="button" class="icon-btn wide" title="تبويب خاص جديد (Ctrl+Shift+T)">خاص</button>
+    <div id="profile-badge" class="profile-badge" title=""></div>
+  </div>
+  <div class="toolbar">
+    <button id="btn-back" type="button" class="icon-btn" title="رجوع (Alt+←)" aria-label="رجوع">→</button>
+    <button id="btn-forward" type="button" class="icon-btn" title="تقدم (Alt+→)" aria-label="تقدم">←</button>
+    <button id="btn-reload" type="button" class="icon-btn" title="تحديث (Ctrl+R)" aria-label="تحديث">⟳</button>
+    <button id="btn-stop" type="button" class="icon-btn hidden" title="إيقاف" aria-label="إيقاف">✕</button>
+    <button id="btn-home" type="button" class="icon-btn" title="الرئيسية" aria-label="الرئيسية">⌂</button>
+    <div class="address-wrap">
+      <span id="lock" class="lock" title=""></span>
+      <input id="address" type="text" dir="auto" placeholder="ابحث في Google أو أدخل عنوانًا" autocomplete="off" spellcheck="false">
+    </div>
+    <button id="btn-bookmark" type="button" class="icon-btn" title="إشارة (Ctrl+D)" aria-label="إشارة">☆</button>
+    <button id="btn-find" type="button" class="icon-btn" title="بحث في الصفحة (Ctrl+F)" aria-label="بحث في الصفحة">⌕</button>
+    <button id="btn-copy-link" type="button" class="icon-btn" title="نسخ الرابط" aria-label="نسخ الرابط">⧉</button>
+    <button id="btn-share" type="button" class="icon-btn" title="مشاركة عبر البريد" aria-label="مشاركة عبر البريد">✉</button>
+    <button id="btn-desktop" type="button" class="icon-btn wide" title="وضع سطح المكتب / الجوال">سطح مكتب</button>
+    <button id="btn-bookmarks" type="button" class="icon-btn wide" title="الإشارات">إشارات</button>
+    <button id="btn-history" type="button" class="icon-btn wide" title="السجل (Ctrl+H)">سجل</button>
+    <button id="btn-downloads" type="button" class="icon-btn wide" title="التنزيلات (Ctrl+J)">تنزيلات</button>
+    <button id="btn-settings" type="button" class="icon-btn" title="الإعدادات" aria-label="الإعدادات">⚙</button>
+  </div>
+  <div id="findbar" class="findbar hidden">
+    <input id="find-input" type="text" placeholder="بحث في الصفحة">
+    <span id="find-count" class="muted"></span>
+    <button id="find-prev" type="button" class="icon-btn" title="السابق">↑</button>
+    <button id="find-next" type="button" class="icon-btn" title="التالي">↓</button>
+    <button id="find-close" type="button" class="icon-btn" title="إغلاق">✕</button>
+  </div>
+  <section id="panel" class="panel hidden" aria-label="لوحة">
+    <div class="panel-head">
+      <h2 id="panel-title"></h2>
+      <div class="panel-actions">
+        <button id="panel-clear" type="button" class="ghost-btn hidden">مسح الكل</button>
+        <button id="panel-folder" type="button" class="ghost-btn hidden">مجلد التنزيلات</button>
+        <button id="panel-close" type="button" class="icon-btn" title="إغلاق">✕</button>
+      </div>
+    </div>
+    <div id="panel-body" class="panel-body"></div>
+  </section>
+</div>
+
+<main id="overlay" class="overlay hidden">
+  <section id="newtab" class="newtab hidden">
+    <div class="brand-mark" aria-hidden="true">K</div>
+    <h1 id="newtab-title">تبويب جديد</h1>
+    <p id="newtab-subtitle" class="muted"></p>
+    <div class="newtab-search">
+      <input id="newtab-input" type="text" placeholder="ابحث أو أدخل عنوانًا" autocomplete="off" spellcheck="false">
+      <button id="newtab-go" type="button" class="primary-btn">اذهب</button>
+    </div>
+    <div id="newtab-bookmarks" class="shortcut-grid"></div>
+  </section>
+  <section id="error-page" class="error-page hidden">
+    <div class="error-icon" aria-hidden="true">!</div>
+    <h1 id="error-title">تعذّر فتح الصفحة</h1>
+    <p id="error-message" class="muted"></p>
+    <p id="error-url" class="error-url" dir="ltr"></p>
+    <div class="error-actions">
+      <button id="error-retry" type="button" class="primary-btn">إعادة المحاولة</button>
+      <button id="error-home" type="button" class="ghost-btn">الصفحة الرئيسية</button>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast hidden" role="status"></div>
+<script src="browser.js"></script>
+</body>
+</html>

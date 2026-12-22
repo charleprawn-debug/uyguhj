@@ -34,6 +34,14 @@ internal data class ProfileFingerprint(
      * old clients/backends ignore the unknown field, absent means false.
      */
     val highProtectionNoIsolation: Boolean = false,
+    /**
+     * Opaque Windows-client fingerprint object (the "windows" key of the
+     * synced fingerprint JSON), preserved verbatim so an Android save/sync
+     * never strips the Windows identity from a shared profile. Android does
+     * not interpret it. Stored as raw JSON text, not JSONObject, so data-class
+     * equals/hashCode stay value-based; re-parsed in [toJson]. Empty = absent.
+     */
+    val windowsJson: String = "",
 ) {
     val isLocked: Boolean
         get() = seed.matches(Regex("[0-9a-f]{64}")) &&
@@ -57,22 +65,30 @@ internal data class ProfileFingerprint(
     val coherenceIssues: List<String> get() = BrowserIdentity.validate(this)
     val isCoherent: Boolean get() = coherenceIssues.isEmpty()
 
-    fun toJson(): JSONObject = JSONObject()
-        .put("version", version)
-        .put("seed", seed)
-        .put("devicePresetId", devicePresetId)
-        .put("deviceLabel", deviceLabel)
-        .put("userAgent", userAgent)
-        .put("vendor", vendor)
-        .put("renderer", renderer)
-        .put("width", width)
-        .put("height", height)
-        .put("pixelRatio", pixelRatio)
-        .put("platform", platform)
-        .put("hardwareConcurrency", normalizedHardwareConcurrency)
-        .put("networkType", normalizedNetworkType)
-        .put("webrtcMode", normalizedWebrtcMode)
-        .put("highProtectionNoIsolation", highProtectionNoIsolation)
+    fun toJson(): JSONObject {
+        val json = JSONObject()
+        // Re-emit the opaque Windows object untouched (parsed, never edited).
+        // A corrupt stored value is dropped rather than breaking Android sync.
+        if (windowsJson.isNotBlank()) {
+            runCatching { JSONObject(windowsJson) }.getOrNull()?.let { json.put("windows", it) }
+        }
+        return json
+            .put("version", version)
+            .put("seed", seed)
+            .put("devicePresetId", devicePresetId)
+            .put("deviceLabel", deviceLabel)
+            .put("userAgent", userAgent)
+            .put("vendor", vendor)
+            .put("renderer", renderer)
+            .put("width", width)
+            .put("height", height)
+            .put("pixelRatio", pixelRatio)
+            .put("platform", platform)
+            .put("hardwareConcurrency", normalizedHardwareConcurrency)
+            .put("networkType", normalizedNetworkType)
+            .put("webrtcMode", normalizedWebrtcMode)
+            .put("highProtectionNoIsolation", highProtectionNoIsolation)
+    }
 
     companion object {
         fun fromJson(json: JSONObject?): ProfileFingerprint? {
@@ -95,8 +111,17 @@ internal data class ProfileFingerprint(
                 webrtcMode = json.optString("webrtcMode", "proxy").lowercase()
                     .takeIf { it in setOf("proxy", "disabled", "public") } ?: "proxy",
                 highProtectionNoIsolation = json.optBoolean("highProtectionNoIsolation", false),
+                // Raw text of the opaque Windows object; only a JSON object is
+                // preserved (a non-object "windows" value is ignored).
+                windowsJson = json.optJSONObject("windows")?.toString().orEmpty(),
             )
-            return fp.takeIf { it.isLocked || it.devicePresetId != "auto" || it.seed.isNotBlank() || it.highProtectionNoIsolation }
+            // A windows-only fingerprint (profile created on Windows, no Android
+            // identity yet) must survive too, or the next Android sync would
+            // erase the Windows identity from the cloud row.
+            return fp.takeIf {
+                it.isLocked || it.devicePresetId != "auto" || it.seed.isNotBlank() ||
+                    it.highProtectionNoIsolation || it.windowsJson.isNotBlank()
+            }
         }
     }
 }
@@ -131,6 +156,7 @@ internal data class BrowserIdentity(
         networkType: String = "cellular",
         webrtcMode: String = "proxy",
         highProtectionNoIsolation: Boolean = false,
+        windowsJson: String = "",
     ): ProfileFingerprint =
         ProfileFingerprint(
             version = VERSION,
@@ -148,6 +174,7 @@ internal data class BrowserIdentity(
             networkType = networkType,
             webrtcMode = webrtcMode,
             highProtectionNoIsolation = highProtectionNoIsolation,
+            windowsJson = windowsJson,
         )
 
     companion object {
@@ -302,6 +329,7 @@ internal data class BrowserIdentity(
             networkType: String = "cellular",
             webrtcMode: String = "proxy",
             highProtectionNoIsolation: Boolean = false,
+            windowsJson: String = "",
         ): ProfileFingerprint {
             val seedSource = if (randomizeSeed) "kun/privacy/v2/$profileId/${UUID.randomUUID()}" else "kun/privacy/v1/$profileId"
             val seed = digest(seedSource)
@@ -323,6 +351,7 @@ internal data class BrowserIdentity(
                 networkType = networkType,
                 webrtcMode = webrtcMode,
                 highProtectionNoIsolation = highProtectionNoIsolation,
+                windowsJson = windowsJson,
             ).also { created ->
                 check(created.isCoherent) { "Generated fingerprint is incoherent: ${created.coherenceIssues}" }
             }
