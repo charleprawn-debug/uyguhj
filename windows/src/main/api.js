@@ -11,7 +11,7 @@ class ApiError extends Error {
 }
 
 /**
- * KUN API client. Mirrors the Android BrowserApi contract:
+ * privA API client. Mirrors the Android BrowserApi contract:
  * { data: ... } envelope, Bearer access token, POST /auth/refresh
  * { refreshToken } -> { accessToken, refreshToken } on 401 (one retry).
  */
@@ -180,7 +180,12 @@ class ApiClient {
     await this.request('/me/browser-profiles/' + encodeURIComponent(id), { method: 'DELETE' });
   }
 
-  /** Windows profile state. Returns null when the server has no state yet (404). */
+  /**
+   * Desktop profile state. Returns null when the server has no state yet
+   * (404). platform 'windows' is the shared desktop slot (Windows and
+   * Linux share one state per profile) — a protocol constant, not the
+   * host OS; do not change it per-platform.
+   */
   async getProfileState(id, knownRevision) {
     const params = new URLSearchParams({ platform: 'windows' });
     if (knownRevision > 0) params.set('knownRevision', String(knownRevision));

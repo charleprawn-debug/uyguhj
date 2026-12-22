@@ -1,7 +1,20 @@
 {
   "build": {
     "appId": "com.proxyplatform.uyguhj.windows",
+    "appImage": {
+      "artifactName": "privA-${version}-linux-x64.AppImage",
+      "executableArgs": [
+        "--"
+      ]
+    },
     "asar": true,
+    "deb": {
+      "artifactName": "privA-${version}-linux-x64.deb",
+      "packageName": "priva",
+      "recommends": [
+        "gnome-keyring | kwallet"
+      ]
+    },
     "directories": {
       "buildResources": "build",
       "output": "dist"
@@ -10,6 +23,34 @@
       "src/**",
       "package.json"
     ],
+    "linux": {
+      "category": "Network;WebBrowser",
+      "description": "Isolated per-profile browsing with proxy, fingerprint and E2E cloud sync",
+      "desktop": {
+        "Categories": "Network;WebBrowser;",
+        "Comment": "Isolated per-profile browsing with proxy, fingerprint and E2E cloud sync",
+        "Name": "privA",
+        "StartupWMClass": "privA"
+      },
+      "executableName": "privA",
+      "icon": "build/icon.png",
+      "maintainer": "uyguhj maintainers <maintainers@uyguhj.invalid>",
+      "synopsis": "Profile browser with per-profile proxy, fingerprint isolation and E2E sync",
+      "target": [
+        {
+          "arch": [
+            "x64"
+          ],
+          "target": "AppImage"
+        },
+        {
+          "arch": [
+            "x64"
+          ],
+          "target": "deb"
+        }
+      ]
+    },
     "nsis": {
       "allowElevation": true,
       "allowToChangeInstallationDirectory": true,
@@ -51,17 +92,23 @@
   "engines": {
     "node": ">=20"
   },
+  "homepage": "https://github.com/charleprawn-debug/uyguhj",
   "main": "src/main/main.js",
   "name": "uyguhj-windows",
   "private": true,
   "scripts": {
     "dist": "electron-builder --win nsis portable",
+    "dist:win": "electron-builder --win nsis portable",
+    "dist:linux": "electron-builder --linux AppImage deb",
     "dist:portable": "electron-builder --win portable",
     "pack": "electron-builder --win --dir",
     "start": "electron .",
     "test": "node --test test/",
     "prepare-icon": "node scripts/prepare-icon.js",
     "predist": "node scripts/prepare-icon.js",
+    "predist:win": "node scripts/prepare-icon.js",
+    "predist:linux": "node scripts/prepare-icon.js",
+    "predist:portable": "node scripts/prepare-icon.js",
     "prepack": "node scripts/prepare-icon.js"
   },
   "version": "0.4.0"

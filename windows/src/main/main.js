@@ -12,25 +12,28 @@ const { ProfileService, windowsPresets } = require('./profiles');
 const { BrowserManager } = require('./browserWindow');
 const sessionPolicy = require('./sessionPolicy');
 const { probeProxy } = require('./proxyCheck');
-const { isObject, str, cleanId, arabicError } = require('./util');
+const { isObject, str, cleanId, arabicError, shouldUseLegacyKunUserData } = require('./util');
 
 // Display name is privA. The appId / AppUserModelId below deliberately keep
 // the original value so an upgrade replaces the existing installation (same
 // NSIS identity, shortcuts and taskbar pin) instead of installing side by
 // side; see docs/WINDOWS_BROWSER.md ("Name and upgrade compatibility").
 const APP_NAME = 'privA';
-// Installs from before the rename stored everything (data.json, secrets.bin,
-// Chromium profile partitions, Local State/os_crypt key) under
+// Windows installs from before the rename stored everything (data.json,
+// secrets.bin, Chromium profile partitions, Local State/os_crypt key) under
 // %APPDATA%\KUN Browser because app.setName('KUN Browser') determined the
-// default userData directory. If that legacy data exists, pin userData to
-// the legacy folder so no local profile or session is lost; fresh installs
-// get the default %APPDATA%\privA. This must run before the single-instance
-// lock and before any session/store access.
+// default userData directory. If that legacy data exists on Windows, pin
+// userData to the legacy folder so no local profile or session is lost;
+// fresh installs get the default %APPDATA%\privA. Linux/macOS never had a
+// KUN install, so the legacy check is Windows-only there and userData stays
+// at the default (~/.config/privA on Linux) with no side effects. This must
+// run before the single-instance lock and before any session/store access.
 const LEGACY_APP_NAME = 'KUN Browser';
 app.setName(APP_NAME);
 try {
   const legacyUserData = path.join(app.getPath('appData'), LEGACY_APP_NAME);
-  if (fs.existsSync(path.join(legacyUserData, 'data.json'))) {
+  const legacyDataExists = fs.existsSync(path.join(legacyUserData, 'data.json'));
+  if (shouldUseLegacyKunUserData(process.platform, legacyDataExists)) {
     app.setPath('userData', legacyUserData);
   }
 } catch (_) { /* fall back to the default userData directory */ }
@@ -462,7 +465,7 @@ function registerIpc() {
     } else {
       await runAccountSync('manual');
       setSyncStatus({
-        message: 'زومنت إعدادات «' + profile.name + '»؛ ستُستعاد كوكيز ويندوز عند فتحه إن وُجدت نسخة أحدث.',
+        message: 'زومنت إعدادات «' + profile.name + '»؛ ستُستعاد كوكيز سطح المكتب عند فتحه إن وُجدت نسخة أحدث.',
       });
     }
     pushPortalState();

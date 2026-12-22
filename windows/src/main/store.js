@@ -9,16 +9,24 @@ const { emailHash, isObject, str } = require('./util');
  * - data.json    : settings + per-account profiles (WITHOUT proxy credentials),
  *                  libraries, site permissions, sync metadata, download records.
  * - secrets.bin  : account tokens, the E2E sync key and proxy credentials,
- *                  encrypted with Electron safeStorage (DPAPI on Windows).
+ *                  encrypted with Electron safeStorage (DPAPI on Windows,
+ *                  Keychain on macOS, gnome-libsecret/kwallet keyring on
+ *                  Linux).
  *
  * If safeStorage is unavailable we deliberately keep secrets in memory only:
  * nothing secret is written to disk in plaintext, and the user must sign in
  * again on every launch. The portal shows a clear warning in that case.
+ * On Linux, safeStorage can silently fall back to the "basic_text" backend
+ * (a hardcoded password — effectively plaintext) when no keyring is
+ * available; getSelectedStorageBackend() exposes that, and basic_text is
+ * treated as NO encryption here: secrets are neither read nor written.
  */
 class Store {
-  constructor(userDataDir, safeStorage) {
+  constructor(userDataDir, safeStorage, options) {
     this.dir = userDataDir;
     this.safeStorage = safeStorage || null;
+    // Injectable for tests; production always uses the host platform.
+    this.platform = (options && options.platform) || process.platform;
     this.dataPath = path.join(userDataDir, 'data.json');
     this.secretsPath = path.join(userDataDir, 'secrets.bin');
     this.data = { version: 1, settings: { theme: 'system' }, lastEmail: '', accounts: {} };
@@ -27,12 +35,36 @@ class Store {
     this.secretsWarning = '';
   }
 
+  /** Selected safeStorage backend on Linux ('basic_text', 'gnome_libsecret', …), '' elsewhere. */
+  storageBackend() {
+    try {
+      if (this.safeStorage && typeof this.safeStorage.getSelectedStorageBackend === 'function') {
+        return String(this.safeStorage.getSelectedStorageBackend() || '');
+      }
+    } catch (_) { /* fall through: unknown backend */ }
+    return '';
+  }
+
   get encryptionAvailable() {
     try {
-      return Boolean(this.safeStorage && this.safeStorage.isEncryptionAvailable());
+      if (!this.safeStorage || !this.safeStorage.isEncryptionAvailable()) return false;
     } catch (_) {
       return false;
     }
+    // basic_text encrypts with a hardcoded password: anyone can decrypt the
+    // file. Refuse to persist (or trust) secrets under it, on any platform
+    // that reports it. Real keyrings (gnome_libsecret, kwallet*) pass.
+    return this.storageBackend() !== 'basic_text';
+  }
+
+  /** Arabic warning for memory-only secrets mode, specific per platform. */
+  encryptionWarning() {
+    if (this.platform === 'linux') {
+      return 'لا يتوفر keyring آمن على لينكس (gnome-libsecret/kwallet) أو أن مخزن كلمات المرور مقفل: ' +
+        'لن تُحفظ التوكنات أو كلمات مرور البروكسي على القرص أبدًا بنص صريح أو بتشفير وهمي (basic_text)، ' +
+        'وستحتاج تسجيل الدخول عند كل تشغيل. فعّل وافتح الـ keyring (مثل GNOME Keyring) ثم أعد تشغيل privA لحفظ الجلسة.';
+    }
+    return 'تشفير نظام التشغيل (safeStorage) غير متاح: لن تُحفظ التوكنات أو كلمات مرور البروكسي على القرص، وستحتاج تسجيل الدخول عند كل تشغيل.';
   }
 
   load() {
@@ -65,11 +97,17 @@ class Store {
           this.secretsWarning = 'تعذّر فك تشفير الأسرار المحفوظة على هذا الجهاز؛ سجّل الدخول من جديد.';
         }
       }
-    } else if (fs.existsSync(this.secretsPath)) {
+    } else if (fs.existsSync(this.secretsPath) && this.platform !== 'linux') {
       this.secretsWarning = 'تشفير نظام التشغيل غير متاح حاليًا، فلا يمكن قراءة الأسرار المحفوظة؛ سجّل الدخول من جديد.';
     }
-    if (!this.encryptionAvailable && !this.secretsWarning) {
-      this.secretsWarning = 'تشفير نظام التشغيل (safeStorage) غير متاح: لن تُحفظ التوكنات أو كلمات مرور البروكسي على القرص، وستحتاج تسجيل الدخول عند كل تشغيل.';
+    if (!this.encryptionAvailable) {
+      // Always surface why secrets are memory-only (on Linux: no keyring),
+      // even alongside another warning such as a corrupt data.json.
+      const warning = this.encryptionWarning();
+      if (!this.secretsWarning) this.secretsWarning = warning;
+      else if (!this.secretsWarning.includes(warning)) {
+        this.secretsWarning += ' ' + warning;
+      }
     }
     return this;
   }
@@ -91,13 +129,21 @@ class Store {
       return;
     }
     if (!this.encryptionAvailable) {
-      // Memory-only mode: refuse to persist secrets in plaintext.
+      // Memory-only mode: refuse to persist secrets in plaintext (or under
+      // Linux basic_text, which is plaintext-equivalent). Keep the reason
+      // visible in the portal even if it appeared after load().
       this.secretsPersisted = false;
+      this.secretsWarning = this.encryptionWarning();
       return;
     }
     const encrypted = this.safeStorage.encryptString(JSON.stringify(this.secrets));
     this.writeAtomic(this.secretsPath, encrypted);
     this.secretsPersisted = true;
+    // A successful encrypted save resolves the encryption warnings (but not
+    // unrelated ones, e.g. a corrupt data.json kept aside for recovery).
+    if (/keyring|safeStorage|فك تشفير الأسرار/.test(this.secretsWarning)) {
+      this.secretsWarning = '';
+    }
   }
 
   setSecrets(patch) {

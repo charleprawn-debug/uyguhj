@@ -14,4 +14,4 @@ if (!fs.existsSync(source)) {
 }
 fs.mkdirSync(targetDir, { recursive: true });
 fs.copyFileSync(source, target);
-console.log(`Prepared Windows icon: ${target}`);
+console.log(`Prepared app icon: ${target}`);

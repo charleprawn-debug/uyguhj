@@ -187,7 +187,7 @@ function renderHome() {
     $('empty-title').textContent = hasProfiles ? 'لا توجد نتائج مطابقة' : 'بروفايلك الأول بانتظارك';
     $('empty-text').textContent = hasProfiles
       ? 'جرّب اسم البروفايل أو المجموعة أو الوسم أو عنوان البروكسي، أو امسح عوامل التصفية.'
-      : 'أنشئ بروفايل تصفح مع بروكسي وبصمة ويندوز وأندرويد مستقلة، وستُحفظ بياناته وكوكيزه مشفّرة في حسابك.';
+      : 'أنشئ بروفايل تصفح مع بروكسي وبصمة سطح مكتب وأندرويد مستقلة، وستُحفظ بياناته وكوكيزه مشفّرة في حسابك.';
     const actionBtn = $('empty-action');
     actionBtn.textContent = hasProfiles ? 'مسح البحث والتصفية' : '+ إنشاء أول بروفايل';
     actionBtn.classList.remove('hidden');
@@ -260,7 +260,7 @@ function proxyCell(profile) {
 
 function fingerprintCell(profile) {
   const cell = el('div', 'cell-stack');
-  cell.append(el('span', 'cell-main', profile.windowsLabel || 'بصمة ويندوز'));
+  cell.append(el('span', 'cell-main', profile.windowsLabel || 'بصمة سطح المكتب'));
   const pills = el('div', 'pills');
   pills.style.marginTop = '0';
   if (profile.highProtectionNoIsolation) {
@@ -283,7 +283,7 @@ function syncCell(profile) {
   if (profile.pendingSync) {
     pills.append(el('span', 'pill warn', 'بانتظار المزامنة'));
   } else if (profile.windowsStateRevision > 0) {
-    pills.append(el('span', 'pill ok', 'متزامن · ويندوز v' + profile.windowsStateRevision));
+    pills.append(el('span', 'pill ok', 'متزامن · سطح المكتب v' + profile.windowsStateRevision));
   } else if (profile.stateRevision > 0) {
     pills.append(el('span', 'pill', 'سحابة v' + profile.stateRevision + ' · تُستعاد عند الفتح'));
   } else {
@@ -590,14 +590,14 @@ function showDetails(profile) {
     'الموقع: ' + ({ auto: 'تلقائي عبر IP البروكسي', custom: 'مخصص (' + profile.latitude + ', ' + profile.longitude + ')', off: 'مغلق' }[profile.locationMode] || profile.locationMode),
     'نوع الشبكة: ' + ({ cellular: 'شريحة 4G/5G', wifi: 'واي فاي', auto: 'تلقائي' }[profile.networkType] || profile.networkType),
     'WebRTC: ' + ({ proxy: 'عبر البروكسي', public: 'تمرير طبيعي', disabled: 'محظور' }[profile.webrtcMode] || profile.webrtcMode),
-    detailCard('بصمة ويندوز', [
-      profile.highProtectionNoIsolation ? 'حماية عالية بدون عزل: قيم جهازك الحقيقية.' : (profile.windowsLabel || 'بصمة ويندوز مقفلة'),
+    detailCard('بصمة سطح المكتب', [
+      profile.highProtectionNoIsolation ? 'حماية عالية بدون عزل: قيم جهازك الحقيقية.' : (profile.windowsLabel || 'بصمة سطح مكتب مقفلة'),
       profile.windowsUserAgent,
       profile.seedPreview ? 'بذرة البصمة: ' + profile.seedPreview : '',
-      profile.hasWindowsFingerprint ? '' : 'لا توجد بصمة ويندوز بعد؛ ستُولّد من بذرة البروفايل عند أول فتح.',
+      profile.hasWindowsFingerprint ? '' : 'لا توجد بصمة سطح مكتب بعد؛ ستُولّد من بذرة البروفايل عند أول فتح.',
     ]),
     detailCard('حالة المزامنة', [
-      profile.windowsStateRevision > 0 ? 'حالة ويندوز: v' + profile.windowsStateRevision : 'لم تُرفع حالة ويندوز بعد.',
+      profile.windowsStateRevision > 0 ? 'حالة سطح المكتب: v' + profile.windowsStateRevision : 'لم تُرفع حالة سطح مكتب بعد.',
       profile.stateRevision > 0 ? 'حالة أندرويد/سحابة: v' + profile.stateRevision : '',
       profile.stateSyncedAt ? 'آخر مزامنة حالة: ' + formatDate(profile.stateSyncedAt) : '',
       profile.lastDeviceName ? 'آخر جهاز مزامن: ' + profile.lastDeviceName : '',
@@ -793,9 +793,9 @@ function openEditor(profile) {
   $('fingerprint-summary').textContent = profile
     ? (profile.highProtectionNoIsolation
       ? 'وضع بدون عزل مفعّل: تظهر قيم جهازك الحقيقية.'
-      : (profile.windowsLabel || 'بصمة ويندوز') + (profile.seedPreview ? ' · بذرة ' + profile.seedPreview : ''))
-    : 'ستُولّد بصمتا ويندوز وأندرويد من نفس البذرة عند الإنشاء وتُقفلان مع البروفايل.';
-  $('btn-regenerate').textContent = profile ? 'توليد بصمة ويندوز جديدة' : 'اختيار preset يكفي عند الإنشاء';
+      : (profile.windowsLabel || 'بصمة سطح المكتب') + (profile.seedPreview ? ' · بذرة ' + profile.seedPreview : ''))
+    : 'ستُولّد بصمتا سطح المكتب وأندرويد من نفس البذرة عند الإنشاء وتُقفلان مع البروفايل.';
+  $('btn-regenerate').textContent = profile ? 'توليد بصمة سطح مكتب جديدة' : 'اختيار preset يكفي عند الإنشاء';
   $('btn-regenerate').disabled = !profile;
 
   // Account proxies
@@ -1088,8 +1088,8 @@ function wire() {
   });
   $('btn-check-proxy').addEventListener('click', checkProxy);
   $('btn-regenerate').addEventListener('click', () => {
-    showModal('توليد بصمة ويندوز جديدة؟', [
-      'ستتغيّر بصمة ويندوز لهذا البروفايل عند الحفظ، وقد تلاحظ المواقع تغيّر الجهاز. بصمة أندرويد وبذرة البروفايل لن تتغيّرا. لا يحدث أي تدوير صامت دون هذا التأكيد.',
+    showModal('توليد بصمة سطح مكتب جديدة؟', [
+      'ستتغيّر بصمة سطح المكتب لهذا البروفايل عند الحفظ، وقد تلاحظ المواقع تغيّر الجهاز. بصمة أندرويد وبذرة البروفايل لن تتغيّرا. لا يحدث أي تدوير صامت دون هذا التأكيد.',
     ], [
       { label: 'إلغاء' },
       {

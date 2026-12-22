@@ -4,7 +4,10 @@ const injectLib = require('../lib/inject');
 const proxyLib = require('../lib/proxy');
 const { electronProxyConfig } = proxyLib;
 const { assertSessionProxyApplied, prepareEffectiveProxy } = require('./proxyCheck');
-const { isObject, str, pick, originOf, hostOf, realWindowsUserAgent } = require('./util');
+const {
+  isObject, str, pick, originOf, hostOf,
+  realDesktopUserAgent, realWindowsUserAgent, realNavigatorPlatform,
+} = require('./util');
 
 const PERMISSION_LABELS = {
   geolocation: 'معرفة موقعك',
@@ -55,10 +58,20 @@ function windowsUserAgent(env) {
   return str(pick(fp, ['userAgent', 'ua'], ''), 512);
 }
 
-function effectiveUserAgent(env, desktopMode, androidUa) {
+function effectiveUserAgent(env, desktopMode, androidUa, hostOptions) {
   if (!desktopMode && androidUa) return androidUa;
-  if (env.highProtectionNoIsolation) return realWindowsUserAgent();
+  // No-isolation shows the real device, so the UA follows the host OS
+  // (Linux: "X11; Linux x86_64"). Isolation keeps the profile's Windows
+  // identity on every host — that identity is intentional, not host data.
+  if (env.highProtectionNoIsolation) return realDesktopUserAgent(hostOptions);
   return windowsUserAgent(env) || realWindowsUserAgent();
+}
+
+/** navigator.platform matching effectiveUserAgent for the same mode. */
+function effectiveNavigatorPlatform(env, desktopMode, hostOptions) {
+  if (!desktopMode) return 'Linux armv8l';
+  if (env.highProtectionNoIsolation) return realNavigatorPlatform(hostOptions);
+  return 'Win32';
 }
 
 /**
@@ -320,8 +333,11 @@ async function attachInjection(webContents, env, options) {
     const params = {
       userAgent,
       acceptLanguage: env.acceptLanguage || env.language || 'en-US',
-      platform: desktopMode ? 'Win32' : 'Linux armv8l',
+      platform: effectiveNavigatorPlatform(env, desktopMode),
     };
+    // UA-CH metadata is only overridden for the isolated Windows identity.
+    // In no-isolation mode Chromium's native metadata already describes the
+    // real host (Linux on Linux), which is exactly what must be shown.
     if (desktopMode && !env.highProtectionNoIsolation) {
       params.userAgentMetadata = userAgentMetadata(env, userAgent);
     }
@@ -381,6 +397,7 @@ module.exports = {
   attachInjection,
   applyDeviceMetrics,
   effectiveUserAgent,
+  effectiveNavigatorPlatform,
   windowsUserAgent,
   webrtcPolicy,
 };

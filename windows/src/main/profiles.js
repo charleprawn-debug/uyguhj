@@ -101,7 +101,7 @@ function generateWindows(seed, presetId, flags) {
   });
   const issues = fingerprintLib.validateWindowsFingerprint(fp, chromeVersion());
   if (Array.isArray(issues) && issues.length) {
-    throw new Error('بصمة ويندوز المولّدة غير متسقة؛ أعد المحاولة أو اختر preset آخر.');
+    throw new Error('بصمة سطح المكتب المولّدة غير متسقة؛ أعد المحاولة أو اختر preset آخر.');
   }
   return fp;
 }
@@ -166,7 +166,7 @@ class ProfileService {
       windowsPresetId: flags.windowsPresetId,
       hasWindowsFingerprint: Boolean(windows),
       windowsLabel: windows
-        ? str(pick(windows, ['label', 'deviceLabel', 'model', 'presetLabel'], 'Windows'), 120)
+        ? str(pick(windows, ['label', 'deviceLabel', 'model', 'presetLabel'], 'بصمة سطح المكتب'), 120)
         : '',
       windowsUserAgent: windows ? str(pick(windows, ['userAgent', 'ua'], ''), 512) : '',
       seedPreview: flags.seed ? flags.seed.slice(0, 16) + '…' : '',
@@ -628,6 +628,9 @@ class ProfileService {
     }
     const defaults = {
       profileId: profile.id,
+      // 'windows' names the shared desktop identity/state slot (Windows and
+      // Linux hosts alike), not the host OS. The real host only surfaces in
+      // no-isolation mode via util.realDesktopUserAgent().
       platform: 'windows',
       chromeVersion: chromeVersion(),
       language,
@@ -744,7 +747,7 @@ class ProfileService {
       if (!validIpv4) issues.push('وضع WebRTC العام يحتاج عنوان خروج موثّقًا؛ أعد فحص البروكسي');
     }
     if (!env.highProtectionNoIsolation && !isObject(env.windowsFingerprint)) {
-      issues.push('لا توجد بصمة ويندوز لهذا الملف');
+      issues.push('لا توجد بصمة سطح مكتب لهذا الملف');
     }
     return Array.from(new Set(issues.filter(Boolean)));
   }

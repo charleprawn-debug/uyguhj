@@ -85,11 +85,72 @@ function formatBytes(bytes) {
   return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
 }
 
-/** Real Chrome-on-Windows UA of this Electron build, without Electron/app tokens. */
-function realWindowsUserAgent() {
-  const chrome = (process.versions && process.versions.chrome) || '130.0.0.0';
-  return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/' +
+/** Human label for the host OS, used in sync device names and UI text. */
+function hostPlatformLabel(platform = process.platform) {
+  if (platform === 'win32') return 'Windows';
+  if (platform === 'linux') return 'Linux';
+  if (platform === 'darwin') return 'macOS';
+  return 'Desktop';
+}
+
+function linuxArchToken(arch) {
+  const token = {
+    x64: 'x86_64',
+    arm64: 'aarch64',
+    ia32: 'i686',
+    arm: 'armv7l',
+  }[arch || process.arch];
+  return token || 'x86_64';
+}
+
+function chromeVersionToken(value) {
+  const candidate = str(value, 40).trim();
+  if (/^\d+(?:\.\d+){1,3}$/.test(candidate)) return candidate;
+  return (process.versions && process.versions.chrome) || '130.0.0.0';
+}
+
+/**
+ * Real Chrome UA of this Electron build on the host OS, without
+ * Electron/app tokens. Used by «حماية عالية بدون عزل», which must show the
+ * actual device: a Linux host reports the frozen Chrome-on-Linux form
+ * ("X11; Linux x86_64" — Chrome keeps "X11" even under Wayland), never a
+ * Windows UA. `options` ({ platform, arch, chromeVersion }) exists for
+ * tests; production callers pass nothing and get the host values.
+ */
+function realDesktopUserAgent(options) {
+  const opts = isObject(options) ? options : {};
+  const platform = opts.platform || process.platform;
+  const chrome = chromeVersionToken(opts.chromeVersion);
+  let osToken;
+  if (platform === 'win32') osToken = 'Windows NT 10.0; Win64; x64';
+  else if (platform === 'darwin') osToken = 'Macintosh; Intel Mac OS X 10_15_7';
+  else osToken = 'X11; Linux ' + linuxArchToken(opts.arch);
+  return 'Mozilla/5.0 (' + osToken + ') AppleWebKit/537.36 (KHTML, like Gecko) Chrome/' +
     chrome + ' Safari/537.36';
+}
+
+/** Real Chrome-on-Windows UA (the isolated desktop identity), unchanged. */
+function realWindowsUserAgent() {
+  return realDesktopUserAgent({ platform: 'win32' });
+}
+
+/** navigator.platform of the real host, for no-isolation CDP overrides. */
+function realNavigatorPlatform(options) {
+  const opts = isObject(options) ? options : {};
+  const platform = opts.platform || process.platform;
+  if (platform === 'win32') return 'Win32';
+  if (platform === 'darwin') return 'MacIntel';
+  return 'Linux ' + linuxArchToken(opts.arch);
+}
+
+/**
+ * The pre-rename "KUN Browser" userData folder only ever existed on
+ * Windows (%APPDATA%\KUN Browser). On Linux/macOS there is no legacy
+ * install to preserve, so a same-named folder under ~/.config must never
+ * hijack userData away from the default privA directory.
+ */
+function shouldUseLegacyKunUserData(platform, legacyDataExists) {
+  return platform === 'win32' && Boolean(legacyDataExists);
 }
 
 function androidUserAgent() {
@@ -135,7 +196,11 @@ module.exports = {
   originOf,
   hostOf,
   formatBytes,
+  hostPlatformLabel,
+  realDesktopUserAgent,
   realWindowsUserAgent,
+  realNavigatorPlatform,
+  shouldUseLegacyKunUserData,
   androidUserAgent,
   pick,
   toBuffer,

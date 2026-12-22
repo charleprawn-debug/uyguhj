@@ -141,3 +141,28 @@ workflow artifact; it publishes no release. Builds are unsigned, so
 SmartScreen warns on first run. **Before Windows state sync can work,
 database migration 12 and the matching backend deploy must be applied** on
 Supabase/Render; profile and library sync use the existing API.
+
+### Linux (same client, AppImage + deb)
+
+The same `windows/` Electron client is packaged for Linux x64 — same
+account, profiles, Windows fingerprint identity and E2E sync; no separate
+Linux codebase. Packaging, sandbox/keyring behaviour and limits are in
+[`docs/LINUX_BROWSER.md`](docs/LINUX_BROWSER.md).
+
+```bash
+cd windows
+npm ci
+npm test
+npm run dist:linux  # privA-<version>-linux-x64.AppImage + .deb in windows/dist
+```
+
+Install the deb on Zorin/Ubuntu/Debian with
+`sudo apt install ./privA-<version>-linux-x64.deb`, or run the AppImage
+after `chmod +x privA-<version>-linux-x64.AppImage`. Builds are unsigned
+(verify `SHA256SUMS.txt`); the Chromium sandbox stays enabled by default
+(the AppImage may need a manual `--no-sandbox` only on systems that
+restrict user namespaces — prefer the deb there), and secrets require a
+working system keyring (GNOME Keyring/KWallet via `safeStorage`). CI
+(`.github/workflows/linux.yml`) builds both packages on `ubuntu-latest`
+and uploads them with `SHA256SUMS.txt` as the `priva-linux-x64` artifact;
+it publishes no release.

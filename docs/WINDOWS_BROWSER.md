@@ -5,7 +5,11 @@ The Windows client (`windows/`, Electron/Chromium), displayed as
 (`android/browser`, still KUN Browser on Android). It shares the account, the
 profile records, the fingerprint seed and the E2E sync key; it does not share
 the engine, so some guarantees differ. This document states what is actually
-implemented and what is explicitly **not** claimed.
+implemented and what is explicitly **not** claimed. The same client is
+also packaged for Linux x64 (AppImage + deb); Linux-specific packaging,
+sandbox and keyring behaviour is in
+[`LINUX_BROWSER.md`](LINUX_BROWSER.md), and this document's protection
+model applies there unchanged.
 
 ## Accounts, profiles and sync
 

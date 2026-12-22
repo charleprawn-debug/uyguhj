@@ -149,7 +149,7 @@ class BrowserManager {
       }
     } catch (error) {
       await this.releaseForwarders(ctx);
-      throw new Error(arabicError(error, 'تعذّرت استعادة حالة ويندوز من السحابة؛ لم تُفتح نافذة التصفح.'));
+      throw new Error(arabicError(error, 'تعذّرت استعادة حالة سطح المكتب من السحابة؛ لم تُفتح نافذة التصفح.'));
     }
 
     const win = new BrowserWindow({
@@ -1014,7 +1014,14 @@ class BrowserManager {
           ctx.downloads.delete(record.id);
           ctx.library.downloads = (ctx.library.downloads || []).filter((entry) => entry.id !== record.id);
           if (data.deleteFile && record.path) {
-            try { await shell.trashItem(record.path); } catch (_) {}
+            // shell.trashItem is cross-platform (Recycle Bin / freedesktop
+            // trash via gio on Linux); surface failure instead of silently
+            // leaving the file behind while the record disappears.
+            try {
+              await shell.trashItem(record.path);
+            } catch (_) {
+              ctx.toast = 'حُذف التنزيل من القائمة، لكن تعذّر نقل الملف إلى سلة المهملات؛ احذفه يدويًا من مجلد التنزيلات.';
+            }
           }
           this.persistLibrary(ctx);
           this.pushState(ctx);

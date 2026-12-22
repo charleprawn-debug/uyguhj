@@ -5,9 +5,10 @@
  * webAddress, sanitizeFileName). The same encoded JSON must decode on both
  * platforms, so limits, field names, filtering, and ordering mirror the
  * Kotlin implementation; the only extension is download URIs, which on
- * Windows may also be drive-letter paths, UNC paths, or file:// URLs
- * (Android only ever writes content:// or absolute POSIX paths, and its
- * decoder drops the Windows forms rather than opening them).
+ * desktop may also be Windows drive-letter paths, UNC paths, Linux
+ * absolute paths (/home/…), or file:// URLs (Android only ever writes
+ * content:// or absolute POSIX paths, and its decoder drops the Windows
+ * forms rather than opening them).
  */
 const crypto = require('node:crypto');
 const { domainToASCII } = require('node:url');

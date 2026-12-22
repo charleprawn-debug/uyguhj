@@ -4,13 +4,46 @@ const cryptoLib = require('../lib/crypto');
 const fingerprintLib = require('../lib/fingerprint');
 const libraryLib = require('../lib/library');
 const stateLib = require('../lib/state');
-const { isObject, str, toBuffer, arabicError } = require('./util');
+const { isObject, str, toBuffer, arabicError, hostPlatformLabel } = require('./util');
 
+// Wire format name kept for protocol compatibility: the desktop state slot
+// is shared by Windows and Linux (see platform: 'windows' below).
 const WINDOWS_STATE_FORMAT = 'windows-state-v2-e2e';
 
-function deviceName() {
-  const name = str(os.hostname(), 80).trim();
-  return (name ? name + ' (Windows)' : 'Windows').slice(0, 120);
+/** Sync device label with the real host OS, e.g. "zorin-pc (Linux)". */
+function deviceName(platform = process.platform, hostname = os.hostname()) {
+  const label = hostPlatformLabel(platform);
+  const name = str(hostname, 80).trim();
+  return (name ? name + ' (' + label + ')' : label).slice(0, 120);
+}
+
+/**
+ * Local filesystem path for a synced download URI, or '' when the URI is
+ * not a path this desktop could open: Windows drive/UNC paths, Linux (and
+ * other POSIX) absolute paths such as /home/user/Downloads/file.pdf, and
+ * file:// URLs for either. Android forms (content://, /storage/…,
+ * /data/user/…) deliberately yield '' — they are not local desktop files.
+ */
+function downloadPathFromUri(uri) {
+  const value = str(uri, 4096);
+  if (!value || /[\u0000-\u001f\u007f]/.test(value)) return '';
+  if (/^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\')) return value;
+  if (/^file:\/\//i.test(value)) {
+    try {
+      const url = new URL(value);
+      if (url.hostname && url.hostname !== 'localhost') return '';
+      const pathname = decodeURIComponent(url.pathname);
+      if (/^\/[A-Za-z]:[\\/]/.test(pathname)) return pathname.slice(1); // file:///C:/…
+      return pathname.startsWith('/') ? pathname : '';
+    } catch (_) {
+      return '';
+    }
+  }
+  if (value.startsWith('/') && !value.startsWith('//')) {
+    if (/^\/(storage|sdcard|data\/user)\//.test(value)) return ''; // Android-only paths
+    return value;
+  }
+  return '';
 }
 
 /**
@@ -22,7 +55,7 @@ function deviceName() {
 function normalizeLibrary(value) {
   const base = libraryLib.defaultLibrary();
   const lib = Object.assign({}, base, {
-    desktopMode: true, // Windows default; Android default is mobile mode
+    desktopMode: true, // desktop (Windows/Linux) default; Android default is mobile mode
     homePage: '',
     updatedAt: 0,
   });
@@ -51,7 +84,7 @@ function normalizeLibrary(value) {
       return {
         id: uri || str(record.name, 200) + ':' + (Number(record.time) || 0),
         name: str(record.name, 200),
-        path: /^[A-Za-z]:[\\/]/.test(uri) || uri.startsWith('\\\\') ? uri : '',
+        path: downloadPathFromUri(uri),
         uri,
         url: str(record.sourceUrl, 4096),
         totalBytes: Number(record.sizeBytes) || 0,
@@ -114,7 +147,7 @@ function encodeLibraryValue(profileId, library) {
 }
 
 /**
- * Cloud sync: profile records + E2E library envelope + Windows state
+ * Cloud sync: profile records + E2E library envelope + desktop state
  * (cookies + library) encrypted with the password-derived sync key.
  * The server only ever stores ciphertext for credentials, library and state.
  */
@@ -391,7 +424,7 @@ class SyncService {
   }
 
   /**
-   * Downloads Windows state when the server revision is newer than ours and
+   * Downloads desktop state when the server revision is newer than ours and
    * imports cookies into the profile session + library into the store.
    * Throws (fail-closed) on checksum/decrypt failure.
    */
@@ -409,19 +442,19 @@ class SyncService {
       return { downloaded: false, reason: 'unchanged', revision };
     }
     if (data.format && data.format !== WINDOWS_STATE_FORMAT) {
-      throw new Error('صيغة حالة ويندوز على الخادم غير مدعومة (' + str(data.format, 60) + '). حدّث التطبيق أو الباك إند.');
+      throw new Error('صيغة حالة سطح المكتب على الخادم غير مدعومة (' + str(data.format, 60) + '). حدّث التطبيق أو الباك إند.');
     }
     const ciphertext = Buffer.from(str(data.payloadBase64, 64 * 1024 * 1024), 'base64');
     const checksum = cryptoLib.sha256Hex(ciphertext);
     if (data.checksumSha256 && checksum !== data.checksumSha256) {
-      throw new Error('فشل التحقق من بصمة حالة ويندوز المنزّلة؛ لم تُستورد أي كوكيز.');
+      throw new Error('فشل التحقق من بصمة حالة سطح المكتب المنزّلة؛ لم تُستورد أي كوكيز.');
     }
     const packed = toBuffer(cryptoLib.decryptBytes(
       this.syncKey(), ciphertext, 'profile-state:' + profile.id,
     ));
     // lib/state: unpackState(buffer) -> { cookies, libraryJson, storage }
     const unpacked = stateLib.unpackState(packed);
-    if (!isObject(unpacked)) throw new Error('حالة ويندوز المنزّلة غير صالحة.');
+    if (!isObject(unpacked)) throw new Error('حالة سطح المكتب المنزّلة غير صالحة.');
     const cookies = Array.isArray(unpacked.cookies) ? unpacked.cookies : [];
     let imported = 0;
     for (const cookie of cookies) {
@@ -479,6 +512,9 @@ class SyncService {
     ));
     const checksumSha256 = cryptoLib.sha256Hex(ciphertext);
     const body = {
+      // Protocol: 'windows' is the shared desktop state slot for Windows
+      // AND Linux (one cookies+library state per profile across desktop
+      // hosts). Do not rename per-OS — the backend keys state by it.
       platform: 'windows',
       format: WINDOWS_STATE_FORMAT,
       payloadBase64: ciphertext.toString('base64'),
@@ -552,6 +588,7 @@ module.exports = {
   SyncService,
   WINDOWS_STATE_FORMAT,
   deviceName,
+  downloadPathFromUri,
   normalizeLibrary,
   defaultLibraryValue,
 };
