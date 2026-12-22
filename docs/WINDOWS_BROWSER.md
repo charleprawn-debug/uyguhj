@@ -1,7 +1,8 @@
-# KUN Browser for Windows — design, protection model and limits
+# privA for Windows — design, protection model and limits
 
-The Windows client (`windows/`, Electron/Chromium) is a sibling of the
-Android GeckoView browser (`android/browser`). It shares the account, the
+The Windows client (`windows/`, Electron/Chromium), displayed as
+**privA**, is a sibling of the Android GeckoView browser
+(`android/browser`, still KUN Browser on Android). It shares the account, the
 profile records, the fingerprint seed and the E2E sync key; it does not share
 the engine, so some guarantees differ. This document states what is actually
 implemented and what is explicitly **not** claimed.
@@ -144,14 +145,29 @@ real-device identifiability.
   to sites; no leak-protection claim is made for direct mode.
 - Sessions use `setProxy` with `lib/profile.proxyRulesForSession` rules and
   `<-loopback>` bypass only; there is no direct fallback when the proxy dies
-  mid-session (requests fail instead). Proxy auth is answered from the
-  profile credentials via the `login` event (max two attempts).
+  mid-session (requests fail instead). HTTP proxy auth is answered from the
+  profile credentials via the `login` event (max two attempts). Chromium
+  cannot do SOCKS5 username/password auth, so an authenticated SOCKS5
+  profile instead gets a per-session local forwarder
+  (`windows/src/lib/socksForwarder.js`): Chromium talks no-auth SOCKS5 to
+  `127.0.0.1:<ephemeral>` (loopback only) and the forwarder performs
+  RFC 1929 auth to the upstream, forwarding destination domains verbatim
+  (remote DNS). `resolveProxy` is verified against the forwarder address
+  and the upstream by a real CONNECT through it before the window opens
+  (the geo probe itself verifies it during the pre-launch check); any
+  upstream failure closes the connection — never a direct fallback. The
+  forwarder is closed when the profile window closes or the proxy is
+  reconfigured. Its UDP ASSOCIATE is explicitly rejected (no UDP leak;
+  WebRTC media over authenticated SOCKS5 therefore fails closed, like
+  over HTTP), and BIND is rejected too.
 - WebRTC mapping: `proxy` → `disable_non_proxied_udp`; `disabled` →
   `disable_non_proxied_udp` plus the injected RTC block from the environment
   script; `public` → `default_public_interface_only` (no host/LAN
   candidates). HTTP proxies cannot carry arbitrary UDP, so `proxy` mode over
-  HTTP effectively blocks WebRTC media paths that need UDP; SOCKS5 UDP
-  support depends on the provider. This is stated in the editor.
+  HTTP effectively blocks WebRTC media paths that need UDP; unauthenticated
+  SOCKS5 UDP support depends on the provider, and authenticated SOCKS5
+  (local forwarder) rejects UDP ASSOCIATE explicitly. This is stated in
+  the editor.
 - Navigation policy: `window.open` becomes a tab (private stays private);
   `file:`, `javascript:`, `chrome:`, `devtools:` and similar schemes are
   blocked from web content at navigation and request level; `mailto:`/`tel:`
@@ -179,14 +195,49 @@ folder, delete record/file), context menu for links/images/text/selection
 copy link / share by email, desktop/mobile UA toggle, light/dark/system
 themes, Arabic error pages with retry, and standard shortcuts
 (Ctrl+T/W/Tab/1–9/L/R/F/D/H/J, F5, Alt+arrows, Ctrl +/−/0 zoom).
-Downloads land in `Downloads/KUN Browser/<profile name>/` with sanitized,
+Downloads land in `Downloads/privA/<profile name>/` with sanitized,
 de-duplicated file names; private-tab downloads are not recorded in the
 library.
 
 ## Packaging and signing
 
 electron-builder produces an NSIS installer (per-user, selectable directory)
-and a portable `.exe`, x64 only, appId `com.proxyplatform.uyguhj.windows`.
+and a portable `.exe`, x64 only (`privA-<version>-win-x64-Setup.exe` /
+`privA-<version>-win-x64-Portable.exe`, executable `privA.exe`, shortcut
+name `privA`).
+
+### Name and upgrade compatibility
+
+The displayed name is **privA**; the following deliberately keep their
+pre-rename values so an existing installation upgrades without losing
+local profiles:
+
+- **appId stays `com.proxyplatform.uyguhj.windows`** (also the Windows
+  AppUserModelId set in `main.js`). NSIS derives the uninstall/upgrade
+  identity from the appId, so keeping it makes the new installer upgrade
+  the existing install in place — same install registration, shortcuts
+  (renamed to `privA`) and taskbar pin — instead of creating a second,
+  side-by-side installation with empty data.
+- **userData stays where the data already is.** Pre-rename builds called
+  `app.setName('KUN Browser')`, so Electron put `userData` in
+  `%APPDATA%\KUN Browser`. `main.js` now sets the name to `privA` but,
+  before the single-instance lock and any session access, checks for
+  `%APPDATA%\KUN Browser\data.json`; if present it pins
+  `app.setPath('userData', …)` to that legacy folder. That preserves
+  `data.json`, `secrets.bin`, all `persist:profile-<id>` Chromium
+  partitions and the `Local State`/os_crypt key needed to decrypt
+  `secrets.bin` via DPAPI. Fresh installs (no legacy `data.json`) use
+  the default `%APPDATA%\privA`.
+- **Downloads** move to `Downloads/privA/<profile name>/` for new
+  downloads; previously downloaded files remain in
+  `Downloads/KUN Browser/` and their records still open them by path.
+- **Sync-protocol strings are not renamed.** `kun-browser-sync-v2`
+  (E2E key-derivation salt prefix) and `kun/privacy/v1` (fingerprint
+  seed derivation) are the shared protocol with the Android client;
+  changing either would make existing cloud data undecryptable and
+  change every profile's fingerprint identity. Internal, non-displayed
+  identifiers (the `window.kun` preload bridge, `kunHelpers`/`kunBase`/
+  `kunIsolation` injection functions) likewise stay as they are.
 Builds are **unsigned**: expect SmartScreen warnings until a code-signing
 certificate is wired into CI. See `windows/README.md` for build/CI steps and
 the icon copy step.

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-<title>KUN Browser</title>
+<title>privA</title>
 <link rel="stylesheet" href="portal.css">
 </head>
 <body>
@@ -14,9 +14,9 @@
   <section id="auth-view" class="auth-view hidden">
     <div class="auth-card">
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">K</div>
+        <div class="brand-mark" aria-hidden="true">p</div>
         <div>
-          <h1>KUN Browser</h1>
+          <h1>privA</h1>
           <p>متصفح ملفات معزولة ومزامنة سحابية مشفّرة طرف-لطرف</p>
         </div>
       </div>
@@ -58,9 +58,9 @@
   <section id="home-view" class="home-view hidden">
     <header class="topbar">
       <div class="brand small">
-        <div class="brand-mark" aria-hidden="true">K</div>
+        <div class="brand-mark" aria-hidden="true">p</div>
         <div>
-          <h1>مساحاتك السحابية</h1>
+          <h1>privA <span class="brand-sub">· البروفايلات</span></h1>
           <p id="account-email" class="muted" dir="ltr"></p>
         </div>
       </div>
@@ -83,6 +83,7 @@
       </div>
       <div class="sync-stats">
         <span id="stat-profiles" class="stat"></span>
+        <span id="stat-open" class="stat stat-open"></span>
         <span id="stat-state" class="stat"></span>
         <span id="sync-spinner" class="spinner hidden" aria-label="جارٍ المزامنة"></span>
       </div>
@@ -90,17 +91,47 @@
     <p id="home-warning" class="warning hidden"></p>
 
     <div class="toolbar">
-      <input id="search" type="search" placeholder="ابحث بالاسم أو المجموعة أو الوسم أو البروكسي أو الملاحظات">
+      <input id="search" type="search" placeholder="ابحث بالاسم أو المجموعة أو الوسم أو البروكسي أو IP الخروج أو الملاحظات">
       <select id="filter-group" aria-label="المجموعة"><option value="">كل المجموعات</option></select>
       <select id="filter-tag" aria-label="الوسم"><option value="">كل الوسوم</option></select>
-      <button id="btn-create" type="button" class="primary-btn">+ ملف جديد</button>
+      <select id="filter-status" aria-label="حالة التشغيل">
+        <option value="">الكل</option>
+        <option value="open">مفتوح</option>
+        <option value="closed">مغلق</option>
+      </select>
+      <button id="btn-create" type="button" class="primary-btn">+ بروفايل جديد</button>
+    </div>
+
+    <div id="bulk-bar" class="bulk-bar hidden" role="region" aria-label="إجراءات جماعية">
+      <strong id="bulk-label"></strong>
+      <button id="btn-bulk-open" type="button" class="primary-btn small">فتح المحدّد</button>
+      <button id="btn-bulk-close" type="button" class="ghost-btn small danger">إغلاق المحدّد</button>
+      <button id="btn-bulk-clear" type="button" class="ghost-btn small">إلغاء التحديد</button>
+      <span class="hint bulk-hint">يُفتح كل بروفايل في نافذته المعزولة؛ الفشل في واحد لا يوقف البقية.</span>
     </div>
 
     <div id="empty-state" class="empty hidden">
-      <h2 id="empty-title">مساحتك الأولى بانتظارك</h2>
-      <p id="empty-text" class="muted">أنشئ ملف تصفح مع بروكسي وبصمة ويندوز وأندرويد مستقلة، وستُحفظ بياناته وكوكيزه مشفّرة في حسابك.</p>
+      <h2 id="empty-title">بروفايلك الأول بانتظارك</h2>
+      <p id="empty-text" class="muted">أنشئ بروفايل تصفح مع بروكسي وبصمة ويندوز وأندرويد مستقلة، وستُحفظ بياناته وكوكيزه مشفّرة في حسابك.</p>
+      <button id="empty-action" type="button" class="primary-btn hidden"></button>
     </div>
-    <div id="profile-grid" class="profile-grid"></div>
+    <div id="profile-table-wrap" class="profile-table-wrap hidden">
+      <table class="profile-table">
+        <thead>
+          <tr>
+            <th class="col-check"><input id="select-all" type="checkbox" aria-label="تحديد كل البروفايلات المعروضة"></th>
+            <th class="col-name">البروفايل</th>
+            <th class="col-status">الحالة</th>
+            <th class="col-proxy">البروكسي</th>
+            <th class="col-fingerprint">البصمة / النظام</th>
+            <th class="col-last-open">آخر فتح</th>
+            <th class="col-sync">المزامنة</th>
+            <th class="col-actions">إجراءات</th>
+          </tr>
+        </thead>
+        <tbody id="profile-rows"></tbody>
+      </table>
+    </div>
   </section>
 
   <!-- Editor -->
@@ -111,6 +142,7 @@
       <span class="topbar-spacer"></span>
     </header>
     <div class="editor-body">
+      <p id="editor-open-warning" class="warning hidden">هذا البروفايل مفتوح الآن في نافذة تصفح. حفظ التغييرات لا يغيّر النافذة المفتوحة؛ تسري الإعدادات الجديدة عند إغلاقه وإعادة فتحه.</p>
       <div class="editor-grid">
         <label class="field"><span>اسم الملف *</span>
           <input id="f-name" type="text" maxlength="80" placeholder="مثال: حساب إعلانات 1، متجر أمريكا">
@@ -207,7 +239,7 @@
         <button id="btn-check-proxy" type="button" class="ghost-btn">فحص البروكسي ومطابقة إعداداته</button>
         <span class="hint">يُرسل الفحص طلب HTTPS إلى ipwho.is (وعند الحاجة ipapi.co) عبر البروكسي فقط؛ ستشاهد الخدمة عنوان خروج البروكسي لتقدير البلد والوقت.</span>
       </div>
-      <p id="probe-result" class="probe-result hidden"></p>
+      <div id="probe-result" class="probe-result hidden" role="status"></div>
       <p id="probe-error" class="error hidden" role="alert"></p>
 
       <h2 class="section-title">اللغة والمنطقة الزمنية والموقع</h2>

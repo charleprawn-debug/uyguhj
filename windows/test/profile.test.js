@@ -64,14 +64,14 @@ test('validateProfile accepts a good profile and flags bad fields', () => {
 test('proxyRulesForSession builds Electron rules without credentials', () => {
   assert.equal(proxyRulesForSession(normalizeProfile({ name: 'Direct' })), null);
   const socks = proxyRulesForSession(validProxyProfile());
-  assert.equal(socks.proxyRules, 'socks5=proxy.example.com:1080');
+  assert.equal(socks.proxyRules, 'socks5://proxy.example.com:1080');
   assert.equal(socks.proxyBypassRules, '<-loopback>');
   assert.ok(!socks.proxyRules.includes('secret'));
   assert.ok(!socks.proxyRules.includes('user'));
   const http = proxyRulesForSession(validProxyProfile({ protocol: 'http', port: 8080 }));
-  assert.equal(http.proxyRules, 'http=proxy.example.com:8080;https=proxy.example.com:8080');
+  assert.equal(http.proxyRules, 'http://proxy.example.com:8080');
   const ipv6 = proxyRulesForSession(validProxyProfile({ host: '2001:db8::1' }));
-  assert.equal(ipv6.proxyRules, 'socks5=[2001:db8::1]:1080');
+  assert.equal(ipv6.proxyRules, 'socks5://[2001:db8::1]:1080');
   assert.throws(() => proxyRulesForSession(validProxyProfile({ host: 'bad host' })));
 });
 

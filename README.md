@@ -114,10 +114,11 @@ The normal Android `VpnService` mode routes both IPv4 and IPv6 into the sing-box
 
 ## Windows browser client
 
-- **`windows/`** — KUN Browser for Windows (Electron/Chromium): the same
-  account and browser profiles as `android/browser`, with isolated
-  per-profile sessions, per-profile HTTP/SOCKS5 proxy with fail-closed
-  pre-launch geo checks, locked Windows + Android fingerprints generated from
+- **`windows/`** — privA for Windows (Electron/Chromium): the Windows
+  client for the same account, browser profiles and E2E sync as
+  `android/browser` (KUN Browser on Android), with isolated
+  per-profile sessions, per-profile HTTP/SOCKS5 proxy (authenticated SOCKS5
+  via a per-session loopback forwarder) with fail-closed pre-launch geo checks, locked Windows + Android fingerprints generated from
   one seed, an Arabic RTL portal/browser UI, and end-to-end encrypted sync of
   profiles, libraries and Windows cookie state (`platform=windows`,
   `windows-state-v2-e2e`). Design, protection model and explicit limits

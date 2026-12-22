@@ -8,7 +8,11 @@ let editingId = null;
 let proxySource = 'manual'; // direct | manual | account
 let regeneratePending = false;
 let detected = null;
-let busy = false;
+let globalBusy = false;
+let bulkBusy = false;
+const busyIds = new Set(); // profile ids with a row action in flight
+const selectedIds = new Set(); // bulk selection, survives re-renders
+let filterSignature = '';
 let toastTimer = null;
 
 function showToast(message) {
@@ -20,8 +24,12 @@ function showToast(message) {
 }
 
 function setBusy(value) {
-  busy = value;
+  globalBusy = value;
   document.querySelectorAll('button').forEach((button) => { button.disabled = value; });
+  // Row buttons are recreated on every state push; re-render so their
+  // disabled state also reflects globalBusy instead of resetting to enabled.
+  if (state && state.signedIn && !$('home-view').classList.contains('hidden')) renderHome();
+  if (!value && editingId === '') $('btn-regenerate').disabled = true;
 }
 
 function applyTheme(theme) {
@@ -44,13 +52,41 @@ function formatDate(iso) {
   return date.toLocaleString('ar', { dateStyle: 'medium', timeStyle: 'short' });
 }
 
+function formatLastOpened(ms) {
+  const value = Number(ms) || 0;
+  if (!value) return '';
+  const diffMs = Date.now() - value;
+  const minutes = Math.floor(diffMs / 60000);
+  if (minutes < 1) return 'الآن';
+  if (minutes < 60) return 'منذ ' + minutes + ' دقيقة';
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return 'منذ ' + hours + ' ساعة';
+  const days = Math.floor(hours / 24);
+  if (days < 7) return days === 1 ? 'أمس' : 'منذ ' + days + ' أيام';
+  return formatDate(value);
+}
+
+function openIds() { return (state && state.openProfileIds) || []; }
+function openingIds() { return (state && state.openingProfileIds) || []; }
+function closingIds() { return (state && state.closingProfileIds) || []; }
+function isOpen(id) { return openIds().includes(id); }
+function isOpening(id) { return openingIds().includes(id); }
+function isClosing(id) { return closingIds().includes(id); }
+function profileStatus(id) {
+  if (isOpening(id)) return 'opening';
+  if (isClosing(id)) return 'closing';
+  if (isOpen(id)) return 'open';
+  return 'closed';
+}
+function rowBusy(id) {
+  return globalBusy || bulkBusy || busyIds.has(id);
+}
+
 function render(nextState) {
   state = nextState;
   applyTheme(state.theme);
-  const signedIn = state.signedIn;
-  $('auth-view').classList.toggle('hidden', signedIn);
-  $('home-view').classList.toggle('hidden', !signedIn || editingId !== null && !$('editor-view').classList.contains('hidden'));
-  if (!signedIn) {
+  if (!state.signedIn) {
+    selectedIds.clear();
     $('editor-view').classList.add('hidden');
     $('home-view').classList.add('hidden');
     $('auth-view').classList.remove('hidden');
@@ -60,147 +96,454 @@ function render(nextState) {
     warning.classList.toggle('hidden', !state.secretsWarning);
     return;
   }
-  if ($('editor-view').classList.contains('hidden')) {
-    $('home-view').classList.remove('hidden');
-  }
+  $('auth-view').classList.add('hidden');
+  const editorOpen = !$('editor-view').classList.contains('hidden');
+  $('home-view').classList.toggle('hidden', editorOpen);
   renderHome();
 }
 
-function renderHome() {
-  $('account-email').textContent = state.email;
-  const profiles = state.profiles || [];
-  const withState = profiles.filter((p) => p.windowsStateRevision > 0 || p.stateRevision > 0).length;
-  $('stat-profiles').textContent = profiles.length + ' ملف';
-  $('stat-state').textContent = withState + ' بنسخة كوكيز محفوظة';
-  $('sync-spinner').classList.toggle('hidden', !state.sync.busy);
-  const syncParts = [];
-  if (state.sync.message) syncParts.push(state.sync.message);
-  if (state.sync.lastSyncAt) syncParts.push('آخر مزامنة: ' + formatDate(state.sync.lastSyncAt));
-  if (state.sync.lastError) syncParts.push(state.sync.lastError);
-  $('sync-message').textContent = syncParts.join(' · ') || 'ملفاتك وكوكيزك وبصماتك متزامنة مشفّرة مع حسابك.';
-  const warning = $('home-warning');
-  const warningText = [state.secretsWarning, state.accountProxiesError].filter(Boolean).join(' ');
-  warning.textContent = warningText;
-  warning.classList.toggle('hidden', !warningText);
-
-  // Filters
+function syncFilterOptions(profiles) {
+  const groups = Array.from(new Set(profiles.map((p) => p.groupName).filter(Boolean))).sort();
+  const tags = Array.from(new Set(profiles.flatMap((p) => p.tags || []))).sort();
+  const signature = groups.join('') + '' + tags.join('');
+  if (signature === filterSignature) return;
+  filterSignature = signature;
   const groupSelect = $('filter-group');
   const tagSelect = $('filter-tag');
   const currentGroup = groupSelect.value;
   const currentTag = tagSelect.value;
-  const groups = Array.from(new Set(profiles.map((p) => p.groupName).filter(Boolean))).sort();
-  const tags = Array.from(new Set(profiles.flatMap((p) => p.tags || []))).sort();
   groupSelect.replaceChildren(new Option('كل المجموعات', ''));
   groups.forEach((group) => groupSelect.append(new Option(group, group)));
   groupSelect.value = groups.includes(currentGroup) ? currentGroup : '';
   tagSelect.replaceChildren(new Option('كل الوسوم', ''));
   tags.forEach((tag) => tagSelect.append(new Option(tag, tag)));
   tagSelect.value = tags.includes(currentTag) ? currentTag : '';
+}
 
+function filteredProfiles(profiles) {
   const query = $('search').value.trim().toLowerCase();
-  const filtered = profiles.filter((profile) => {
-    if (groupSelect.value && profile.groupName !== groupSelect.value) return false;
-    if (tagSelect.value && !(profile.tags || []).includes(tagSelect.value)) return false;
+  const group = $('filter-group').value;
+  const tag = $('filter-tag').value;
+  const status = $('filter-status').value;
+  return profiles.filter((profile) => {
+    if (group && profile.groupName !== group) return false;
+    if (tag && !(profile.tags || []).includes(tag)) return false;
+    if (status === 'open' && profileStatus(profile.id) === 'closed') return false;
+    if (status === 'closed' && profileStatus(profile.id) !== 'closed') return false;
     if (!query) return true;
     const haystack = [
       profile.name, profile.host, profile.groupName, profile.notes,
-      (profile.tags || []).join(' '), profile.detectedCountry,
+      (profile.tags || []).join(' '), profile.detectedCountry, profile.detectedCity,
+      profile.detectedIp, profile.protocol, profile.windowsLabel,
     ].join(' ').toLowerCase();
     return haystack.includes(query);
   });
-
-  const grid = $('profile-grid');
-  grid.replaceChildren();
-  $('empty-state').classList.toggle('hidden', filtered.length > 0);
-  if (!filtered.length) {
-    $('empty-title').textContent = profiles.length ? 'لا توجد نتائج مطابقة' : 'مساحتك الأولى بانتظارك';
-    $('empty-text').textContent = profiles.length
-      ? 'جرّب اسم الملف أو المجموعة أو الوسم أو عنوان البروكسي.'
-      : 'أنشئ ملف تصفح مع بروكسي وبصمة ويندوز وأندرويد مستقلة، وستُحفظ بياناته وكوكيزه مشفّرة في حسابك.';
-  }
-  filtered.forEach((profile) => grid.append(profileCard(profile)));
 }
 
-function profileCard(profile) {
-  const card = el('article', 'profile-card');
-  const head = el('div', 'profile-head');
-  head.append(el('div', 'avatar', (profile.name || '؟').slice(0, 1)));
-  const title = el('div', 'profile-title');
-  title.append(el('strong', '', profile.name));
-  title.append(el('span', 'muted', profile.proxyId === 'direct'
-    ? 'مباشر · بدون بروكسي'
-    : profile.protocol.toUpperCase() + ' · ' + profile.host + ':' + profile.port));
-  head.append(title);
-  const detailsBtn = el('button', 'ghost-btn', 'التفاصيل');
-  detailsBtn.type = 'button';
-  detailsBtn.addEventListener('click', () => showDetails(profile));
-  head.append(detailsBtn);
-  card.append(head);
+function renderHome() {
+  if (!state || !state.signedIn) return;
+  $('account-email').textContent = state.email;
+  const profiles = state.profiles || [];
+  const withState = profiles.filter((p) => p.windowsStateRevision > 0 || p.stateRevision > 0).length;
+  const openCount = profiles.filter((p) => profileStatus(p.id) !== 'closed').length;
+  $('stat-profiles').textContent = profiles.length + ' بروفايل';
+  $('stat-open').textContent = openCount + ' مفتوح الآن';
+  $('stat-state').textContent = withState + ' بنسخة كوكيز محفوظة';
+  $('sync-spinner').classList.toggle('hidden', !state.sync.busy);
+  const syncParts = [];
+  if (state.sync.message) syncParts.push(state.sync.message);
+  if (state.sync.lastSyncAt) syncParts.push('آخر مزامنة: ' + formatDate(state.sync.lastSyncAt));
+  if (state.sync.lastError) syncParts.push(state.sync.lastError);
+  $('sync-message').textContent = syncParts.join(' · ') || 'بروفايلاتك وكوكيزك وبصماتك متزامنة مشفّرة مع حسابك.';
+  const warning = $('home-warning');
+  const warningText = [state.secretsWarning, state.accountProxiesError].filter(Boolean).join(' ');
+  warning.textContent = warningText;
+  warning.classList.toggle('hidden', !warningText);
 
+  syncFilterOptions(profiles);
+  const filtered = filteredProfiles(profiles);
+
+  // Drop selection entries for profiles that no longer exist.
+  const existingIds = new Set(profiles.map((p) => p.id));
+  Array.from(selectedIds).forEach((id) => { if (!existingIds.has(id)) selectedIds.delete(id); });
+
+  const bulkBar = $('bulk-bar');
+  bulkBar.classList.toggle('hidden', selectedIds.size === 0);
+  if (selectedIds.size > 0) {
+    $('bulk-label').textContent = bulkBusy
+      ? 'جارٍ تنفيذ الإجراء الجماعي…'
+      : 'تم تحديد ' + selectedIds.size + ' بروفايل';
+    $('btn-bulk-open').disabled = bulkBusy || globalBusy;
+    $('btn-bulk-close').disabled = bulkBusy || globalBusy;
+    $('btn-bulk-clear').disabled = bulkBusy;
+  }
+
+  const empty = $('empty-state');
+  const wrap = $('profile-table-wrap');
+  empty.classList.toggle('hidden', filtered.length > 0);
+  wrap.classList.toggle('hidden', filtered.length === 0);
+  if (!filtered.length) {
+    const hasProfiles = profiles.length > 0;
+    $('empty-title').textContent = hasProfiles ? 'لا توجد نتائج مطابقة' : 'بروفايلك الأول بانتظارك';
+    $('empty-text').textContent = hasProfiles
+      ? 'جرّب اسم البروفايل أو المجموعة أو الوسم أو عنوان البروكسي، أو امسح عوامل التصفية.'
+      : 'أنشئ بروفايل تصفح مع بروكسي وبصمة ويندوز وأندرويد مستقلة، وستُحفظ بياناته وكوكيزه مشفّرة في حسابك.';
+    const actionBtn = $('empty-action');
+    actionBtn.textContent = hasProfiles ? 'مسح البحث والتصفية' : '+ إنشاء أول بروفايل';
+    actionBtn.classList.remove('hidden');
+    actionBtn.disabled = globalBusy;
+    actionBtn.onclick = hasProfiles ? clearFilters : () => openEditor(null);
+  }
+
+  const selectAll = $('select-all');
+  const selectedVisible = filtered.filter((p) => selectedIds.has(p.id)).length;
+  selectAll.checked = filtered.length > 0 && selectedVisible === filtered.length;
+  selectAll.indeterminate = selectedVisible > 0 && selectedVisible < filtered.length;
+  selectAll.disabled = bulkBusy || filtered.length === 0;
+
+  const rows = $('profile-rows');
+  rows.replaceChildren();
+  filtered.forEach((profile) => rows.append(profileRow(profile)));
+}
+
+function clearFilters() {
+  $('search').value = '';
+  $('filter-group').value = '';
+  $('filter-tag').value = '';
+  $('filter-status').value = '';
+  renderHome();
+}
+
+function statusBadge(profile) {
+  const status = profileStatus(profile.id);
+  const labels = {
+    open: 'مفتوح',
+    closed: 'مغلق',
+    opening: 'جارٍ الفتح…',
+    closing: 'جارٍ الإغلاق…',
+  };
+  const badge = el('span', 'status-badge ' + (status === 'open' ? 'open' : status === 'closed' ? 'closed' : 'busy'));
+  badge.append(el('span', 'status-dot'));
+  badge.append(el('span', '', labels[status]));
+  return badge;
+}
+
+function proxyCell(profile) {
+  const cell = el('div', 'cell-stack');
+  const head = el('div', 'pills');
+  head.style.marginTop = '0';
+  if (profile.proxyId === 'direct') {
+    head.append(el('span', 'pill warn', 'مباشر'));
+    cell.append(head);
+    cell.append(el('span', 'cell-sub', 'بدون بروكسي · IP جهازك ظاهر'));
+    return cell;
+  }
+  head.append(el('span', 'pill proto', String(profile.protocol || '').toUpperCase()));
+  const host = el('span', 'cell-main ltr', profile.host + ':' + profile.port);
+  head.append(host);
+  cell.append(head);
+  const exitParts = [profile.detectedCountry, profile.detectedCity].filter(Boolean).join(' · ');
+  if (exitParts || profile.detectedIp) {
+    const sub = el('span', 'cell-sub');
+    sub.textContent = exitParts;
+    if (profile.detectedIp) {
+      const ip = el('span', 'ltr', (exitParts ? ' · ' : '') + profile.detectedIp);
+      sub.append(ip);
+    }
+    sub.title = 'آخر خروج معروف للبروكسي';
+    cell.append(sub);
+  } else {
+    cell.append(el('span', 'cell-sub', 'الخروج غير معروف بعد'));
+  }
+  return cell;
+}
+
+function fingerprintCell(profile) {
+  const cell = el('div', 'cell-stack');
+  cell.append(el('span', 'cell-main', profile.windowsLabel || 'بصمة ويندوز'));
+  const pills = el('div', 'pills');
+  pills.style.marginTop = '0';
+  if (profile.highProtectionNoIsolation) {
+    pills.append(el('span', 'pill warn', 'حماية عالية بدون عزل'));
+  } else {
+    pills.append(el('span', 'pill ok', 'عزل بصمة مفعّل'));
+  }
+  if (profile.windowsPresetId && profile.windowsPresetId !== 'auto') {
+    const preset = el('span', 'pill ltr', profile.windowsPresetId);
+    pills.append(preset);
+  }
+  cell.append(pills);
+  return cell;
+}
+
+function syncCell(profile) {
+  const cell = el('div', 'cell-stack');
+  const pills = el('div', 'pills');
+  pills.style.marginTop = '0';
+  if (profile.pendingSync) {
+    pills.append(el('span', 'pill warn', 'بانتظار المزامنة'));
+  } else if (profile.windowsStateRevision > 0) {
+    pills.append(el('span', 'pill ok', 'متزامن · ويندوز v' + profile.windowsStateRevision));
+  } else if (profile.stateRevision > 0) {
+    pills.append(el('span', 'pill', 'سحابة v' + profile.stateRevision + ' · تُستعاد عند الفتح'));
+  } else {
+    pills.append(el('span', 'pill', 'بلا كوكيز بعد'));
+  }
+  cell.append(pills);
+  if (profile.stateSyncedAt) {
+    cell.append(el('span', 'cell-sub', formatDate(profile.stateSyncedAt)));
+  }
+  if (profile.lastSyncError) {
+    const err = el('span', 'cell-sub', 'آخر خطأ مزامنة موجود في التفاصيل');
+    err.title = profile.lastSyncError;
+    cell.append(err);
+  }
+  return cell;
+}
+
+function actionButton(label, className, title, onClick, disabled) {
+  const button = el('button', className, label);
+  button.type = 'button';
+  if (title) button.title = title;
+  button.disabled = Boolean(disabled);
+  button.addEventListener('click', onClick);
+  return button;
+}
+
+function profileRow(profile) {
+  const status = profileStatus(profile.id);
+  const busy = rowBusy(profile.id);
+  const row = el('tr', (status !== 'closed' ? 'is-open ' : '') + (selectedIds.has(profile.id) ? 'is-selected' : ''));
+
+  const checkCell = el('td', 'col-check');
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.checked = selectedIds.has(profile.id);
+  checkbox.disabled = bulkBusy;
+  checkbox.setAttribute('aria-label', 'تحديد «' + profile.name + '»');
+  checkbox.addEventListener('change', () => {
+    if (checkbox.checked) selectedIds.add(profile.id);
+    else selectedIds.delete(profile.id);
+    renderHome();
+  });
+  checkCell.append(checkbox);
+  row.append(checkCell);
+
+  const nameCell = el('td');
+  const nameWrap = el('div', 'cell-name');
+  nameWrap.append(el('div', 'avatar', Array.from(profile.name || '؟')[0] || '؟'));
+  const title = el('div', 'profile-title');
+  const nameStrong = el('strong', '', profile.name);
+  nameStrong.title = profile.name;
+  title.append(nameStrong);
   const pills = el('div', 'pills');
   if (profile.groupName) pills.append(el('span', 'pill group', profile.groupName));
-  (profile.tags || []).forEach((tag) => pills.append(el('span', 'pill', '#' + tag)));
-  const syncText = profile.windowsStateRevision > 0
-    ? 'ويندوز متزامن v' + profile.windowsStateRevision
-    : (profile.stateRevision > 0 ? 'سحابة v' + profile.stateRevision + ' · تُستعاد عند الفتح' : 'سحابي · بلا كوكيز بعد');
-  pills.append(el('span', 'pill ' + (profile.windowsStateRevision > 0 ? 'ok' : ''), syncText));
-  if (profile.pendingSync) pills.append(el('span', 'pill warn', 'بانتظار المزامنة'));
-  pills.append(el('span', 'pill', profile.highProtectionNoIsolation
-    ? 'حماية عالية بدون عزل'
-    : (profile.windowsLabel || 'بصمة ويندوز')));
-  pills.append(el('span', 'pill', profile.languageMode === 'custom' ? profile.language : 'لغة تلقائية'));
-  pills.append(el('span', 'pill', profile.timeZoneMode === 'custom'
-    ? profile.timeZone
-    : (profile.proxyId === 'direct' ? 'UTC' : (profile.detectedTimeZone || 'توقيت تلقائي'))));
-  if (state.openProfileIds.includes(profile.id)) pills.append(el('span', 'pill ok', 'مفتوح الآن'));
-  card.append(pills);
+  (profile.tags || []).slice(0, 3).forEach((tag) => pills.append(el('span', 'pill', '#' + tag)));
+  if ((profile.tags || []).length > 3) pills.append(el('span', 'pill', '+' + (profile.tags.length - 3)));
+  if (pills.children.length) title.append(pills);
+  if (profile.notes) {
+    const notes = el('span', 'cell-sub', profile.notes);
+    notes.title = profile.notes;
+    notes.style.display = 'block';
+    notes.style.whiteSpace = 'nowrap';
+    notes.style.overflow = 'hidden';
+    notes.style.textOverflow = 'ellipsis';
+    notes.style.maxWidth = '230px';
+    title.append(notes);
+  }
+  nameWrap.append(title);
+  nameCell.append(nameWrap);
+  row.append(nameCell);
 
-  if (profile.notes) card.append(el('p', 'profile-notes', profile.notes));
+  const statusCell = el('td');
+  statusCell.append(statusBadge(profile));
+  row.append(statusCell);
 
-  const actions = el('div', 'profile-actions');
-  const openBtn = el('button', 'primary-btn', state.openProfileIds.includes(profile.id) ? 'إظهار النافذة' : 'ابدأ التصفح');
-  openBtn.type = 'button';
-  openBtn.addEventListener('click', () => openProfile(profile));
-  const syncBtn = el('button', 'ghost-btn', 'مزامنة');
-  syncBtn.type = 'button';
-  syncBtn.addEventListener('click', () => syncProfile(profile));
-  const editBtn = el('button', 'ghost-btn', 'تعديل');
-  editBtn.type = 'button';
-  editBtn.addEventListener('click', () => openEditor(profile));
-  const deleteBtn = el('button', 'ghost-btn danger', 'حذف');
-  deleteBtn.type = 'button';
-  deleteBtn.addEventListener('click', () => confirmDelete(profile));
-  actions.append(openBtn, syncBtn, editBtn, deleteBtn);
-  card.append(actions);
-  return card;
+  const proxyTd = el('td');
+  proxyTd.append(proxyCell(profile));
+  row.append(proxyTd);
+
+  const fingerprintTd = el('td');
+  fingerprintTd.append(fingerprintCell(profile));
+  row.append(fingerprintTd);
+
+  const lastOpenCell = el('td');
+  const lastOpened = formatLastOpened(profile.lastOpenedAt);
+  const lastOpenSpan = el('span', lastOpened ? 'cell-main' : 'cell-sub', lastOpened || 'لم يُفتح بعد');
+  if (profile.lastOpenedAt) lastOpenSpan.title = formatDate(profile.lastOpenedAt);
+  lastOpenCell.append(lastOpenSpan);
+  row.append(lastOpenCell);
+
+  const syncTd = el('td');
+  syncTd.append(syncCell(profile));
+  row.append(syncTd);
+
+  const actionsCell = el('td');
+  const actions = el('div', 'row-actions');
+  if (status === 'open') {
+    actions.append(actionButton('إظهار', 'primary-btn small', 'إحضار نافذة البروفايل إلى الأمام',
+      () => openProfile(profile), busy));
+    actions.append(actionButton('إيقاف', 'icon-action stop', 'إغلاق النافذة ومزامنة الكوكيز والمكتبة',
+      () => closeProfile(profile), busy));
+  } else if (status === 'opening') {
+    actions.append(actionButton('جارٍ الفتح…', 'primary-btn small', 'يُفحص البروكسي وتُستعاد الحالة', () => {}, true));
+  } else if (status === 'closing') {
+    actions.append(actionButton('جارٍ الإغلاق…', 'primary-btn small', 'تُزامن الحالة قبل الإغلاق', () => {}, true));
+  } else {
+    actions.append(actionButton('فتح', 'primary-btn small', 'فتح البروفايل في نافذة معزولة',
+      () => openProfile(profile), busy));
+  }
+  actions.append(actionButton('تعديل', 'icon-action', 'تعديل إعدادات البروفايل',
+    () => openEditor(profile), busy || status === 'opening' || status === 'closing'));
+  actions.append(actionButton('نسخ', 'icon-action', 'نسخ البروفايل بمعرّف وبذرة وبصمة جديدة، دون كوكيز',
+    () => duplicateProfile(profile), busy));
+  actions.append(actionButton('مزامنة', 'icon-action', 'مزامنة إعدادات وكوكيز البروفايل الآن',
+    () => syncProfile(profile), busy || status === 'opening' || status === 'closing'));
+  actions.append(actionButton('التفاصيل', 'icon-action', 'عرض تفاصيل البروفايل وحالة المزامنة',
+    () => showDetails(profile), globalBusy || bulkBusy));
+  actions.append(actionButton('حذف', 'icon-action danger', 'حذف البروفايل وبياناته نهائيًا',
+    () => confirmDelete(profile), busy || status === 'opening' || status === 'closing'));
+  actionsCell.append(actions);
+  row.append(actionsCell);
+  return row;
 }
 
 async function openProfile(profile) {
-  setBusy(true);
-  showToast('جارٍ فحص البروكسي واستعادة «' + profile.name + '»…');
+  if (busyIds.has(profile.id)) return;
+  busyIds.add(profile.id);
+  renderHome();
+  showToast(isOpen(profile.id)
+    ? 'إحضار نافذة «' + profile.name + '» إلى الأمام…'
+    : 'جارٍ فحص البروكسي واستعادة «' + profile.name + '»…');
   try {
     const result = await window.kun.portal.openProfile(profile.id);
     render(result.state);
-    showToast(result.alreadyOpen ? 'نافذة «' + profile.name + '» مفتوحة أصلًا.' : 'فُتح «' + profile.name + '».');
+    showToast(result.alreadyOpen ? 'نافذة «' + profile.name + '» مفتوحة أصلًا.' : 'فُتح «' + profile.name + '» في privA.');
   } catch (error) {
     showToast(error.message);
-    showModal('تعذّر فتح الملف', [error.message, 'لم تُفتح نافذة تصفح. أصلح السبب ثم حاول مجددًا (فحص fail-closed).'], [
+    showModal('تعذّر فتح البروفايل', [error.message, 'لم تُفتح نافذة تصفح. أصلح السبب ثم حاول مجددًا (فحص fail-closed).'], [
       { label: 'حسنًا', primary: true },
     ]);
   } finally {
-    setBusy(false);
+    busyIds.delete(profile.id);
+    renderHome();
+  }
+}
+
+async function closeProfile(profile) {
+  if (busyIds.has(profile.id)) return;
+  busyIds.add(profile.id);
+  renderHome();
+  showToast('جارٍ إغلاق «' + profile.name + '» ومزامنة حالته…');
+  try {
+    const result = await window.kun.portal.closeProfile(profile.id);
+    render(result.state);
+    showToast(result.wasOpen ? 'أُغلق «' + profile.name + '».' : '«' + profile.name + '» مغلق أصلًا.');
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    busyIds.delete(profile.id);
+    renderHome();
+  }
+}
+
+async function duplicateProfile(profile) {
+  if (busyIds.has(profile.id)) return;
+  busyIds.add(profile.id);
+  renderHome();
+  try {
+    const result = await window.kun.portal.duplicateProfile(profile.id);
+    render(result.state);
+    showToast(result.synced
+      ? 'نُسخ إلى «' + result.profile.name + '» ببصمة وبذرة جديدتين ودون كوكيز، وزومنت إعداداته.'
+      : 'نُسخ إلى «' + result.profile.name + '» محليًا؛ ' + (result.message || 'ستتم مزامنته عند توفر الاتصال.'));
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    busyIds.delete(profile.id);
+    renderHome();
   }
 }
 
 async function syncProfile(profile) {
-  setBusy(true);
+  if (busyIds.has(profile.id)) return;
+  busyIds.add(profile.id);
+  renderHome();
   try {
     render(await window.kun.portal.syncProfile(profile.id));
   } catch (error) {
     showToast(error.message);
   } finally {
-    setBusy(false);
+    busyIds.delete(profile.id);
+    renderHome();
   }
+}
+
+function reportBulkResults(results, verb) {
+  const succeeded = results.filter((result) => result.ok);
+  const failed = results.filter((result) => !result.ok);
+  succeeded.forEach((result) => selectedIds.delete(result.id));
+  if (succeeded.length) {
+    showToast(verb + ' ' + succeeded.length + ' من ' + results.length + ' بروفايل بنجاح.');
+  }
+  if (failed.length) {
+    showModal('تعذّر إكمال بعض البروفايلات', [
+      'نجح ' + succeeded.length + ' وفشل ' + failed.length + '. البروفايلات الفاشلة ما زالت محدّدة لإعادة المحاولة:',
+      ...failed.map((result) => '«' + result.name + '»: ' + result.error),
+    ], [{ label: 'حسنًا', primary: true }]);
+  }
+  renderHome();
+}
+
+async function bulkOpen() {
+  if (bulkBusy || !selectedIds.size) return;
+  const ids = Array.from(selectedIds);
+  bulkBusy = true;
+  renderHome();
+  showToast('جارٍ فتح ' + ids.length + ' بروفايل واحدًا تلو الآخر…');
+  try {
+    const result = await window.kun.portal.openProfiles(ids);
+    render(result.state);
+    reportBulkResults(result.results, 'فُتح');
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    bulkBusy = false;
+    renderHome();
+  }
+}
+
+function bulkClose() {
+  if (bulkBusy || !selectedIds.size) return;
+  const ids = Array.from(selectedIds);
+  const openSelected = ids.filter((id) => isOpen(id)).length;
+  if (!openSelected) {
+    showToast('لا يوجد بروفايل مفتوح ضمن التحديد.');
+    return;
+  }
+  showModal('إغلاق البروفايلات المحدّدة؟', [
+    'سيُغلق ' + openSelected + ' بروفايل مفتوح ضمن التحديد، وتُزامن كوكيز ومكتبة كل واحد قبل إغلاق نافذته.',
+  ], [
+    { label: 'إلغاء' },
+    {
+      label: 'إغلاق المحدّد',
+      primary: true,
+      onClick: async () => {
+        bulkBusy = true;
+        renderHome();
+        try {
+          const result = await window.kun.portal.closeProfiles(ids);
+          render(result.state);
+          reportBulkResults(result.results, 'أُغلق');
+        } catch (error) {
+          showToast(error.message);
+        } finally {
+          bulkBusy = false;
+          renderHome();
+        }
+      },
+    },
+  ]);
 }
 
 function showModal(title, lines, actions) {
@@ -233,10 +576,15 @@ function detailCard(title, lines) {
 }
 
 function showDetails(profile) {
+  const statusLabels = { open: 'مفتوح الآن', closed: 'مغلق', opening: 'جارٍ الفتح', closing: 'جارٍ الإغلاق' };
+  const exitLine = [profile.detectedCountry, profile.detectedCity].filter(Boolean).join(' · ');
   const lines = [
+    'الحالة: ' + statusLabels[profileStatus(profile.id)],
+    profile.lastOpenedAt ? 'آخر فتح على هذا الجهاز: ' + formatDate(profile.lastOpenedAt) : 'لم يُفتح بعد على هذا الجهاز.',
     profile.groupName ? 'المجموعة: ' + profile.groupName : '',
     (profile.tags || []).length ? 'الوسوم: ' + profile.tags.join('، ') : '',
     'الاتصال: ' + (profile.proxyId === 'direct' ? 'مباشر بدون بروكسي' : profile.protocol.toUpperCase() + ' • ' + profile.host + ':' + profile.port),
+    exitLine ? 'آخر خروج معروف: ' + exitLine + (profile.detectedIp ? ' (' + profile.detectedIp + ')' : '') : '',
     'اللغة: ' + (profile.languageMode === 'custom' ? profile.language : 'تلقائية حسب بلد خروج البروكسي'),
     'المنطقة الزمنية: ' + (profile.timeZoneMode === 'custom' ? profile.timeZone : (profile.detectedTimeZone || 'تلقائية')),
     'الموقع: ' + ({ auto: 'تلقائي عبر IP البروكسي', custom: 'مخصص (' + profile.latitude + ', ' + profile.longitude + ')', off: 'مغلق' }[profile.locationMode] || profile.locationMode),
@@ -246,11 +594,12 @@ function showDetails(profile) {
       profile.highProtectionNoIsolation ? 'حماية عالية بدون عزل: قيم جهازك الحقيقية.' : (profile.windowsLabel || 'بصمة ويندوز مقفلة'),
       profile.windowsUserAgent,
       profile.seedPreview ? 'بذرة البصمة: ' + profile.seedPreview : '',
-      profile.hasWindowsFingerprint ? '' : 'لا توجد بصمة ويندوز بعد؛ ستُولّد من بذرة الملف عند أول فتح.',
+      profile.hasWindowsFingerprint ? '' : 'لا توجد بصمة ويندوز بعد؛ ستُولّد من بذرة البروفايل عند أول فتح.',
     ]),
     detailCard('حالة المزامنة', [
       profile.windowsStateRevision > 0 ? 'حالة ويندوز: v' + profile.windowsStateRevision : 'لم تُرفع حالة ويندوز بعد.',
       profile.stateRevision > 0 ? 'حالة أندرويد/سحابة: v' + profile.stateRevision : '',
+      profile.stateSyncedAt ? 'آخر مزامنة حالة: ' + formatDate(profile.stateSyncedAt) : '',
       profile.lastDeviceName ? 'آخر جهاز مزامن: ' + profile.lastDeviceName : '',
       profile.pendingSync ? 'توجد تغييرات بانتظار الرفع.' : '',
       profile.lastSyncError,
@@ -260,17 +609,34 @@ function showDetails(profile) {
   ].filter(Boolean);
   showModal(profile.name, lines, [
     { label: 'إغلاق', primary: true },
+    { label: 'نسخ البروفايل', onClick: () => duplicateProfile(profile) },
     {
       label: 'مسح بيانات التصفح المحلية',
+      onClick: () => confirmClearData(profile),
+    },
+  ]);
+}
+
+function confirmClearData(profile) {
+  showModal('مسح بيانات التصفح المحلية؟', [
+    (isOpen(profile.id) ? 'نافذة «' + profile.name + '» مفتوحة وستُغلق أولًا. ' : '') +
+      'ستُمسح كوكيز وبيانات مواقع «' + profile.name + '» من هذا الجهاز فقط؛ نسخة السحابة تبقى كما هي حتى المزامنة التالية.',
+  ], [
+    { label: 'إلغاء' },
+    {
+      label: 'مسح البيانات المحلية',
+      danger: true,
       onClick: async () => {
-        setBusy(true);
+        busyIds.add(profile.id);
+        renderHome();
         try {
           render(await window.kun.portal.clearProfileData(profile.id));
           showToast('مُسحت كوكيز وبيانات «' + profile.name + '» المحلية.');
         } catch (error) {
           showToast(error.message);
         } finally {
-          setBusy(false);
+          busyIds.delete(profile.id);
+          renderHome();
         }
       },
     },
@@ -278,25 +644,29 @@ function showDetails(profile) {
 }
 
 function confirmDelete(profile) {
-  showModal('حذف ملف التصفح؟', [
-    'سيُحذف «' + profile.name + '» وكوكيزه وبصمته من هذا الجهاز ومن السحابة نهائيًا. لا يمكن التراجع عن ذلك.',
+  showModal('حذف البروفايل؟', [
+    (isOpen(profile.id) ? 'نافذة «' + profile.name + '» مفتوحة وستُغلق أولًا. ' : '') +
+      'سيُحذف «' + profile.name + '» وكوكيزه وبصمته من هذا الجهاز ومن السحابة نهائيًا. لا يمكن التراجع عن ذلك.',
   ], [
     { label: 'إلغاء' },
     {
       label: 'حذف نهائي',
       danger: true,
       onClick: async () => {
-        setBusy(true);
+        busyIds.add(profile.id);
+        renderHome();
         try {
           const result = await window.kun.portal.deleteProfile(profile.id);
+          selectedIds.delete(profile.id);
           render(result.state);
           showToast(result.remoteError
             ? 'حُذف محليًا؛ تعذّر الحذف السحابي الآن (' + result.remoteError + ').'
-            : 'تم حذف الملف وبياناته من الجهاز والسحابة.');
+            : 'تم حذف البروفايل وبياناته من الجهاز والسحابة.');
         } catch (error) {
           showToast(error.message);
         } finally {
-          setBusy(false);
+          busyIds.delete(profile.id);
+          renderHome();
         }
       },
     },
@@ -330,16 +700,73 @@ function syncConditionalFields() {
   }[$('f-webrtc').value] || '';
 }
 
+/**
+ * Renders a proxy-check result as a structured card. Every field is optional:
+ * older probe results (or a partially-known exit) simply omit what is absent.
+ * The «تم التحقق عبر البروكسي» badge appears only when the probe explicitly
+ * reports verifiedViaProxy — never as a default claim.
+ */
+function renderProbeResult(geo, options) {
+  const opts = options || {};
+  const box = $('probe-result');
+  box.replaceChildren();
+  if (!geo) {
+    box.classList.add('hidden');
+    return;
+  }
+  const head = el('div', 'probe-head');
+  head.append(el('strong', '', opts.known ? 'آخر خروج معروف لهذا البروفايل' : 'نتيجة فحص البروكسي'));
+  if (geo.verifiedViaProxy === true) {
+    head.append(el('span', 'verified-badge', '✓ تم التحقق عبر البروكسي'));
+  }
+  box.append(head);
+
+  const protocol = String(geo.protocol || geo.proxyProtocol || opts.protocol || '').toUpperCase();
+  const latency = Number(geo.latencyMs);
+  const coords = geo.latitude !== undefined && geo.latitude !== '' &&
+    geo.longitude !== undefined && geo.longitude !== ''
+    ? geo.latitude + ', ' + geo.longitude
+    : '';
+  const fields = [
+    ['IP الخروج', geo.ip || '', true],
+    ['البلد', [geo.country, geo.countryCode ? '(' + geo.countryCode + ')' : ''].filter(Boolean).join(' '), false],
+    ['المدينة', geo.city || '', false],
+    ['المنطقة الزمنية', geo.timeZone || '', true],
+    ['زمن الاستجابة', Number.isFinite(latency) && latency > 0 ? Math.round(latency) + ' مللي ثانية' : '', false],
+    ['نوع البروكسي', protocol, true],
+    ['إحداثيات IP تقريبية', coords, true],
+  ].filter((field) => field[1]);
+  const grid = el('div', 'probe-grid');
+  fields.forEach(([label, value, ltr]) => {
+    const item = el('div', 'probe-field');
+    item.append(el('span', '', label));
+    item.append(el('strong', ltr ? 'ltr' : '', value));
+    grid.append(item);
+  });
+  if (fields.length) box.append(grid);
+  if (opts.known) {
+    box.append(el('p', 'hint', 'هذه بيانات آخر فحص/فتح ناجح؛ اضغط «فحص البروكسي» للتأكد من الخروج الحالي قبل الحفظ.'));
+  }
+  box.classList.toggle('hidden', !fields.length && geo.verifiedViaProxy !== true);
+}
+
+function clearProbeResult() {
+  detected = null;
+  renderProbeResult(null);
+  $('probe-error').classList.add('hidden');
+}
+
 function openEditor(profile) {
   editingId = profile ? profile.id : '';
   regeneratePending = false;
   detected = null;
   $('regenerate-pending').classList.add('hidden');
-  $('probe-result').classList.add('hidden');
+  renderProbeResult(null);
   $('probe-error').classList.add('hidden');
   $('editor-error').classList.add('hidden');
-  $('editor-title').textContent = profile ? 'تعديل الملف' : 'إنشاء ملف احترافي';
-  $('editor-save').textContent = profile ? 'حفظ ومزامنة التغييرات' : 'إنشاء الملف ومزامنته';
+  $('editor-open-warning').classList.toggle('hidden', !(profile && isOpen(profile.id)));
+  $('editor-title').textContent = profile ? 'تعديل البروفايل' : 'إنشاء بروفايل احترافي';
+  $('editor-save').textContent = profile ? 'حفظ ومزامنة التغييرات' : 'إنشاء البروفايل ومزامنته';
 
   $('f-name').value = profile ? profile.name : '';
   $('f-group').value = profile ? profile.groupName : '';
@@ -367,7 +794,7 @@ function openEditor(profile) {
     ? (profile.highProtectionNoIsolation
       ? 'وضع بدون عزل مفعّل: تظهر قيم جهازك الحقيقية.'
       : (profile.windowsLabel || 'بصمة ويندوز') + (profile.seedPreview ? ' · بذرة ' + profile.seedPreview : ''))
-    : 'ستُولّد بصمتا ويندوز وأندرويد من نفس البذرة عند الإنشاء وتُقفلان مع الملف.';
+    : 'ستُولّد بصمتا ويندوز وأندرويد من نفس البذرة عند الإنشاء وتُقفلان مع البروفايل.';
   $('btn-regenerate').textContent = profile ? 'توليد بصمة ويندوز جديدة' : 'اختيار preset يكفي عند الإنشاء';
   $('btn-regenerate').disabled = !profile;
 
@@ -395,6 +822,19 @@ function openEditor(profile) {
   $('password-hint').textContent = profile && profile.hasPassword
     ? 'محفوظة مشفّرة؛ اترك الحقل فارغًا للإبقاء عليها.'
     : 'اترك بيانات الدخول فارغة إذا كان البروكسي لا يتطلب مصادقة.';
+
+  if (profile && profile.proxyId !== 'direct' &&
+      (profile.detectedIp || profile.detectedCountry || profile.detectedTimeZone)) {
+    renderProbeResult({
+      ip: profile.detectedIp,
+      country: profile.detectedCountry,
+      countryCode: profile.detectedCountryCode,
+      city: profile.detectedCity,
+      timeZone: profile.detectedTimeZone,
+      latitude: profile.detectedLatitude,
+      longitude: profile.detectedLongitude,
+    }, { known: true, protocol: profile.protocol });
+  }
 
   syncConditionalFields();
   $('home-view').classList.add('hidden');
@@ -446,53 +886,77 @@ function editorDraft() {
   return draft;
 }
 
+/** Client-side checks so obvious mistakes fail here with a clear message. */
+function editorValidationError(requireName) {
+  if (requireName && !$('f-name').value.trim()) return 'اكتب اسمًا للبروفايل.';
+  if (proxySource === 'account' && !$('f-account-proxy').value) {
+    return 'اختر بروكسيًا من حسابك، أو حدّث قائمة البروكسيات، أو أدخل بروكسيًا يدويًا.';
+  }
+  if (proxySource === 'manual') {
+    if (!$('f-host').value.trim()) return 'أدخل عنوان البروكسي أو اختر الاتصال المباشر.';
+    const port = Number($('f-port').value);
+    if (!(port >= 1 && port <= 65535)) return 'أدخل منفذ بروكسي صالحًا بين 1 و65535.';
+  }
+  return '';
+}
+
 async function saveEditor() {
   const errorBox = $('editor-error');
   errorBox.classList.add('hidden');
+  const validation = editorValidationError(true);
+  if (validation) {
+    errorBox.textContent = validation;
+    errorBox.classList.remove('hidden');
+    return;
+  }
   setBusy(true);
   try {
     const result = await window.kun.portal.saveProfile(editorDraft());
     render(result.state);
     closeEditor();
     showToast(result.synced
-      ? 'تم حفظ الملف وبصمته ومزامنتهما سحابيًا.'
-      : 'حُفظ الملف محليًا؛ ' + (result.message || 'ستتم مزامنته عند توفر الاتصال.'));
+      ? 'تم حفظ البروفايل وبصمته ومزامنتهما سحابيًا.'
+      : 'حُفظ البروفايل محليًا؛ ' + (result.message || 'ستتم مزامنته عند توفر الاتصال.'));
   } catch (error) {
     errorBox.textContent = error.message;
     errorBox.classList.remove('hidden');
   } finally {
     setBusy(false);
-    if (editingId === '') $('btn-regenerate').disabled = true;
   }
 }
 
 async function checkProxy() {
-  const resultBox = $('probe-result');
   const errorBox = $('probe-error');
-  resultBox.classList.add('hidden');
   errorBox.classList.add('hidden');
+  const validation = proxySource === 'manual' || proxySource === 'account'
+    ? editorValidationError(false)
+    : '';
+  if (validation) {
+    errorBox.textContent = validation;
+    errorBox.classList.remove('hidden');
+    return;
+  }
   setBusy(true);
   try {
-    const { geo } = await window.kun.portal.checkProxy(editorDraft());
+    const draft = editorDraft();
+    const { geo } = await window.kun.portal.checkProxy(draft);
     detected = {
       country: geo.country,
       countryCode: geo.countryCode,
+      city: geo.city || '',
       timeZone: geo.timeZone,
       latitude: geo.latitude,
       longitude: geo.longitude,
       ip: geo.ip,
     };
-    resultBox.textContent = 'تم اكتشاف خروج البروكسي' + (geo.ip ? ' (' + geo.ip + ')' : '') +
-      ': ' + geo.country + ' · ' + geo.timeZone +
-      ' · إحداثيات IP تقريبية ' + geo.latitude + ', ' + geo.longitude;
-    resultBox.classList.remove('hidden');
+    renderProbeResult(geo, { protocol: draft.protocol });
   } catch (error) {
     detected = null;
+    renderProbeResult(null);
     errorBox.textContent = error.message;
     errorBox.classList.remove('hidden');
   } finally {
     setBusy(false);
-    if (editingId === '') $('btn-regenerate').disabled = true;
   }
 }
 
@@ -511,16 +975,24 @@ function setAuthMode(mode) {
 async function submitAuth() {
   const errorBox = $('auth-error');
   errorBox.classList.add('hidden');
+  const email = $('auth-email').value.trim();
+  const password = $('auth-password').value;
+  const name = $('auth-name').value.trim();
+  if (!email || !password || (authMode === 'register' && (!name || password.length < 8))) {
+    errorBox.textContent = authMode === 'register'
+      ? 'أكمل الاسم والبريد الإلكتروني وكلمة مرور من 8 أحرف على الأقل.'
+      : 'أكمل البريد الإلكتروني وكلمة المرور.';
+    errorBox.classList.remove('hidden');
+    return;
+  }
   setBusy(true);
   try {
-    const email = $('auth-email').value.trim();
-    const password = $('auth-password').value;
     const next = authMode === 'register'
-      ? await window.kun.portal.register($('auth-name').value.trim(), email, password)
+      ? await window.kun.portal.register(name, email, password)
       : await window.kun.portal.login(email, password);
     $('auth-password').value = '';
     render(next);
-    showToast('أهلًا بك في KUN Browser.');
+    showToast('أهلًا بك في privA.');
   } catch (error) {
     errorBox.textContent = error.message;
     errorBox.classList.remove('hidden');
@@ -534,8 +1006,10 @@ function wire() {
   $('tab-login').addEventListener('click', () => setAuthMode('login'));
   $('tab-register').addEventListener('click', () => setAuthMode('register'));
   $('auth-submit').addEventListener('click', submitAuth);
-  $('auth-password').addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') submitAuth();
+  ['auth-name', 'auth-email', 'auth-password'].forEach((id) => {
+    $(id).addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') submitAuth();
+    });
   });
   $('auth-reveal').addEventListener('click', () => {
     const input = $('auth-password');
@@ -554,6 +1028,19 @@ function wire() {
   $('search').addEventListener('input', renderHome);
   $('filter-group').addEventListener('change', renderHome);
   $('filter-tag').addEventListener('change', renderHome);
+  $('filter-status').addEventListener('change', renderHome);
+  $('select-all').addEventListener('change', (event) => {
+    const visible = filteredProfiles(state.profiles || []);
+    if (event.target.checked) visible.forEach((profile) => selectedIds.add(profile.id));
+    else visible.forEach((profile) => selectedIds.delete(profile.id));
+    renderHome();
+  });
+  $('btn-bulk-open').addEventListener('click', bulkOpen);
+  $('btn-bulk-close').addEventListener('click', bulkClose);
+  $('btn-bulk-clear').addEventListener('click', () => {
+    selectedIds.clear();
+    renderHome();
+  });
   $('btn-sync-all').addEventListener('click', async () => {
     setBusy(true);
     try { render(await window.kun.portal.syncAll()); }
@@ -570,7 +1057,7 @@ function wire() {
   });
   $('btn-logout').addEventListener('click', () => {
     showModal('تسجيل الخروج؟', [
-      'ملفاتك وكوكيزك وبصماتك المتزامنة محفوظة مشفّرة في حسابك، ويمكنك استعادتها عند الدخول من أي جهاز.',
+      'بروفايلاتك وكوكيزك وبصماتك المتزامنة محفوظة مشفّرة في حسابك، ويمكنك استعادتها عند الدخول من أي جهاز.',
     ], [
       { label: 'إلغاء' },
       {
@@ -586,20 +1073,23 @@ function wire() {
     ]);
   });
 
-  $('proxy-direct').addEventListener('click', () => setProxySource('direct'));
-  $('proxy-manual').addEventListener('click', () => setProxySource('manual'));
-  $('proxy-account').addEventListener('click', () => setProxySource('account'));
+  ['direct', 'manual', 'account'].forEach((source) => {
+    $('proxy-' + source).addEventListener('click', () => {
+      if (proxySource !== source) clearProbeResult();
+      setProxySource(source);
+    });
+  });
   ['f-language-mode', 'f-timezone-mode', 'f-location-mode', 'f-webrtc'].forEach((id) => {
     $(id).addEventListener('change', syncConditionalFields);
   });
   ['f-host', 'f-port', 'f-username', 'f-password', 'f-protocol', 'f-account-proxy'].forEach((id) => {
-    $(id).addEventListener('input', () => { detected = null; });
-    $(id).addEventListener('change', () => { detected = null; });
+    $(id).addEventListener('input', clearProbeResult);
+    $(id).addEventListener('change', clearProbeResult);
   });
   $('btn-check-proxy').addEventListener('click', checkProxy);
   $('btn-regenerate').addEventListener('click', () => {
     showModal('توليد بصمة ويندوز جديدة؟', [
-      'ستتغيّر بصمة ويندوز لهذا الملف عند الحفظ، وقد تلاحظ المواقع تغيّر الجهاز. بصمة أندرويد وبذرة الملف لن تتغيّرا. لا يحدث أي تدوير صامت دون هذا التأكيد.',
+      'ستتغيّر بصمة ويندوز لهذا البروفايل عند الحفظ، وقد تلاحظ المواقع تغيّر الجهاز. بصمة أندرويد وبذرة البروفايل لن تتغيّرا. لا يحدث أي تدوير صامت دون هذا التأكيد.',
     ], [
       { label: 'إلغاء' },
       {
@@ -626,8 +1116,15 @@ function wire() {
   window.kun.portal.onState((next) => {
     const editorOpen = !$('editor-view').classList.contains('hidden');
     state = next;
-    if (!editorOpen) render(next);
-    else applyTheme(next.theme);
+    if (!editorOpen) {
+      render(next);
+    } else {
+      // Never clobber an in-progress edit with a background state push;
+      // only the theme and the "profile is open" warning stay live.
+      applyTheme(next.theme);
+      $('editor-open-warning').classList.toggle(
+        'hidden', !(editingId && isOpen(editingId)));
+    }
   });
 }
 

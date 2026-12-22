@@ -5,6 +5,7 @@ const {
   BrowserWindow, WebContentsView, Menu, clipboard, shell, dialog, nativeTheme,
 } = require('electron');
 const libraryLib = require('../lib/library');
+const proxyLib = require('../lib/proxy');
 const sessionPolicy = require('./sessionPolicy');
 const { normalizeLibrary } = require('./sync');
 const {
@@ -46,11 +47,29 @@ class BrowserManager {
     this.chromeHtmlPath = options.chromeHtmlPath;
     this.iconPath = options.iconPath || undefined;
     this.onSyncStatus = options.onSyncStatus || (() => {});
+    // Fired whenever the set of open/closing profile windows changes so the
+    // portal list can update its status column in real time (including when
+    // the user closes a browsing window directly with its X button).
+    this.onWindowsChanged = options.onWindowsChanged || (() => {});
     this.windows = new Map(); // profileId -> ctx
+  }
+
+  notifyWindowsChanged() {
+    try { this.onWindowsChanged(); } catch (_) {}
   }
 
   isOpen(profileId) {
     return this.windows.has(profileId);
+  }
+
+  openIds() {
+    return Array.from(this.windows.keys());
+  }
+
+  closingIds() {
+    return Array.from(this.windows.values())
+      .filter((ctx) => ctx.closing)
+      .map((ctx) => ctx.profile.id);
   }
 
   contextForWebContents(webContentsId) {
@@ -62,8 +81,9 @@ class BrowserManager {
 
   focus(profileId) {
     const ctx = this.windows.get(profileId);
-    if (ctx && ctx.win && !ctx.win.isDestroyed()) {
+    if (ctx && ctx.win && !ctx.win.isDestroyed() && !ctx.closing) {
       if (ctx.win.isMinimized()) ctx.win.restore();
+      if (!ctx.win.isVisible()) ctx.win.show();
       ctx.win.focus();
       return true;
     }
@@ -81,6 +101,10 @@ class BrowserManager {
       email,
       session: ses,
       privateSession: privateSes,
+      // Captured SOCKS5 forwarders (authenticated SOCKS5 only, else null)
+      // so cleanup closes exactly this window's, never a reopened one's.
+      sessionForwarder: null,
+      privateForwarder: null,
       win: null,
       tabs: new Map(),
       tabOrder: [],
@@ -101,12 +125,20 @@ class BrowserManager {
       getParentWindow: () => (ctx.win && !ctx.win.isDestroyed() ? ctx.win : null),
       onDownload: (event, item, webContents) => this.handleDownload(ctx, item, webContents),
     };
-    await sessionPolicy.configureSession(Object.assign({
-      session: ses, profile, env,
-    }, permissionState));
-    await sessionPolicy.configureSession(Object.assign({
-      session: privateSes, profile, env,
-    }, permissionState));
+    try {
+      await sessionPolicy.configureSession(Object.assign({
+        session: ses, profile, env,
+      }, permissionState));
+      ctx.sessionForwarder = sessionPolicy.getSessionForwarder(ses);
+      await sessionPolicy.configureSession(Object.assign({
+        session: privateSes, profile, env,
+      }, permissionState));
+      ctx.privateForwarder = sessionPolicy.getSessionForwarder(privateSes);
+    } catch (error) {
+      // No window will open: neither session may keep a live forwarder.
+      await this.releaseForwarders(ctx);
+      throw error;
+    }
 
     // Import newer cloud state BEFORE any tab loads. Failure = no window.
     try {
@@ -116,6 +148,7 @@ class BrowserManager {
         ctx.toast = 'استُعيدت كوكيز ومكتبة هذا الملف من السحابة.';
       }
     } catch (error) {
+      await this.releaseForwarders(ctx);
       throw new Error(arabicError(error, 'تعذّرت استعادة حالة ويندوز من السحابة؛ لم تُفتح نافذة التصفح.'));
     }
 
@@ -126,7 +159,7 @@ class BrowserManager {
       minHeight: 600,
       show: false,
       autoHideMenuBar: true,
-      title: profile.name + ' — KUN Browser',
+      title: profile.name + ' — privA',
       icon: this.iconPath,
       backgroundColor: nativeTheme.shouldUseDarkColors ? '#14171c' : '#f5f6f8',
       webPreferences: {
@@ -139,19 +172,6 @@ class BrowserManager {
     ctx.win = win;
     this.windows.set(profile.id, ctx);
     win.setMenuBarVisibility(false);
-    await win.loadFile(this.chromeHtmlPath, { query: { profileId: profile.id } });
-
-    const restored = (ctx.library.restoreTabs === false ? [] : (ctx.library.tabs || []))
-      .map((tab) => (isObject(tab) ? str(tab.url, 4096) : str(tab, 4096)))
-      .filter((url) => isSafeWebUrl(url))
-      .slice(0, MAX_TABS);
-    if (restored.length) {
-      for (let i = 0; i < restored.length; i += 1) {
-        await this.createTab(ctx, { url: restored[i], lazy: i !== 0, select: i === 0 });
-      }
-    } else {
-      await this.createTab(ctx, { url: '', select: true });
-    }
     win.on('resize', () => this.layout(ctx));
     win.on('close', (event) => {
       if (ctx.closing) return;
@@ -159,17 +179,79 @@ class BrowserManager {
       this.closeContext(ctx).catch(() => {});
     });
     win.on('closed', () => {
-      this.windows.delete(profile.id);
+      // Backstop: however the window died, its forwarders die with it.
+      // Identity-guarded, so it cannot kill a reopened window's forwarder.
+      this.releaseForwarders(ctx).catch(() => {});
+      if (this.windows.get(profile.id) === ctx) {
+        this.windows.delete(profile.id);
+        this.notifyWindowsChanged();
+      }
     });
+    this.notifyWindowsChanged();
+    try {
+      await win.loadFile(this.chromeHtmlPath, { query: { profileId: profile.id } });
+
+      const restored = (ctx.library.restoreTabs === false ? [] : (ctx.library.tabs || []))
+        .map((tab) => (isObject(tab) ? str(tab.url, 4096) : str(tab, 4096)))
+        .filter((url) => isSafeWebUrl(url))
+        .slice(0, MAX_TABS);
+      if (restored.length) {
+        for (let i = 0; i < restored.length; i += 1) {
+          await this.createTab(ctx, { url: restored[i], lazy: i !== 0, select: i === 0 });
+        }
+      } else {
+        await this.createTab(ctx, { url: '', select: true });
+      }
+    } catch (error) {
+      // Never leave a half-open window registered as "open": it would block
+      // reopening (focus would resurrect a broken window) and lie in the list.
+      ctx.closing = true;
+      for (const tab of ctx.tabs.values()) {
+        try { tab.view.webContents.close(); } catch (_) {}
+      }
+      ctx.tabs.clear();
+      await this.releaseForwarders(ctx);
+      if (this.windows.get(profile.id) === ctx) this.windows.delete(profile.id);
+      if (!win.isDestroyed()) win.destroy();
+      this.notifyWindowsChanged();
+      throw error;
+    }
     this.layout(ctx);
     this.pushState(ctx);
     win.show();
+    win.focus();
+    this.notifyWindowsChanged();
     return { alreadyOpen: false };
   }
 
-  async closeContext(ctx) {
-    if (ctx.closing) return;
+  /** Closes exactly this context's captured session forwarders. */
+  async releaseForwarders(ctx) {
+    // Only the captured forwarders: a null capture means this window never
+    // owned one (direct/HTTP/unauthenticated SOCKS5, or setup failed before
+    // capture and configureSession already cleaned up after itself).
+    if (ctx.sessionForwarder) {
+      await sessionPolicy.releaseSessionProxy(ctx.session, ctx.sessionForwarder).catch(() => {});
+      ctx.sessionForwarder = null;
+    }
+    if (ctx.privateForwarder) {
+      await sessionPolicy.releaseSessionProxy(ctx.privateSession, ctx.privateForwarder).catch(() => {});
+      ctx.privateForwarder = null;
+    }
+  }
+
+  closeContext(ctx) {
+    // Concurrent close requests (list button, window X, logout, delete)
+    // share one close+sync instead of racing each other.
+    if (ctx.closePromise) return ctx.closePromise;
+    ctx.closePromise = this.closeContextOnce(ctx);
+    return ctx.closePromise;
+  }
+
+  async closeContextOnce(ctx) {
     ctx.closing = true;
+    this.notifyWindowsChanged();
+    if (ctx.libraryTimer) clearTimeout(ctx.libraryTimer);
+    if (ctx.cloudLibraryTimer) clearTimeout(ctx.cloudLibraryTimer);
     this.saveOpenTabs(ctx);
     this.persistLibrary(ctx, true);
     let message = '';
@@ -189,8 +271,17 @@ class BrowserManager {
       try { tab.view.webContents.close(); } catch (_) {}
     }
     ctx.tabs.clear();
+    // Tabs are gone and state sync already ran: close this window's SOCKS5
+    // forwarders so no authenticated upstream stays reachable on loopback
+    // and no ephemeral port leaks across reopen/proxy changes.
+    await this.releaseForwarders(ctx);
+    if (ctx.libraryTimer) clearTimeout(ctx.libraryTimer);
+    if (ctx.cloudLibraryTimer) clearTimeout(ctx.cloudLibraryTimer);
+    if (this.windows.get(ctx.profile.id) === ctx) this.windows.delete(ctx.profile.id);
     if (ctx.win && !ctx.win.isDestroyed()) ctx.win.destroy();
-    this.windows.delete(ctx.profile.id);
+    // Always refresh the portal list, even when there is no sync message —
+    // otherwise a window closed via its X button stays "مفتوح" in the list.
+    this.notifyWindowsChanged();
     if (message) this.onSyncStatus(message);
   }
 
@@ -201,7 +292,9 @@ class BrowserManager {
 
   async closeProfile(profileId) {
     const ctx = this.windows.get(profileId);
-    if (ctx) await this.closeContext(ctx);
+    if (!ctx) return false;
+    await this.closeContext(ctx);
+    return true;
   }
 
   layout(ctx) {
@@ -318,7 +411,21 @@ class BrowserManager {
       if (!isSafeWebUrl(url) && url !== 'about:blank') event.preventDefault();
     });
     wc.on('login', (event, request, authInfo, callback) => {
-      if (authInfo && authInfo.isProxy) {
+      // Proxy credentials go only to this profile's own proxy (HTTP proxy
+      // auth; authenticated SOCKS5 goes through the local forwarder, which
+      // never challenges Chromium). A proxy challenge from anything else —
+      // including the loopback forwarder address — is refused, never answered.
+      if (authInfo && authInfo.isProxy && !proxyLib.proxyAuthMatchesProfile(ctx.profile, authInfo)) {
+        event.preventDefault();
+        callback();
+        tab.error = {
+          title: 'رفضنا طلب مصادقة بروكسي غير متوقع',
+          message: 'طلبت جهة غير بروكسي هذا الملف بيانات دخول؛ لم تُرسل أي بيانات.',
+          url: tab.url,
+        };
+        this.layout(ctx);
+        this.pushState(ctx);
+      } else if (authInfo && authInfo.isProxy) {
         if (tab.loginAttempts < 2) {
           tab.loginAttempts += 1;
           event.preventDefault();
@@ -472,7 +579,7 @@ class BrowserManager {
     const result = await dialog.showMessageBox(ctx.win, {
       type: 'question',
       title: 'فتح تطبيق خارجي؟',
-      message: 'سيُفتح هذا الرابط خارج KUN Browser ودون حماية البروكسي:',
+      message: 'سيُفتح هذا الرابط خارج privA ودون حماية البروكسي:',
       detail: str(url, 300),
       buttons: ['فتح خارجيًا', 'إلغاء'],
       defaultId: 1,
@@ -716,7 +823,10 @@ class BrowserManager {
       ctx.libraryTimer = setTimeout(save, 400);
     }
     // Debounced E2E library upload while browsing; state upload on close
-    // remains the authoritative cookie+library sync.
+    // remains the authoritative cookie+library sync. Once closing starts the
+    // close-time upload owns syncing — a late timer must not re-upload (or
+    // resurrect a deleted profile's library) after the window is gone.
+    if (ctx.closing) return;
     if (ctx.cloudLibraryTimer) clearTimeout(ctx.cloudLibraryTimer);
     ctx.cloudLibraryTimer = setTimeout(() => {
       this.sync.uploadProfile(ctx.profile, ctx.library).catch((error) => {
@@ -770,6 +880,7 @@ class BrowserManager {
         networkType: ctx.env.networkType,
         highProtectionNoIsolation: ctx.env.highProtectionNoIsolation,
         detectedIp: ctx.env.detectedIp || '',
+        detectedCity: ctx.env.detectedCity || '',
         countryCode: ctx.env.countryCode || '',
       },
       tabs,
@@ -876,12 +987,25 @@ class BrowserManager {
         break;
       case 'open-download': {
         const record = this.findDownload(ctx, data.id);
-        if (record && record.path) await shell.openPath(record.path);
+        if (!record || !record.path) {
+          ctx.toast = 'هذا التنزيل غير موجود على الجهاز.';
+        } else if (record.state === 'progressing') {
+          ctx.toast = 'التنزيل لم يكتمل بعد.';
+        } else {
+          const failure = await shell.openPath(record.path);
+          if (failure) ctx.toast = 'تعذّر فتح الملف؛ ربما نُقل أو حُذف من مجلد التنزيلات.';
+        }
+        this.pushState(ctx);
         break;
       }
       case 'show-download': {
         const record = this.findDownload(ctx, data.id);
-        if (record && record.path) shell.showItemInFolder(record.path);
+        if (record && record.path && fs.existsSync(record.path)) {
+          shell.showItemInFolder(record.path);
+        } else {
+          ctx.toast = 'الملف غير موجود في مجلد التنزيلات؛ ربما نُقل أو حُذف.';
+          this.pushState(ctx);
+        }
         break;
       }
       case 'delete-download': {
@@ -900,7 +1024,11 @@ class BrowserManager {
       case 'open-downloads-folder': {
         const dir = path.join(this.downloadsDir, sanitizeDownloadName(ctx.profile.name));
         try { fs.mkdirSync(dir, { recursive: true }); } catch (_) {}
-        await shell.openPath(dir);
+        const failure = await shell.openPath(dir);
+        if (failure) {
+          ctx.toast = 'تعذّر فتح مجلد تنزيلات هذا البروفايل.';
+          this.pushState(ctx);
+        }
         break;
       }
       case 'copy-link':
@@ -942,7 +1070,11 @@ class BrowserManager {
         }
         if (settings.homePage !== undefined) {
           const home = str(settings.homePage, 4096).trim();
-          ctx.library.homePage = home && isSafeWebUrl(home) ? home : '';
+          if (home && !isSafeWebUrl(home)) {
+            ctx.toast = 'الصفحة الرئيسية يجب أن تكون عنوان http أو https كاملًا؛ لم تُحفظ.';
+          } else {
+            ctx.library.homePage = home;
+          }
         }
         if (settings.restoreTabs !== undefined) ctx.library.restoreTabs = Boolean(settings.restoreTabs);
         if (settings.rememberHistory !== undefined) {

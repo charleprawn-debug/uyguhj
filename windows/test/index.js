@@ -8,5 +8,7 @@ require('./crypto.test.js');
 require('./fingerprint.test.js');
 require('./library.test.js');
 require('./profile.test.js');
+require('./proxy.test.js');
+require('./socksForwarder.test.js');
 require('./inject.test.js');
 require('./state.test.js');

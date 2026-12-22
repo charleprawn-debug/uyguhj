@@ -14,8 +14,26 @@ const sessionPolicy = require('./sessionPolicy');
 const { probeProxy } = require('./proxyCheck');
 const { isObject, str, cleanId, arabicError } = require('./util');
 
-const APP_NAME = 'KUN Browser';
+// Display name is privA. The appId / AppUserModelId below deliberately keep
+// the original value so an upgrade replaces the existing installation (same
+// NSIS identity, shortcuts and taskbar pin) instead of installing side by
+// side; see docs/WINDOWS_BROWSER.md ("Name and upgrade compatibility").
+const APP_NAME = 'privA';
+// Installs from before the rename stored everything (data.json, secrets.bin,
+// Chromium profile partitions, Local State/os_crypt key) under
+// %APPDATA%\KUN Browser because app.setName('KUN Browser') determined the
+// default userData directory. If that legacy data exists, pin userData to
+// the legacy folder so no local profile or session is lost; fresh installs
+// get the default %APPDATA%\privA. This must run before the single-instance
+// lock and before any session/store access.
+const LEGACY_APP_NAME = 'KUN Browser';
 app.setName(APP_NAME);
+try {
+  const legacyUserData = path.join(app.getPath('appData'), LEGACY_APP_NAME);
+  if (fs.existsSync(path.join(legacyUserData, 'data.json'))) {
+    app.setPath('userData', legacyUserData);
+  }
+} catch (_) { /* fall back to the default userData directory */ }
 if (process.platform === 'win32') app.setAppUserModelId('com.proxyplatform.uyguhj.windows');
 
 const singleInstance = app.requestSingleInstanceLock();
@@ -33,6 +51,11 @@ let accountProxies = [];
 let accountProxiesError = '';
 let syncStatus = { busy: false, message: '', lastSyncAt: '' };
 let quitting = false;
+// profileId -> in-flight open promise. Opening is slow (proxy probe + cloud
+// state restore); without this, double-clicking "فتح" — or a bulk open
+// overlapping a single open — could prepare and create two windows for the
+// same profile, orphaning one of them.
+const openingProfiles = new Map();
 
 function rendererPath(file) {
   return path.join(__dirname, '..', 'renderer', file);
@@ -78,9 +101,9 @@ function portalState() {
     })),
     accountProxiesError,
     windowsPresets: windowsPresets(),
-    openProfileIds: email
-      ? profiles.list().filter((profile) => browserManager.isOpen(profile.id)).map((profile) => profile.id)
-      : [],
+    openProfileIds: email ? browserManager.openIds() : [],
+    openingProfileIds: email ? Array.from(openingProfiles.keys()) : [],
+    closingProfileIds: email ? browserManager.closingIds() : [],
     sync: {
       busy: syncStatus.busy,
       message: syncStatus.message,
@@ -216,6 +239,58 @@ function handlePortal(channel, fn) {
   });
 }
 
+/**
+ * Opens one profile, or focuses its window if it is already open. Concurrent
+ * requests for the same profile share a single in-flight open. Fail-closed:
+ * prepareOpen throws before any window exists when the proxy/env check fails.
+ */
+function openOneProfile(id) {
+  if (browserManager.focus(id)) {
+    return Promise.resolve({ alreadyOpen: true });
+  }
+  const inFlight = openingProfiles.get(id);
+  if (inFlight) {
+    return inFlight.then((result) => {
+      browserManager.focus(id);
+      return { alreadyOpen: true, joined: true, result };
+    });
+  }
+  const task = (async () => {
+    const prepared = await profiles.prepareOpen(id);
+    const result = await browserManager.open(prepared.profile, prepared.env);
+    if (!result.alreadyOpen) profiles.markOpened(id);
+    return result;
+  })();
+  openingProfiles.set(id, task);
+  pushPortalState();
+  const settle = () => {
+    if (openingProfiles.get(id) === task) openingProfiles.delete(id);
+    pushPortalState();
+  };
+  task.then(settle, settle);
+  return task;
+}
+
+/** Waits out an in-flight open so delete/clear cannot race window creation. */
+async function waitForOpenToSettle(id) {
+  const inFlight = openingProfiles.get(id);
+  if (inFlight) {
+    try { await inFlight; } catch (_) { /* failed open = nothing to close */ }
+  }
+}
+
+/** Validates a bulk id list from the renderer: strings only, deduped, capped. */
+function cleanIdList(value) {
+  if (!Array.isArray(value)) throw new Error('لم تُحدّد أي بروفايل.');
+  const ids = [];
+  for (const item of value.slice(0, 100)) {
+    const id = cleanId(item);
+    if (!ids.includes(id)) ids.push(id);
+  }
+  if (!ids.length) throw new Error('لم تُحدّد أي بروفايل.');
+  return ids;
+}
+
 function registerIpc() {
   handlePortal('portal:get-state', async () => portalState());
 
@@ -284,6 +359,7 @@ function registerIpc() {
 
   handlePortal('portal:delete-profile', async (payload) => {
     const id = cleanId(payload.id);
+    await waitForOpenToSettle(id);
     await browserManager.closeProfile(id);
     const ses = sessionPolicy.getProfileSession(id, false);
     try { await ses.clearStorageData(); } catch (_) {}
@@ -300,11 +376,75 @@ function registerIpc() {
 
   handlePortal('portal:open-profile', async (payload) => {
     const id = cleanId(payload.id);
-    if (browserManager.focus(id)) return { alreadyOpen: true, state: portalState() };
-    const prepared = await profiles.prepareOpen(id); // fail-closed on proxy/env
-    await browserManager.open(prepared.profile, prepared.env);
+    const result = await openOneProfile(id);
     pushPortalState();
-    return { alreadyOpen: false, state: portalState() };
+    return { alreadyOpen: Boolean(result.alreadyOpen), state: portalState() };
+  });
+
+  handlePortal('portal:close-profile', async (payload) => {
+    const id = cleanId(payload.id);
+    // Idempotent: closing an already-closed profile is a no-op success so a
+    // stale list row can never error. closeContext syncs state on the way out.
+    const wasOpen = await browserManager.closeProfile(id);
+    pushPortalState();
+    return { wasOpen, state: portalState() };
+  });
+
+  handlePortal('portal:duplicate-profile', async (payload) => {
+    const id = cleanId(payload.id);
+    const result = await profiles.duplicate(id);
+    pushPortalState();
+    return Object.assign({}, result, { state: portalState() });
+  });
+
+  // Bulk open/close run sequentially: each profile gets its own proxy probe,
+  // window and isolation, one failure never blocks the rest, and every
+  // outcome is reported back per profile.
+  handlePortal('portal:open-profiles', async (payload) => {
+    const ids = cleanIdList(payload.ids);
+    const results = [];
+    for (const id of ids) {
+      const profile = profiles.get(id);
+      try {
+        const result = await openOneProfile(id);
+        results.push({
+          id,
+          name: profile ? profile.name : id,
+          ok: true,
+          alreadyOpen: Boolean(result.alreadyOpen),
+        });
+      } catch (error) {
+        results.push({
+          id,
+          name: profile ? profile.name : id,
+          ok: false,
+          error: arabicError(error, 'تعذّر فتح البروفايل.'),
+        });
+      }
+      pushPortalState();
+    }
+    return { results, state: portalState() };
+  });
+
+  handlePortal('portal:close-profiles', async (payload) => {
+    const ids = cleanIdList(payload.ids);
+    const results = [];
+    for (const id of ids) {
+      const profile = profiles.get(id);
+      try {
+        const wasOpen = await browserManager.closeProfile(id);
+        results.push({ id, name: profile ? profile.name : id, ok: true, wasOpen });
+      } catch (error) {
+        results.push({
+          id,
+          name: profile ? profile.name : id,
+          ok: false,
+          error: arabicError(error, 'تعذّر إغلاق البروفايل.'),
+        });
+      }
+      pushPortalState();
+    }
+    return { results, state: portalState() };
   });
 
   handlePortal('portal:sync-profile', async (payload) => {
@@ -331,6 +471,7 @@ function registerIpc() {
 
   handlePortal('portal:clear-profile-data', async (payload) => {
     const id = cleanId(payload.id);
+    await waitForOpenToSettle(id);
     await browserManager.closeProfile(id);
     const ses = sessionPolicy.getProfileSession(id, false);
     await ses.clearStorageData();
@@ -403,6 +544,7 @@ async function init() {
     chromeHtmlPath: rendererPath('browser.html'),
     iconPath: iconPath(),
     onSyncStatus: (message) => setSyncStatus({ message }),
+    onWindowsChanged: () => pushPortalState(),
   });
 
   // Default session (portal/chrome UI) must never browse the web.

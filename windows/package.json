@@ -13,17 +13,17 @@
     "nsis": {
       "allowElevation": true,
       "allowToChangeInstallationDirectory": true,
-      "artifactName": "KUN-Browser-${version}-win-${arch}-Setup.${ext}",
+      "artifactName": "privA-${version}-win-${arch}-Setup.${ext}",
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "oneClick": false,
       "perMachine": false,
-      "shortcutName": "KUN Browser"
+      "shortcutName": "privA"
     },
     "portable": {
-      "artifactName": "KUN-Browser-${version}-win-${arch}-Portable.${ext}"
+      "artifactName": "privA-${version}-win-${arch}-Portable.${ext}"
     },
-    "productName": "KUN Browser",
+    "productName": "privA",
     "publish": null,
     "win": {
       "icon": "build/icon.png",
@@ -43,7 +43,7 @@
       ]
     }
   },
-  "description": "KUN Browser for Windows — isolated per-profile browsing with proxy, fingerprint and E2E cloud sync",
+  "description": "privA for Windows — isolated per-profile browsing with proxy, fingerprint and E2E cloud sync",
   "devDependencies": {
     "electron": "33.2.1",
     "electron-builder": "25.1.8"

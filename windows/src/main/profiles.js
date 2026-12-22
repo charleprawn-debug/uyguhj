@@ -153,6 +153,7 @@ class ProfileService {
       latitude: profile.latitude || '',
       longitude: profile.longitude || '',
       detectedCountry: profile.detectedCountry || '',
+      detectedCity: profile.detectedCity || '',
       detectedCountryCode: profile.detectedCountryCode || '',
       detectedLocale: profile.detectedLocale || '',
       detectedTimeZone: profile.detectedTimeZone || '',
@@ -177,6 +178,8 @@ class ProfileService {
       lastDeviceName: profile.lastDeviceName || '',
       pendingSync: Boolean(meta.pendingProfileUpload),
       lastSyncError: str(meta.lastError, 500),
+      // Local-only (syncMeta): when this device last opened the profile.
+      lastOpenedAt: Number(meta.lastOpenedAt) || 0,
       updatedAt: Number(profile.updatedAt) || 0,
     };
   }
@@ -355,6 +358,7 @@ class ProfileService {
       latitude: draft.locationMode === 'custom' ? str(draft.latitude, 40).trim() : '',
       longitude: draft.locationMode === 'custom' ? str(draft.longitude, 40).trim() : '',
       detectedCountry: str(detected.country || (existing && existing.detectedCountry), 120),
+      detectedCity: str(detected.city || (existing && existing.detectedCity), 120),
       detectedCountryCode: str(detected.countryCode || (existing && existing.detectedCountryCode), 8),
       detectedLocale: str(detected.locale || (existing && existing.detectedLocale), 40),
       detectedTimeZone: str(detected.timeZone || (existing && existing.detectedTimeZone), 64),
@@ -403,6 +407,102 @@ class ProfileService {
     this.store.setProfiles(email, this.list().filter((p) => p.id !== id));
     this.store.deleteProfileData(email, id);
     return { remoteError };
+  }
+
+  /** Records a successful launch on this device (local syncMeta only). */
+  markOpened(id) {
+    const email = this.email();
+    if (!email || !this.get(id)) return;
+    this.store.saveSyncMeta(email, id, { lastOpenedAt: Date.now() });
+  }
+
+  /**
+   * Duplicates a profile AdsPower-style: same proxy, group, tags, notes and
+   * environment choices, but a new id, a fresh seed and freshly generated
+   * Android + Windows fingerprints. Cookies, library, permissions and cloud
+   * state are NOT copied — the copy starts with a clean, isolated session.
+   */
+  async duplicate(id) {
+    const email = this.email();
+    if (!email) throw new Error('سجّل الدخول أولًا.');
+    const existing = this.get(id);
+    if (!existing) throw new Error('الملف غير موجود.');
+    const flags = fingerprintFlags(existing.fingerprint);
+    const flagFields = {
+      networkType: flags.networkType,
+      webrtcMode: flags.webrtcMode,
+      highProtectionNoIsolation: flags.highProtectionNoIsolation,
+    };
+    const newProfileId = newId();
+    const seed = seedForProfile(newProfileId);
+    const android = fingerprintLib.generateAndroidFingerprint(Object.assign({
+      seed, presetId: flags.devicePresetId,
+    }, flagFields));
+    const windows = generateWindows(seed, flags.windowsPresetId, flagFields);
+    const fingerprint = buildPayload(android, windows, flagFields);
+
+    const takenNames = new Set(this.list().map((profile) => profile.name));
+    let name = ('نسخة من ' + existing.name).slice(0, 80);
+    for (let counter = 2; takenNames.has(name); counter += 1) {
+      const suffix = ' (' + counter + ')';
+      name = ('نسخة من ' + existing.name).slice(0, 80 - suffix.length) + suffix;
+    }
+
+    const profile = this.validateDraft({
+      id: newProfileId,
+      name,
+      groupName: existing.groupName || '',
+      notes: existing.notes || '',
+      tags: Array.isArray(existing.tags) ? existing.tags.slice() : [],
+      proxyId: existing.proxyId || 'manual',
+      protocol: existing.protocol || 'socks5',
+      host: existing.host || '',
+      port: Number(existing.port) || 0,
+      username: existing.username || '',
+      password: existing.password || '',
+      languageMode: existing.languageMode || 'auto',
+      language: existing.language || '',
+      timeZoneMode: existing.timeZoneMode || 'auto',
+      timeZone: existing.timeZone || '',
+      locationMode: existing.locationMode || 'auto',
+      latitude: existing.latitude || '',
+      longitude: existing.longitude || '',
+      detectedCountry: existing.detectedCountry || '',
+      detectedCity: existing.detectedCity || '',
+      detectedCountryCode: existing.detectedCountryCode || '',
+      detectedLocale: existing.detectedLocale || '',
+      detectedTimeZone: existing.detectedTimeZone || '',
+      detectedLatitude: existing.detectedLatitude || '',
+      detectedLongitude: existing.detectedLongitude || '',
+      detectedIp: existing.detectedIp || '',
+      fingerprint,
+      syncVersion: 1,
+      stateRevision: 0,
+      stateSha256: '',
+      stateSizeBytes: 0,
+      stateCookieCount: 0,
+      stateSyncedAt: '',
+      lastDeviceName: '',
+      updatedAt: Date.now(),
+    });
+
+    const profiles = this.list();
+    const index = profiles.findIndex((p) => p.id === id);
+    if (index >= 0) profiles.splice(index + 1, 0, profile); else profiles.unshift(profile);
+    this.store.setProfiles(email, profiles);
+
+    let synced = false;
+    let message = '';
+    try {
+      // No library argument: the copy must not inherit the original's
+      // bookmarks/history/tabs, locally or in the cloud envelope.
+      await this.sync.uploadProfile(profile, null);
+      synced = true;
+    } catch (error) {
+      message = arabicError(error, 'نُسخ الملف محليًا؛ ستتم مزامنته عند توفر الاتصال.');
+      this.store.saveSyncMeta(email, newProfileId, { pendingProfileUpload: true, lastError: message });
+    }
+    return { profile: this.publicProfile(this.get(newProfileId) || profile), synced, message };
   }
 
   /** Editor proxy check with draft values (password resolved in main only). */
@@ -460,6 +560,7 @@ class ProfileService {
       geo = await this.probeProxy(profile); // throws -> no window
       profile = Object.assign({}, profile, {
         detectedCountry: geo.country || profile.detectedCountry || '',
+        detectedCity: geo.city || profile.detectedCity || '',
         detectedCountryCode: geo.countryCode || profile.detectedCountryCode || '',
         detectedLocale: profileLib.proxyAcceptLanguages
           ? profileLib.proxyAcceptLanguages(geo.countryCode || profile.detectedCountryCode || '')
@@ -545,6 +646,7 @@ class ProfileService {
       windowsFingerprint: isObject(fp.windows) ? fp.windows : null,
       androidFingerprint: fingerprintParts(fp).android,
       detectedIp: profile.detectedIp || (geo && geo.ip) || '',
+      detectedCity: profile.detectedCity || (geo && geo.city) || '',
       countryCode: profile.detectedCountryCode || '',
       direct,
       proxy: direct ? null : {

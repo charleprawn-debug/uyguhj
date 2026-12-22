@@ -20,6 +20,12 @@
  *   mismatch checks rather than guessed ones.
  */
 const net = require('node:net');
+const {
+  isValidProxyHost,
+  proxyRulesForSession,
+  electronProxyConfig,
+  resolvedProxyMatchesProfile,
+} = require('./proxy');
 
 const PROTOCOLS = ['direct', 'http', 'socks5'];
 const AUTO_CUSTOM = ['auto', 'custom'];
@@ -136,15 +142,9 @@ function normalizeTimeZone(value) {
   }
 }
 
-function isValidHost(host) {
-  if (host === '' || host.length > LIMITS.host) return false;
-  if (/[\s/@\\]/.test(host) || host.includes('://')) return false;
-  if (net.isIP(host)) return true;
-  // Hostname labels; single label allowed (proxy on LAN by name).
-  if (!/^[A-Za-z0-9.-]+$/.test(host)) return false;
-  if (host.startsWith('.') || host.endsWith('.') || host.includes('..')) return false;
-  return host.split('.').every((label) => label !== '' && !label.startsWith('-') && !label.endsWith('-'));
-}
+// Shared with lib/proxy so validation and the rules Chromium actually
+// receives can never disagree about what a usable proxy host is.
+const isValidHost = isValidProxyHost;
 
 function parseCoordinate(value, min, max) {
   if (value === '' || value == null) return null;
@@ -241,30 +241,10 @@ function validateProfile(profile) {
   return issues;
 }
 
-/**
- * Electron session.setProxy() config for a profile, or null for direct.
- * Credentials are deliberately NOT embedded: Chromium proxy rules have no
- * safe credential form, so the main process answers the session 'login'
- * event with profile.username/password instead.
- * proxyBypassRules '<-loopback>' removes Chromium's implicit loopback
- * bypass — fail-closed, matching Android's failover_direct=false. Localhost
- * therefore goes through the proxy (and will usually fail) rather than
- * leaking a direct connection from a proxied profile.
- */
-function proxyRulesForSession(profile) {
-  const p = normalizeProfile(profile);
-  if (p.protocol === 'direct') return null;
-  if (!isValidHost(p.host) || !Number.isInteger(p.port) || p.port < 1 || p.port > 65535) {
-    throw new TypeError('profile proxy host/port is invalid');
-  }
-  const host = net.isIPv6(p.host) ? `[${p.host}]` : p.host;
-  const authority = `${host}:${p.port}`;
-  const proxyRules =
-    p.protocol === 'socks5'
-      ? `socks5=${authority}`
-      : `http=${authority};https=${authority}`;
-  return { proxyRules, proxyBypassRules: '<-loopback>' };
-}
+// proxyRulesForSession / electronProxyConfig / resolvedProxyMatchesProfile
+// live in lib/proxy (general `socks5://host:port` / `http://host:port`
+// rules, protocol decides direct, resolveProxy verification) and are
+// re-exported below for existing callers.
 
 // --- Environment resolution --------------------------------------------------
 
@@ -442,6 +422,8 @@ module.exports = {
   normalizeProfile,
   validateProfile,
   proxyRulesForSession,
+  electronProxyConfig,
+  resolvedProxyMatchesProfile,
   resolveEnvironment,
   checkEnvironmentCoherence,
   // Exported for reuse/testing; same semantics as Android BrowserEnvironment.

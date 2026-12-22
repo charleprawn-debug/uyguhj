@@ -43,6 +43,7 @@ function hostOf(url) {
   try { return new URL(url).hostname; } catch (_) { return url || ''; }
 }
 
+let lastLayoutKey = '';
 function reportLayout() {
   const chrome = $('chrome');
   const height = Math.round(chrome.getBoundingClientRect().height);
@@ -50,10 +51,14 @@ function reportLayout() {
   const tab = activeTab();
   const overlayVisible = Boolean(tab && (tab.error || tab.newTabPage));
   $('overlay').classList.toggle('hidden', !overlayVisible);
+  // render() runs on every tab event; only tell main when geometry changes.
+  const key = height + ':' + overlayVisible;
+  if (key === lastLayoutKey) return;
+  lastLayoutKey = key;
   window.kun.browser.action('layout', {
     chromeHeight: height,
     contentHidden: overlayVisible,
-  }).catch(() => {});
+  }).catch(() => { lastLayoutKey = ''; });
 }
 
 function render(next) {
@@ -70,7 +75,11 @@ function render(next) {
     'WebRTC: ' + state.profile.webrtcMode,
     'الشبكة: ' + state.profile.networkType,
     state.profile.highProtectionNoIsolation ? 'حماية عالية بدون عزل' : 'عزل بصمة مفعّل',
-    state.profile.detectedIp ? 'خروج البروكسي: ' + state.profile.detectedIp : '',
+    state.profile.detectedIp
+      ? 'خروج البروكسي: ' + state.profile.detectedIp +
+        (state.profile.detectedCity ? ' · ' + state.profile.detectedCity : '') +
+        (state.profile.countryCode ? ' (' + state.profile.countryCode + ')' : '')
+      : '',
   ].filter(Boolean).join('\n');
 
   // Tabs
@@ -79,6 +88,8 @@ function render(next) {
   state.tabs.forEach((item) => {
     const node = el('div', 'tab' + (item.id === state.activeTabId ? ' active' : ''));
     node.setAttribute('role', 'tab');
+    node.setAttribute('aria-selected', item.id === state.activeTabId ? 'true' : 'false');
+    node.tabIndex = 0;
     node.title = item.title + (item.url ? '\n' + item.url : '');
     if (item.loading) node.append(el('span', 'spinner'));
     if (item.privateMode) node.append(el('span', 'private-dot', 'خاص'));
@@ -92,6 +103,12 @@ function render(next) {
     });
     node.append(close);
     node.addEventListener('click', () => action('select-tab', { tabId: item.id }));
+    node.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        action('select-tab', { tabId: item.id });
+      }
+    });
     node.addEventListener('auxclick', (event) => {
       if (event.button === 1) action('close-tab', { tabId: item.id });
     });

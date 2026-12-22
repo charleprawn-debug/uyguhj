@@ -144,6 +144,11 @@ button, input, select { font: inherit; color: inherit; }
 }
 .icon-btn.wide { font-size: 13px; font-weight: 600; }
 .icon-btn:hover:not(:disabled) { background: var(--surface-2); }
+button:focus-visible, input:focus-visible, select:focus-visible, .tab:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+.tab:hover:not(.active) { color: var(--text); }
 .icon-btn:disabled { opacity: 0.4; cursor: default; }
 .icon-btn.active { color: var(--primary); }
 .address-wrap {

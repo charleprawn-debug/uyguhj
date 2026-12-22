@@ -1,8 +1,12 @@
-# KUN Browser for Windows
+# privA for Windows
 
-Electron (Chromium) Windows client for the uyguhj / KUN profile browser:
-isolated per-profile sessions, per-profile HTTP/SOCKS5 proxy with fail-closed
-pre-launch geo checks, locked Windows + Android fingerprints from one seed,
+Electron (Chromium) Windows client — displayed as **privA** — for the
+uyguhj profile browser. It is the Windows client for the same account and
+the same end-to-end encrypted sync as the Android KUN Browser
+(`android/browser`); only the Windows client's name is privA:
+isolated per-profile sessions, per-profile HTTP/SOCKS5 proxy (authenticated
+SOCKS5 via a per-session loopback forwarder doing RFC 1929 auth, since
+Chromium cannot) with fail-closed pre-launch geo checks, locked Windows + Android fingerprints from one seed,
 Arabic RTL portal and browser chrome, and end-to-end encrypted cloud sync
 against `https://uyguhj.onrender.com/api/v1`.
 
@@ -39,9 +43,10 @@ npm run dist           # NSIS installer + portable .exe (x64) in dist/
 npm run dist:portable  # portable .exe only
 ```
 
-- Installer: `KUN-Browser-<version>-win-x64-Setup.exe`
+- Installer: `privA-<version>-win-x64-Setup.exe` (installs `privA.exe`,
+  Start-menu/desktop shortcut named `privA`)
   (per-user install, directory selectable, not one-click).
-- Portable: `KUN-Browser-<version>-win-x64-Portable.exe`.
+- Portable: `privA-<version>-win-x64-Portable.exe`.
 
 ### No code signing (yet)
 
@@ -59,6 +64,34 @@ CI; never commit a certificate or its password.
 itself: `windows-latest`, Node 22 with npm cache, `npm ci`, `npm test`,
 `npm run dist`, then uploads the `.exe` files plus `SHA256SUMS.txt` as the
 `kun-browser-windows-x64` artifact. It publishes no GitHub Release.
+(That artifact name still carries the pre-rename name; renaming it to
+`privA-windows-x64` requires editing the workflow on the remote.)
+
+## Name and upgrade compatibility
+
+The displayed name is **privA**, but two identifiers intentionally keep
+their pre-rename values so upgrading an existing installation loses
+nothing:
+
+- `appId` (`com.proxyplatform.uyguhj.windows`, also the Windows
+  AppUserModelId) is unchanged, so the NSIS installer upgrades the
+  existing install in place — same uninstall identity, shortcuts and
+  taskbar pin — instead of installing a second copy side by side.
+- Local data: pre-rename builds stored profiles/sessions under
+  `%APPDATA%\KUN Browser` (Electron derives `userData` from the app
+  name). At startup, if `%APPDATA%\KUN Browser\data.json` exists,
+  `userData` is pinned to that legacy folder, preserving `data.json`,
+  `secrets.bin`, the Chromium profile partitions and the
+  `Local State`/os_crypt key that decrypts the secrets. Fresh installs
+  use `%APPDATA%\privA`. Downloads now land in
+  `Downloads\privA\<profile name>\`; files downloaded before the rename
+  stay in `Downloads\KUN Browser\` and remain openable from the
+  downloads list.
+
+Internal sync-protocol strings (`kun-browser-sync-v2`,
+`kun/privacy/v1`) are **not** renamed: they are the shared E2E sync /
+fingerprint-seed protocol with the Android client, and changing them
+would break decryption and profile identity across platforms.
 
 ## Backend prerequisite for Windows state sync
 

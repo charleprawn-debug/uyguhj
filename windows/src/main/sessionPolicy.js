@@ -1,7 +1,9 @@
 'use strict';
 const { session, dialog } = require('electron');
 const injectLib = require('../lib/inject');
-const { electronProxyConfig } = require('./proxyCheck');
+const proxyLib = require('../lib/proxy');
+const { electronProxyConfig } = proxyLib;
+const { assertSessionProxyApplied, prepareEffectiveProxy } = require('./proxyCheck');
 const { isObject, str, pick, originOf, hostOf, realWindowsUserAgent } = require('./util');
 
 const PERMISSION_LABELS = {
@@ -68,6 +70,9 @@ async function configureSession(options) {
   const ses = options.session;
   const profile = options.profile;
   const env = options.env;
+  // Throws a clear Arabic error for an invalid proxied profile before any
+  // session state is touched; only protocol 'direct' yields mode 'direct'.
+  const directConfig = electronProxyConfig(profile);
   const existing = configuredSessions.get(ses);
   if (existing) {
     existing.profile = profile;
@@ -84,10 +89,56 @@ async function configureSession(options) {
     onDownload: options.onDownload,
     permissions: options.permissions || {},
     savePermission: options.savePermission || (() => {}),
+    forwarder: null,
   };
   configuredSessions.set(ses, state);
 
-  await ses.setProxy(electronProxyConfig(profile));
+  // Reconfiguring a session (reopen, proxy change) must not leak the old
+  // forwarder or leave the old authenticated upstream reachable: close it
+  // first, so during setup the session points at a dead loopback port
+  // (fail-closed) rather than at the previous proxy.
+  if (state.forwarder) {
+    const stale = state.forwarder;
+    state.forwarder = null;
+    await stale.close().catch(() => {});
+  }
+  // Authenticated SOCKS5: start this session's local forwarder (Chromium
+  // cannot do SOCKS5 username/password); the session will point at
+  // 127.0.0.1:<ephemeral>. Everything else keeps the direct Chromium path.
+  let prepared = null;
+  try {
+    prepared = directConfig.mode === 'direct'
+      ? { forwarder: null, effectiveProfile: profile, config: directConfig }
+      : await prepareEffectiveProxy(profile);
+    state.forwarder = prepared.forwarder;
+    await ses.setProxy(prepared.config);
+    if (prepared.config.mode !== 'direct') {
+      // Fail-closed: Chromium must report exactly the expected proxy for an
+      // https URL (type/host/port, never DIRECT) — the profile's own proxy,
+      // or the local forwarder for authenticated SOCKS5.
+      await assertSessionProxyApplied(ses, profile, prepared.effectiveProfile);
+    }
+    if (prepared.forwarder) {
+      // resolveProxy only proves Chromium points at the forwarder; prove
+      // the upstream itself with a real CONNECT through it (auth included)
+      // before any tab can load. Failure closes the forwarder below,
+      // leaving the session aimed at a dead loopback port: fail-closed.
+      const probeUrl = new URL(proxyLib.RESOLVE_PROXY_URL);
+      await prepared.forwarder.verify({
+        host: probeUrl.hostname,
+        port: Number(probeUrl.port) || 443,
+      });
+    }
+  } catch (error) {
+    if (prepared && prepared.forwarder) {
+      if (state.forwarder === prepared.forwarder) state.forwarder = null;
+      await prepared.forwarder.close().catch(() => {});
+    }
+    if (error && /[\u0600-\u06FF]/.test(error.message || '')) throw error;
+    const wrapped = new Error('تعذّر تطبيق بروكسي الملف على الجلسة؛ لن يُفتح الملف دون بروكسي. تحقق من إعدادات البروكسي ثم حاول مجددًا.');
+    wrapped.code = 'PROXY_NOT_APPLIED';
+    throw wrapped;
+  }
   const ua = effectiveUserAgent(env, true, '');
   try { ses.setUserAgent(ua, env.acceptLanguage || env.language || 'en-US'); } catch (_) {}
 
@@ -152,6 +203,30 @@ async function configureSession(options) {
     });
   }
   return ses;
+}
+
+/** This session's live SOCKS5 forwarder, or null. */
+function getSessionForwarder(ses) {
+  const state = configuredSessions.get(ses);
+  return state ? state.forwarder || null : null;
+}
+
+/**
+ * Closes a session's SOCKS5 forwarder (profile window closed / open
+ * failed). With `expected`, only closes when that exact forwarder is
+ * still the session's current one, so a late cleanup from a previous
+ * window can never kill a reopened profile's fresh forwarder on the same
+ * persisted session. Idempotent; the session keeps pointing at the dead
+ * loopback port until reconfigured, which fails closed.
+ */
+async function releaseSessionProxy(ses, expected) {
+  const state = configuredSessions.get(ses);
+  if (!state || !state.forwarder) return false;
+  if (expected !== undefined && state.forwarder !== expected) return false;
+  const forwarder = state.forwarder;
+  state.forwarder = null;
+  await forwarder.close().catch(() => {});
+  return true;
 }
 
 function webrtcPolicy(env) {
@@ -301,6 +376,8 @@ module.exports = {
   profilePartition,
   getProfileSession,
   configureSession,
+  getSessionForwarder,
+  releaseSessionProxy,
   attachInjection,
   applyDeviceMetrics,
   effectiveUserAgent,
