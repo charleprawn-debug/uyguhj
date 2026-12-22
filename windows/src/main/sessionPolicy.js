@@ -5,9 +5,17 @@ const proxyLib = require('../lib/proxy');
 const { electronProxyConfig } = proxyLib;
 const { assertSessionProxyApplied, prepareEffectiveProxy } = require('./proxyCheck');
 const {
-  isObject, str, pick, originOf, hostOf,
+  isObject, str, pick, originOf, hostOf, withTimeout,
   realDesktopUserAgent, realWindowsUserAgent, realNavigatorPlatform,
 } = require('./util');
+
+// Hard deadlines for every external step in the open path: a step that
+// never answers must surface as a named Arabic error, never as a profile
+// stuck on «جارٍ الفتح…» forever.
+const SET_PROXY_TIMEOUT_MS = 10000;
+const FORWARDER_VERIFY_TIMEOUT_MS = 15000;
+const CDP_COMMAND_TIMEOUT_MS = 5000;
+const BLANK_LOAD_TIMEOUT_MS = 10000;
 
 const PERMISSION_LABELS = {
   geolocation: 'معرفة موقعك',
@@ -124,7 +132,8 @@ async function configureSession(options) {
       ? { forwarder: null, effectiveProfile: profile, config: directConfig }
       : await prepareEffectiveProxy(profile);
     state.forwarder = prepared.forwarder;
-    await ses.setProxy(prepared.config);
+    await withTimeout(ses.setProxy(prepared.config), SET_PROXY_TIMEOUT_MS,
+      'انتهت مهلة تطبيق البروكسي على الجلسة؛ لن يُفتح الملف دون بروكسي.');
     if (prepared.config.mode !== 'direct') {
       // Fail-closed: Chromium must report exactly the expected proxy for an
       // https URL (type/host/port, never DIRECT) — the profile's own proxy,
@@ -137,10 +146,11 @@ async function configureSession(options) {
       // before any tab can load. Failure closes the forwarder below,
       // leaving the session aimed at a dead loopback port: fail-closed.
       const probeUrl = new URL(proxyLib.RESOLVE_PROXY_URL);
-      await prepared.forwarder.verify({
+      await withTimeout(prepared.forwarder.verify({
         host: probeUrl.hostname,
         port: Number(probeUrl.port) || 443,
-      });
+      }), FORWARDER_VERIFY_TIMEOUT_MS,
+      'انتهت مهلة التحقق من اتصال البروكسي؛ لن يُفتح الملف دون بروكسي موثّق.');
     }
   } catch (error) {
     if (prepared && prepared.forwarder) {
@@ -294,9 +304,22 @@ async function attachInjection(webContents, env, options) {
   } catch (error) {
     throw new Error('تعذّر بناء سكربت حماية البصمة؛ لن يُفتح التبويب دون حماية.');
   }
+  // Chromium's CDP domains do not answer until the WebContents has a
+  // committed document: Page.enable on a fresh WebContentsView that never
+  // navigated hangs forever (observed on Linux/Zorin: profile stuck on
+  // «جارٍ الفتح…», no window). Commit about:blank first — it carries no
+  // web content and the session proxy is already configured, so nothing
+  // leaks — then attach; addScriptToEvaluateOnNewDocument still applies
+  // to every subsequent real navigation.
+  if (!webContents.getURL()) {
+    await withTimeout(webContents.loadURL('about:blank'), BLANK_LOAD_TIMEOUT_MS,
+      'انتهت مهلة تجهيز التبويب؛ لم يُفتح الملف. حاول مجددًا.');
+  }
   const dbg = webContents.debugger;
   if (!dbg.isAttached()) dbg.attach('1.3');
-  const send = (method, params) => dbg.sendCommand(method, params || {});
+  const send = (method, params) => withTimeout(
+    dbg.sendCommand(method, params || {}), CDP_COMMAND_TIMEOUT_MS,
+    'انتهت مهلة خطوة حماية البصمة (' + method + ')؛ لن يُفتح التبويب دون حماية.');
   await send('Page.enable');
   await send('Network.enable');
   const previousScript = injectionScripts.get(webContents);
@@ -352,7 +375,9 @@ async function attachInjection(webContents, env, options) {
 async function applyDeviceMetrics(webContents, env, desktopMode) {
   const dbg = webContents.debugger;
   if (!dbg.isAttached()) return;
-  const send = (method, params) => dbg.sendCommand(method, params || {});
+  const send = (method, params) => withTimeout(
+    dbg.sendCommand(method, params || {}), CDP_COMMAND_TIMEOUT_MS,
+    'انتهت مهلة ضبط أبعاد الشاشة (' + method + ').');
   try {
     if (!desktopMode) {
       await send('Emulation.setDeviceMetricsOverride', {

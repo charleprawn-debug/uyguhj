@@ -10,8 +10,15 @@ const sessionPolicy = require('./sessionPolicy');
 const { normalizeLibrary } = require('./sync');
 const {
   isObject, str, newId, isSafeWebUrl, webAddress, searchUrl, hostOf,
-  formatBytes, androidUserAgent, arabicError,
+  formatBytes, androidUserAgent, arabicError, withTimeout,
 } = require('./util');
+
+// Hard deadlines for the open path (see util.withTimeout): no step may
+// leave a profile stuck on «جارٍ الفتح…» forever.
+const CONFIGURE_SESSION_TIMEOUT_MS = 30000;
+const STATE_DOWNLOAD_TIMEOUT_MS = 20000;
+const CHROME_LOAD_TIMEOUT_MS = 15000;
+const CREATE_TAB_TIMEOUT_MS = 30000;
 
 const MAX_TABS = 24;
 const CHROME_DEFAULT_HEIGHT = 104;
@@ -114,10 +121,21 @@ class BrowserManager {
       chromeHeight: CHROME_DEFAULT_HEIGHT,
       contentHidden: false,
       closing: false,
+      opening: true,
+      cancelled: false,
+      stateDownloadFailed: false,
+      openSettled: null,
+      _settleOpen: null,
       libraryTimer: null,
       cloudLibraryTimer: null,
       toast: '',
     };
+    ctx.openSettled = new Promise((resolve) => { ctx._settleOpen = resolve; });
+    const settleOpening = () => {
+      ctx.opening = false;
+      if (ctx._settleOpen) ctx._settleOpen();
+    };
+    ctx._settleOpening = settleOpening;
     const permissionState = {
       permissions: this.store.getPermissions(email, profile.id),
       savePermission: (origin, permission, allowed) =>
@@ -126,30 +144,43 @@ class BrowserManager {
       onDownload: (event, item, webContents) => this.handleDownload(ctx, item, webContents),
     };
     try {
-      await sessionPolicy.configureSession(Object.assign({
+      await withTimeout(sessionPolicy.configureSession(Object.assign({
         session: ses, profile, env,
-      }, permissionState));
+      }, permissionState)), CONFIGURE_SESSION_TIMEOUT_MS,
+      'انتهت مهلة تجهيز جلسة الملف؛ لم يُفتح الملف. حاول مجددًا.');
       ctx.sessionForwarder = sessionPolicy.getSessionForwarder(ses);
-      await sessionPolicy.configureSession(Object.assign({
+      await withTimeout(sessionPolicy.configureSession(Object.assign({
         session: privateSes, profile, env,
-      }, permissionState));
+      }, permissionState)), CONFIGURE_SESSION_TIMEOUT_MS,
+      'انتهت مهلة تجهيز جلسة الملف الخاصة؛ لم يُفتح الملف. حاول مجددًا.');
       ctx.privateForwarder = sessionPolicy.getSessionForwarder(privateSes);
     } catch (error) {
       // No window will open: neither session may keep a live forwarder.
       await this.releaseForwarders(ctx);
+      settleOpening();
       throw error;
     }
 
-    // Import newer cloud state BEFORE any tab loads. Failure = no window.
+    // Import newer cloud state BEFORE any tab loads, with a hard deadline.
+    // A slow/unreachable sync server must not hang or block the local
+    // profile: on failure/timeout the profile still opens with its local
+    // partition, the user is warned, and the close-time upload is skipped
+    // (ctx.stateDownloadFailed) so a possibly-newer cloud state is never
+    // overwritten by this stale local copy.
     try {
-      const result = await this.sync.downloadStateIfNewer(profile, ses);
+      const result = await withTimeout(
+        this.sync.downloadStateIfNewer(profile, ses, {
+          deadlineAt: Date.now() + STATE_DOWNLOAD_TIMEOUT_MS,
+        }),
+        STATE_DOWNLOAD_TIMEOUT_MS,
+        'انتهت مهلة تنزيل حالة الملف من السحابة.');
       if (result.downloaded) {
         ctx.library = normalizeLibrary(this.store.getLibrary(email, profile.id));
         ctx.toast = 'استُعيدت كوكيز ومكتبة هذا الملف من السحابة.';
       }
     } catch (error) {
-      await this.releaseForwarders(ctx);
-      throw new Error(arabicError(error, 'تعذّرت استعادة حالة سطح المكتب من السحابة؛ لم تُفتح نافذة التصفح.'));
+      ctx.stateDownloadFailed = true;
+      ctx.toast = 'تعذّرت استعادة حالة السحابة الآن؛ فُتح الملف ببياناته المحلية ولن يُرفع فوق نسخة السحابة عند الإغلاق.';
     }
 
     const win = new BrowserWindow({
@@ -189,7 +220,9 @@ class BrowserManager {
     });
     this.notifyWindowsChanged();
     try {
-      await win.loadFile(this.chromeHtmlPath, { query: { profileId: profile.id } });
+      await withTimeout(win.loadFile(this.chromeHtmlPath, { query: { profileId: profile.id } }),
+        CHROME_LOAD_TIMEOUT_MS, 'انتهت مهلة تحميل واجهة نافذة الملف؛ لم يُفتح الملف. حاول مجددًا.');
+      if (ctx.cancelled) throw new Error('أُلغي فتح الملف.');
 
       const restored = (ctx.library.restoreTabs === false ? [] : (ctx.library.tabs || []))
         .map((tab) => (isObject(tab) ? str(tab.url, 4096) : str(tab, 4096)))
@@ -197,10 +230,12 @@ class BrowserManager {
         .slice(0, MAX_TABS);
       if (restored.length) {
         for (let i = 0; i < restored.length; i += 1) {
-          await this.createTab(ctx, { url: restored[i], lazy: i !== 0, select: i === 0 });
+          await withTimeout(this.createTab(ctx, { url: restored[i], lazy: i !== 0, select: i === 0 }),
+            CREATE_TAB_TIMEOUT_MS, 'انتهت مهلة إنشاء تبويب الملف؛ لم يُفتح الملف. حاول مجددًا.');
         }
       } else {
-        await this.createTab(ctx, { url: '', select: true });
+        await withTimeout(this.createTab(ctx, { url: '', select: true }),
+          CREATE_TAB_TIMEOUT_MS, 'انتهت مهلة إنشاء تبويب الملف؛ لم يُفتح الملف. حاول مجددًا.');
       }
     } catch (error) {
       // Never leave a half-open window registered as "open": it would block
@@ -214,13 +249,28 @@ class BrowserManager {
       if (this.windows.get(profile.id) === ctx) this.windows.delete(profile.id);
       if (!win.isDestroyed()) win.destroy();
       this.notifyWindowsChanged();
+      settleOpening();
       throw error;
+    }
+    if (ctx.cancelled) {
+      ctx.closing = true;
+      for (const tab of ctx.tabs.values()) {
+        try { tab.view.webContents.close(); } catch (_) {}
+      }
+      ctx.tabs.clear();
+      await this.releaseForwarders(ctx);
+      if (this.windows.get(profile.id) === ctx) this.windows.delete(profile.id);
+      if (!win.isDestroyed()) win.destroy();
+      this.notifyWindowsChanged();
+      settleOpening();
+      throw new Error('أُلغي فتح الملف.');
     }
     this.layout(ctx);
     this.pushState(ctx);
     win.show();
     win.focus();
     this.notifyWindowsChanged();
+    settleOpening();
     return { alreadyOpen: false };
   }
 
@@ -250,16 +300,41 @@ class BrowserManager {
   async closeContextOnce(ctx) {
     ctx.closing = true;
     this.notifyWindowsChanged();
+    if (ctx.opening) {
+      // Closed while still opening (window X / bulk close / logout): cancel
+      // the open, wait for it to settle (its own cleanup removes the
+      // half-open window), then finish idempotently. No state upload: the
+      // profile never browsed in this window.
+      ctx.cancelled = true;
+      await ctx.openSettled;
+      for (const tab of ctx.tabs.values()) {
+        try { tab.view.webContents.close(); } catch (_) {}
+      }
+      ctx.tabs.clear();
+      await this.releaseForwarders(ctx);
+      if (this.windows.get(ctx.profile.id) === ctx) this.windows.delete(ctx.profile.id);
+      if (ctx.win && !ctx.win.isDestroyed()) ctx.win.destroy();
+      this.notifyWindowsChanged();
+      return;
+    }
     if (ctx.libraryTimer) clearTimeout(ctx.libraryTimer);
     if (ctx.cloudLibraryTimer) clearTimeout(ctx.cloudLibraryTimer);
     this.saveOpenTabs(ctx);
     this.persistLibrary(ctx, true);
     let message = '';
+    if (ctx.stateDownloadFailed) {
+      // Cloud state could not be restored at open; uploading this stale
+      // local copy could overwrite a newer state from another device.
+      message = 'حُفظ «' + ctx.profile.name + '» محليًا؛ لم يُرفع إلى السحابة لأن استعادة حالتها تعذّرت عند الفتح.';
+      this.store.saveSyncMeta(ctx.email, ctx.profile.id, { lastError: message });
+    }
     try {
-      const result = await Promise.race([
+      const result = ctx.stateDownloadFailed
+        ? { uploaded: false, reason: 'state-download-failed' }
+        : await Promise.race([
         this.sync.uploadState(ctx.profile, ctx.session, ctx.library),
-        new Promise((resolve) => setTimeout(() => resolve({ uploaded: false, reason: 'timeout' }), 20000)),
-      ]);
+          new Promise((resolve) => setTimeout(() => resolve({ uploaded: false, reason: 'timeout' }), 20000)),
+        ]);
       if (result.uploaded) message = 'زومنت كوكيز ومكتبة «' + ctx.profile.name + '» إلى السحابة.';
       else if (result.reason === 'timeout') message = 'حُفظ «' + ctx.profile.name + '» محليًا؛ تأخر الرفع السحابي وسيُعاد عند المزامنة التالية.';
     } catch (error) {
@@ -363,6 +438,13 @@ class BrowserManager {
       try { ctx.win.contentView.removeChildView(view); } catch (_) {}
       try { view.webContents.close(); } catch (_) {}
       throw error;
+    }
+    if (ctx.cancelled || ctx.closing) {
+      ctx.tabs.delete(tab.id);
+      ctx.tabOrder = ctx.tabOrder.filter((id) => id !== tab.id);
+      try { ctx.win.contentView.removeChildView(view); } catch (_) {}
+      try { view.webContents.close(); } catch (_) {}
+      throw new Error('أُلغي فتح الملف.');
     }
     if (opts.select !== false) ctx.activeTabId = tab.id;
     if (url && opts.lazy) {

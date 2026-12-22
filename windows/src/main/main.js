@@ -386,6 +386,7 @@ function registerIpc() {
 
   handlePortal('portal:close-profile', async (payload) => {
     const id = cleanId(payload.id);
+    await waitForOpenToSettle(id);
     // Idempotent: closing an already-closed profile is a no-op success so a
     // stale list row can never error. closeContext syncs state on the way out.
     const wasOpen = await browserManager.closeProfile(id);
@@ -435,6 +436,7 @@ function registerIpc() {
     for (const id of ids) {
       const profile = profiles.get(id);
       try {
+        await waitForOpenToSettle(id);
         const wasOpen = await browserManager.closeProfile(id);
         results.push({ id, name: profile ? profile.name : id, ok: true, wasOpen });
       } catch (error) {

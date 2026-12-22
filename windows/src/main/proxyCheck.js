@@ -2,7 +2,11 @@
 const { app, session } = require('electron');
 const proxyLib = require('../lib/proxy');
 const { needsSocksForwarder, startSocksForwarder } = require('../lib/socksForwarder');
-const { isObject, str } = require('./util');
+const { isObject, str, withTimeout } = require('./util');
+
+const RESOLVE_PROXY_TIMEOUT_MS = 10000;
+const SET_PROXY_TIMEOUT_MS = 10000;
+const FORWARDER_START_TIMEOUT_MS = 10000;
 
 /**
  * Pre-launch proxy + geo probe, fail-closed.
@@ -90,12 +94,13 @@ async function prepareEffectiveProxy(profile) {
   if (!needsSocksForwarder(profile)) {
     return { forwarder: null, effectiveProfile: profile, config: electronProxyConfig(profile) };
   }
-  const forwarder = await startSocksForwarder({
+  const forwarder = await withTimeout(startSocksForwarder({
     host: proxy.host,
     port: proxy.port,
     username: profile.username,
     password: profile.password,
-  });
+  }), FORWARDER_START_TIMEOUT_MS,
+  'انتهت مهلة تجهيز اتصال البروكسي؛ لن يُفتح الملف دون بروكسي.');
   const effectiveProfile = { protocol: 'socks5', host: forwarder.host, port: forwarder.port };
   return { forwarder, effectiveProfile, config: electronProxyConfig(effectiveProfile) };
 }
@@ -111,7 +116,9 @@ async function prepareEffectiveProxy(profile) {
 async function assertSessionProxyApplied(ses, profile, effectiveProfile) {
   let resolved;
   try {
-    resolved = await ses.resolveProxy(proxyLib.RESOLVE_PROXY_URL);
+    resolved = await withTimeout(ses.resolveProxy(proxyLib.RESOLVE_PROXY_URL),
+      RESOLVE_PROXY_TIMEOUT_MS,
+      'انتهت مهلة التحقق من تطبيق البروكسي (resolveProxy)؛ أوقفنا الاتصال حتى لا يخرج مباشرةً دون بروكسي.');
   } catch (_) {
     const error = new Error('تعذّر التحقق من تطبيق البروكسي على الجلسة (resolveProxy)؛ أوقفنا الاتصال حتى لا يخرج مباشرةً دون بروكسي.');
     error.code = 'PROXY_NOT_APPLIED';
@@ -164,7 +171,8 @@ async function probeProxy(profile) {
   };
   app.on('login', onLogin);
   try {
-    await ses.setProxy(config);
+    await withTimeout(ses.setProxy(config), SET_PROXY_TIMEOUT_MS,
+      'انتهت مهلة تطبيق البروكسي على جلسة الفحص؛ لم يُجرَ أي اتصال.');
     let lastError = null;
     for (const service of GEO_SERVICES) {
       // Verify before every probe request; a mismatch aborts the whole

@@ -174,6 +174,29 @@ function toBuffer(value) {
   throw new Error('بيانات ثنائية غير صالحة.');
 }
 
+/**
+ * Races a promise against a hard deadline so no step in the profile-open
+ * path (proxy probe, state download, resolveProxy, CDP, window load) can
+ * hang forever. On expiry rejects with an Arabic error naming the step
+ * (code 'TIMEOUT'); the underlying operation may still finish in the
+ * background, so callers must treat its late result as abandoned.
+ */
+function withTimeout(promise, timeoutMs, message) {
+  const ms = Number(timeoutMs);
+  if (!Number.isFinite(ms) || ms <= 0) return Promise.resolve(promise);
+  let timer = null;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error(message || 'انتهت مهلة هذه الخطوة. حاول مجددًا.');
+      error.code = 'TIMEOUT';
+      reject(error);
+    }, ms);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+  });
+  return Promise.race([Promise.resolve(promise), deadline])
+    .finally(() => { if (timer) clearTimeout(timer); });
+}
+
 function arabicError(error, fallback) {
   const message = error && error.message ? String(error.message) : '';
   // Library/Node errors are often English; surface them only when they look
@@ -204,5 +227,6 @@ module.exports = {
   androidUserAgent,
   pick,
   toBuffer,
+  withTimeout,
   arabicError,
 };

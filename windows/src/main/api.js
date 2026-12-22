@@ -30,6 +30,7 @@ class ApiClient {
     const method = opts.method || 'GET';
     const authenticated = opts.authenticated !== false;
     const timeoutMs = opts.timeoutMs || 30000;
+    const startedAt = Date.now();
     const auth = this.getAuth() || {};
     const headers = { Accept: 'application/json' };
     if (authenticated && auth.accessToken) headers.Authorization = 'Bearer ' + auth.accessToken;
@@ -60,7 +61,14 @@ class ApiClient {
     if (response.status === 401 && authenticated && opts.allowRefresh !== false) {
       const refreshed = await this.refreshSession();
       if (refreshed) {
-        return this.request(path, Object.assign({}, opts, { allowRefresh: false }));
+        // The retry shares the original deadline instead of doubling it.
+        const remaining = timeoutMs - (Date.now() - startedAt);
+        if (remaining <= 0) {
+          throw new ApiError(0, 'انتهت مهلة الاتصال بالخادم. تحقق من الإنترنت وحاول مجددًا.');
+        }
+        return this.request(path, Object.assign({}, opts, {
+          allowRefresh: false, timeoutMs: remaining,
+        }));
       }
       this.onAuthExpired();
       throw new ApiError(401, 'انتهت الجلسة. سجّل الدخول من جديد.');
@@ -192,7 +200,7 @@ class ApiClient {
     try {
       const json = await this.request(
         '/me/browser-profiles/' + encodeURIComponent(id) + '/state?' + params.toString(),
-        { timeoutMs: 120000 },
+        { timeoutMs: 30000 },
       );
       return isObject(json.data) ? json.data : {};
     } catch (error) {
@@ -205,7 +213,7 @@ class ApiClient {
     const json = await this.request('/me/browser-profiles/' + encodeURIComponent(id) + '/state', {
       method: 'PUT',
       body,
-      timeoutMs: 180000,
+      timeoutMs: 60000,
     });
     return isObject(json.data) ? json.data : {};
   }

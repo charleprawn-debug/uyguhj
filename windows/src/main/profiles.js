@@ -2,7 +2,10 @@
 const crypto = require('node:crypto');
 const fingerprintLib = require('../lib/fingerprint');
 const profileLib = require('../lib/profile');
-const { isObject, str, newId, pick, arabicError } = require('./util');
+const { isObject, str, newId, pick, arabicError, withTimeout } = require('./util');
+
+const PROBE_TIMEOUT_MS = 40000;
+const PROFILE_UPLOAD_TIMEOUT_MS = 15000;
 
 function chromeVersion() {
   return (process.versions && process.versions.chrome) || '';
@@ -511,7 +514,9 @@ class ProfileService {
     const existing = draft.id ? this.get(str(draft.id, 128)) : null;
     const proxy = this.resolveDraftProxy(draft, existing);
     if (proxy.proxyId === 'direct') throw new Error('اختر بروكسيًا أولًا؛ الاتصال المباشر لا يُفحص.');
-    const geo = await this.probeProxy(Object.assign({ id: 'probe', name: 'فحص' }, proxy));
+    const geo = await withTimeout(
+      this.probeProxy(Object.assign({ id: 'probe', name: 'فحص' }, proxy)),
+      PROBE_TIMEOUT_MS, 'انتهت مهلة فحص البروكسي؛ تحقق من المضيف والمنفذ وبيانات الدخول ثم حاول مجددًا.');
     return geo;
   }
 
@@ -557,7 +562,8 @@ class ProfileService {
 
     let geo = null;
     if (profile.proxyId !== 'direct') {
-      geo = await this.probeProxy(profile); // throws -> no window
+      geo = await withTimeout(this.probeProxy(profile), PROBE_TIMEOUT_MS,
+        'انتهت مهلة فحص البروكسي قبل الفتح؛ لن يُفتح الملف دون فحص ناجح.'); // throws -> no window
       profile = Object.assign({}, profile, {
         detectedCountry: geo.country || profile.detectedCountry || '',
         detectedCity: geo.city || profile.detectedCity || '',
@@ -578,7 +584,9 @@ class ProfileService {
       // First-sync upload of a generated Windows fingerprint / fresh geo.
       // Non-fatal: the pending flag keeps it queued for the next sync.
       try {
-        profile = await this.sync.uploadProfile(profile, this.store.getLibrary(this.email(), profile.id));
+        profile = await withTimeout(
+          this.sync.uploadProfile(profile, this.store.getLibrary(this.email(), profile.id)),
+          PROFILE_UPLOAD_TIMEOUT_MS, 'انتهت مهلة رفع إعدادات الملف.');
       } catch (_) {
         this.store.saveSyncMeta(this.email(), profile.id, { pendingProfileUpload: true });
       }

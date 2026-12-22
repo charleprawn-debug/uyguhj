@@ -428,11 +428,20 @@ class SyncService {
    * imports cookies into the profile session + library into the store.
    * Throws (fail-closed) on checksum/decrypt failure.
    */
-  async downloadStateIfNewer(profile, ses) {
+  async downloadStateIfNewer(profile, ses, options) {
+    const deadlineAt = options && Number(options.deadlineAt) || 0;
     const email = this.email();
     const meta = this.store.syncMeta(email, profile.id);
     const knownRevision = Number(meta.windowsRevision) || 0;
     const data = await this.api.getProfileState(profile.id, knownRevision);
+    // The caller races us against a deadline and may already have opened
+    // the profile locally; importing cookies after that point would race
+    // live browsing, so abandon the import instead.
+    if (deadlineAt && Date.now() > deadlineAt) {
+      const error = new Error('انتهت مهلة تنزيل حالة الملف من السحابة.');
+      error.code = 'TIMEOUT';
+      throw error;
+    }
     if (!data) return { downloaded: false, reason: 'none' };
     const revision = Number(data.revision) || 0;
     if (data.unchanged || revision <= knownRevision || !data.payloadBase64) {
