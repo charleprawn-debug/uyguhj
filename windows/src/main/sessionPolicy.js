@@ -1,5 +1,5 @@
 'use strict';
-const { session, dialog } = require('electron');
+const { session, dialog, desktopCapturer } = require('electron');
 const injectLib = require('../lib/inject');
 const proxyLib = require('../lib/proxy');
 const profileLib = require('../lib/profile');
@@ -255,6 +255,10 @@ async function configureSession(options) {
   const ua = effectiveUserAgent(env, true, '');
   try {
     ses.setUserAgent(ua, acceptLanguageOf(env));
+    // Spellcheck follows the profile language, not the host OS language.
+    if (ses.setSpellCheckerLanguages) {
+      ses.setSpellCheckerLanguages(languagesOf(env).slice(0, 3));
+    }
   } catch (error) {
     const wrapped = new Error('تعذّر تطبيق هوية المتصفح على الجلسة؛ لن يُفتح الملف بهوية الجهاز الحقيقية.');
     wrapped.code = 'SESSION_UA_NOT_APPLIED';
@@ -289,6 +293,12 @@ async function configureSession(options) {
         if (permission === 'geolocation' && state.env.locationMode === 'off') return finish(false);
         const origin = originOf(details && details.requestingUrl) || '';
         const remembered = state.permissions[origin] && state.permissions[origin][permission];
+        // A remembered DENY is honoured even for always-prompt permissions
+        // (camera/mic/screen): re-asking after an explicit remembered
+        // refusal is harassment, and the user can clear saved permissions
+        // in settings to be asked again. A remembered ALLOW for those
+        // still prompts every time.
+        if (remembered === false) return finish(false);
         if (remembered !== undefined && !ALWAYS_PROMPT.has(permission)) return finish(remembered);
         const label = PERMISSION_LABELS[permission] || permission;
         const host = hostOf(details && details.requestingUrl) || origin || 'هذا الموقع';
@@ -308,7 +318,7 @@ async function configureSession(options) {
           noLink: true,
         });
         const allowed = result.response === 0;
-        if (result.checkboxChecked && origin && !ALWAYS_PROMPT.has(permission)) {
+        if (result.checkboxChecked && origin && (!ALWAYS_PROMPT.has(permission) || !allowed)) {
           if (!isObject(state.permissions[origin])) state.permissions[origin] = {};
           state.permissions[origin][permission] = allowed;
           state.savePermission(origin, permission, allowed);
@@ -318,6 +328,40 @@ async function configureSession(options) {
         return finish(false);
       }
     });
+    // Screen sharing (Meet/Zoom web): without a display-media handler
+    // getDisplayMedia always fails. The user picks a screen/window from
+    // an Arabic list; cancelling grants nothing. Audio loopback is never
+    // granted implicitly.
+    if (ses.setDisplayMediaRequestHandler) {
+      ses.setDisplayMediaRequestHandler(async (request, callback) => {
+        try {
+          const sources = await desktopCapturer.getSources({
+            types: ['screen', 'window'],
+            thumbnailSize: { width: 0, height: 0 },
+            fetchWindowIcons: false,
+          });
+          const usable = sources.slice(0, 12);
+          if (!usable.length) return callback({});
+          const parent = state.getParentWindow ? state.getParentWindow() : null;
+          const labels = usable.map((source, index) =>
+            (index + 1) + '. ' + str(source.name, 60));
+          const result = await dialog.showMessageBox(parent, {
+            type: 'question',
+            title: 'مشاركة الشاشة — ' + state.profile.name,
+            message: 'اختر ما ستشاركه مع هذا الموقع:',
+            detail: labels.join('\n'),
+            buttons: usable.map((_, index) => String(index + 1)).concat(['إلغاء']),
+            defaultId: usable.length,
+            cancelId: usable.length,
+            noLink: true,
+          });
+          if (result.response >= usable.length) return callback({});
+          return callback({ video: usable[result.response] });
+        } catch (_) {
+          return callback({});
+        }
+      });
+    }
     ses.on('will-download', (event, item, webContents) => {
       if (state.onDownload) state.onDownload(event, item, webContents);
     });
@@ -534,11 +578,36 @@ async function attachInjection(webContents, env, options) {
   };
   if (identity) uaParams.userAgentMetadata = identity.uaCh;
   await send('Network.setUserAgentOverride', uaParams, 'هوية المتصفح وUA-CH');
-  await applyDeviceMetrics(webContents, effectiveEnv, desktopMode, identity);
+  await applyDeviceMetrics(webContents, effectiveEnv, desktopMode, identity, opts.viewport);
   return { userAgent, identity };
 }
 
-async function applyDeviceMetrics(webContents, env, desktopMode, identityArg) {
+/**
+ * The layout viewport for a tab whose on-screen view is `bounds` CSS px.
+ * Desktop identity: the viewport IS the view — sites lay out, scroll and
+ * answer media queries for the window the user actually has, while
+ * screenWidth/screenHeight keep claiming the fingerprint panel. Mobile
+ * identity: the viewport is the phone, capped by the view (the window
+ * centres a phone-sized view, so bounds already match). No usable bounds
+ * (unit tests, pre-layout): fall back to the preset's plausible viewport.
+ */
+function viewportForBounds(identity, bounds) {
+  const geometry = fingerprintLib.screenGeometry(identity);
+  const width = Math.round(Number(bounds && bounds.width));
+  const height = Math.round(Number(bounds && bounds.height));
+  if (!(width >= 200) || !(height >= 200)) {
+    return { width: geometry.viewportWidth, height: geometry.viewportHeight };
+  }
+  if (identity.kind === 'mobile') {
+    return {
+      width: Math.min(width, geometry.viewportWidth),
+      height: Math.min(height, geometry.viewportHeight),
+    };
+  }
+  return { width, height };
+}
+
+async function applyDeviceMetrics(webContents, env, desktopMode, identityArg, viewport) {
   const dbg = webContents.debugger;
   if (!dbg.isAttached()) {
     throw protectionError('أبعاد الشاشة (CDP غير مرفق)');
@@ -563,13 +632,15 @@ async function applyDeviceMetrics(webContents, env, desktopMode, identityArg) {
     return;
   }
   const geometry = fingerprintLib.screenGeometry(identity);
-  // Viewport is a plausible maximized window (innerHeight = availHeight
-  // minus browser UI), while screenWidth/screenHeight keep the claimed
-  // panel size. innerHeight therefore never equals screen.height while
-  // availHeight is smaller.
+  // Viewport follows the real window (viewportForBounds); only the claimed
+  // panel (screenWidth/screenHeight) comes from the fingerprint. Pinning
+  // the viewport to the preset rendered every site at the preset size
+  // inside whatever window the user had — clipped/squeezed layout and
+  // scrolling against a phantom page, unchanged by resizing.
+  const view = viewportForBounds(identity, viewport);
   await send('Emulation.setDeviceMetricsOverride', {
-    width: geometry.viewportWidth,
-    height: geometry.viewportHeight,
+    width: view.width,
+    height: view.height,
     deviceScaleFactor: identity.pixelRatio,
     mobile: identity.kind === 'mobile',
     screenWidth: identity.width,
@@ -593,6 +664,7 @@ module.exports = {
   releaseSessionProxy,
   attachInjection,
   applyDeviceMetrics,
+  viewportForBounds,
   effectiveUserAgent,
   effectiveNavigatorPlatform,
   windowsUserAgent,

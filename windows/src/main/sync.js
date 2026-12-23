@@ -97,8 +97,15 @@ function normalizeLibrary(value) {
   const tabs = Array.isArray(value.tabs) ? value.tabs : value.openTabs;
   lib.tabs = (Array.isArray(tabs) ? tabs : [])
     .filter((tab) => isObject(tab) && str(tab.url, 8192))
-    .map((tab) => ({ url: str(tab.url, 8192), title: str(tab.title, 300) }))
+    .map((tab) => {
+      const entry = { url: str(tab.url, 8192), title: str(tab.title, 300) };
+      if (tab.pinned === true) entry.pinned = true;
+      return entry;
+    })
     .slice(0, 24);
+  lib.zoomByOrigin = libraryLib.sanitizeZoomByOrigin
+    ? libraryLib.sanitizeZoomByOrigin(value.zoomByOrigin)
+    : {};
   lib.downloads = (Array.isArray(value.downloads) ? value.downloads : [])
     .filter(isObject)
     .map((record) => {

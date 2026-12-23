@@ -440,14 +440,18 @@ function kunIsolation(cfg, H) {
       H.defineGetter(scr, 'availTop', function () { return geo.availTop; });
       H.defineGetter(scr, 'colorDepth', function () { return 24; });
       H.defineGetter(scr, 'pixelDepth', function () { return 24; });
-      H.defineGetter(globalThis, 'devicePixelRatio', function () { return dev.pixelRatio; });
-      // Window geometry coherent with the CDP device-metrics viewport:
-      // inner <= avail, outer = inner + browser UI, never inner == screen
-      // height while availHeight is smaller.
-      H.defineGetter(globalThis, 'innerWidth', function () { return geo.viewportWidth; });
-      H.defineGetter(globalThis, 'innerHeight', function () { return geo.viewportHeight; });
-      H.defineGetter(globalThis, 'outerWidth', function () { return geo.outerWidth; });
-      H.defineGetter(globalThis, 'outerHeight', function () { return geo.outerHeight; });
+      // devicePixelRatio stays NATIVE too: the CDP deviceScaleFactor
+      // override already makes it the claimed ratio at 100% zoom, and
+      // zoom then scales it exactly like real Chrome.
+      // innerWidth/innerHeight/outerWidth/outerHeight stay NATIVE. The CDP
+      // device-metrics viewport follows the real window size (see
+      // sessionPolicy.applyDeviceMetrics), so the layout viewport, media
+      // queries, scrolling and these values all agree with what the user
+      // actually sees and resize with the window — exactly like AdsPower,
+      // where the claimed screen is the fingerprint but the window is a
+      // real, resizable window on that screen. Pinning inner* to the
+      // preset made sites render at e.g. 1920x944 inside a 1280x770 view:
+      // clipped, wrongly scaled, and scrolling against a phantom page.
       H.defineGetter(globalThis, 'screenX', function () { return geo.screenX; });
       H.defineGetter(globalThis, 'screenY', function () { return geo.screenY; });
       H.defineGetter(globalThis, 'screenLeft', function () { return geo.screenX; });

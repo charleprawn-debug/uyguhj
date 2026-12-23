@@ -216,9 +216,10 @@ function createPortalWindow() {
     portalWindow.focus();
     return portalWindow;
   }
+  const savedPortal = (store && store.settings && store.settings.portalWindow) || {};
   portalWindow = new BrowserWindow({
-    width: 1180,
-    height: 820,
+    width: Math.max(900, Math.min(2400, Number(savedPortal.width) || 1180)),
+    height: Math.max(620, Math.min(1600, Number(savedPortal.height) || 820)),
     minWidth: 900,
     minHeight: 620,
     show: false,
@@ -239,7 +240,28 @@ function createPortalWindow() {
     if (!url.startsWith('file://')) event.preventDefault();
   });
   portalWindow.loadFile(rendererPath('portal.html')).catch(() => {});
-  portalWindow.once('ready-to-show', () => portalWindow.show());
+  portalWindow.once('ready-to-show', () => {
+    if (savedPortal.maximized) portalWindow.maximize();
+    portalWindow.show();
+  });
+  let portalBoundsTimer = null;
+  const savePortalBounds = () => {
+    if (portalBoundsTimer) clearTimeout(portalBoundsTimer);
+    portalBoundsTimer = setTimeout(() => {
+      if (!portalWindow || portalWindow.isDestroyed() || !store) return;
+      const bounds = portalWindow.getNormalBounds();
+      store.saveSettings({
+        portalWindow: {
+          width: bounds.width,
+          height: bounds.height,
+          maximized: portalWindow.isMaximized(),
+        },
+      });
+    }, 400);
+  };
+  portalWindow.on('resize', savePortalBounds);
+  portalWindow.on('maximize', savePortalBounds);
+  portalWindow.on('unmaximize', savePortalBounds);
   portalWindow.on('closed', () => { portalWindow = null; });
   return portalWindow;
 }

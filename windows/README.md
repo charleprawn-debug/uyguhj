@@ -154,3 +154,36 @@ windows/
   src/renderer/           portal + browser chrome (Arabic RTL), preload bridge
   test/                   node --test suites for src/lib
 ```
+
+## Professional desktop behaviour (0.5.0)
+
+- **Viewport follows the window.** The claimed screen comes from the
+  fingerprint, but the layout viewport is the real window size and
+  updates on resize/maximize/fullscreen — sites lay out, scroll and
+  answer media queries for the window on screen, like AdsPower. Mobile
+  mode shows a centred phone-sized view. Profile windows open sized to
+  the fingerprint (capped by the display) and remember the user's size.
+- **Tabs:** favicons (fetched through the profile session only), pin,
+  drag-reorder, duplicate, close others/right, mute, audible indicator,
+  reopen closed (Ctrl+Shift+T; private tab is Ctrl+Shift+N).
+- **Address bar:** local history/bookmark/tab suggestions (no network),
+  site panel from the lock icon (per-origin permissions, zoom).
+- **Page:** per-origin zoom remembered per profile, print, save page,
+  save PDF, picture-in-picture, HTML fullscreen + F11, screen-share
+  picker, profile-language spellcheck.
+- **Downloads:** pause/resume, dangerous-file warning before opening
+  executables, partial files never open.
+- Pinned tabs and per-origin zoom are **local preferences**: they are
+  not written into the Android-compatible library codec v1, so E2E sync
+  and Android compatibility are untouched.
+
+### Honest limits
+
+- No code signing yet (SmartScreen warns on Windows) and no
+  auto-update; releases are installed manually.
+- No built-in password manager/autofill (Electron provides none); a
+  safe per-profile vault needs its own design before shipping.
+- DevTools cannot attach to a tab while the protection CDP session is
+  attached.
+- Desktop state sync covers cookies + library, not
+  localStorage/IndexedDB export.

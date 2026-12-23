@@ -2,14 +2,14 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {
-  BrowserWindow, WebContentsView, Menu, clipboard, shell, dialog, nativeTheme,
+  BrowserWindow, WebContentsView, Menu, clipboard, shell, dialog, nativeTheme, screen,
 } = require('electron');
 const libraryLib = require('../lib/library');
 const proxyLib = require('../lib/proxy');
 const sessionPolicy = require('./sessionPolicy');
 const { normalizeLibrary } = require('./sync');
 const {
-  isObject, str, newId, isSafeWebUrl, searchUrl, hostOf,
+  isObject, str, newId, isSafeWebUrl, searchUrl, hostOf, originOf,
   formatBytes, androidUserAgent, arabicError, withTimeout,
 } = require('./util');
 
@@ -286,6 +286,11 @@ class BrowserManager {
       preserveRestoreTabs: false,
       privateResetPromise: null,
       toast: '',
+      htmlFullscreen: false,
+      metricsTimer: null,
+      metricsKey: '',
+      closedTabs: [],
+      pushTimer: null,
     };
     ctx.openSettled = new Promise((resolve) => { ctx._settleOpen = resolve; });
     const settleOpening = () => {
@@ -368,11 +373,37 @@ class BrowserManager {
       throw new Error('أُلغي فتح الملف.');
     }
 
+    // Open at a size that fits both the claimed screen and the real
+    // display, like AdsPower: a 1920x1080 fingerprint opens near that
+    // size (capped by the work area), a laptop fingerprint opens smaller.
+    // The window stays freely resizable/maximizable afterwards and the
+    // page viewport follows it (layout()).
+    let initialWidth = 1280;
+    let initialHeight = 860;
+    try {
+      const identity = sessionPolicy.deviceIdentity(env, true);
+      const workArea = screen.getPrimaryDisplay().workAreaSize;
+      if (identity && identity.kind === 'desktop') {
+        initialWidth = Math.max(1024, Math.min(identity.width, workArea.width));
+        initialHeight = Math.max(640, Math.min(identity.height, workArea.height));
+      } else {
+        initialWidth = Math.max(1024, Math.min(1440, workArea.width));
+        initialHeight = Math.max(640, Math.min(920, workArea.height));
+      }
+    } catch (_) { /* defaults above */ }
+    // The user's own last size for this profile wins over the preset fit.
+    const savedWindow = this.store && this.store.settings &&
+      this.store.settings.profileWindows &&
+      this.store.settings.profileWindows[profile.id];
+    if (savedWindow && Number(savedWindow.width) >= 760 && Number(savedWindow.height) >= 520) {
+      initialWidth = Math.min(3840, Number(savedWindow.width));
+      initialHeight = Math.min(2160, Number(savedWindow.height));
+    }
     const win = new BrowserWindow({
-      width: 1280,
-      height: 860,
-      minWidth: 900,
-      minHeight: 600,
+      width: initialWidth,
+      height: initialHeight,
+      minWidth: 760,
+      minHeight: 520,
       show: false,
       autoHideMenuBar: true,
       title: profile.name + ' — privA',
@@ -388,6 +419,11 @@ class BrowserManager {
     ctx.win = win;
     win.setMenuBarVisibility(false);
     win.on('resize', () => this.layout(ctx));
+    win.on('maximize', () => this.layout(ctx));
+    win.on('unmaximize', () => this.layout(ctx));
+    win.on('restore', () => this.layout(ctx));
+    win.on('enter-full-screen', () => this.layout(ctx));
+    win.on('leave-full-screen', () => this.layout(ctx));
     win.on('close', (event) => {
       if (ctx.closing) return;
       event.preventDefault();
@@ -409,15 +445,20 @@ class BrowserManager {
       if (ctx.cancelled) throw new Error('أُلغي فتح الملف.');
 
       const restored = (ctx.library.restoreTabs === false ? [] : (ctx.library.tabs || []))
-        .map((tab) => stripUrlCredentials(
-          String((isObject(tab) ? tab.url : tab) || '').slice(0, MAX_URL_LENGTH)))
-        .filter((url) => isSafeWebUrl(url))
+        .map((tab) => ({
+          url: stripUrlCredentials(
+            String((isObject(tab) ? tab.url : tab) || '').slice(0, MAX_URL_LENGTH)),
+          pinned: Boolean(isObject(tab) && tab.pinned),
+        }))
+        .filter((tab) => isSafeWebUrl(tab.url))
         .slice(0, MAX_TABS);
       if (restored.length) {
-        const { selectedIndex } = planTabRestore(restored, ctx.library.selectedTab);
+        const { selectedIndex } = planTabRestore(
+          restored.map((tab) => tab.url), ctx.library.selectedTab);
         for (let i = 0; i < restored.length; i += 1) {
           await withTimeout(this.createTab(ctx, {
-            url: restored[i],
+            url: restored[i].url,
+            pinned: restored[i].pinned,
             lazy: i !== selectedIndex,
             select: i === selectedIndex,
           }), CREATE_TAB_TIMEOUT_MS, 'انتهت مهلة إنشاء تبويب الملف؛ لم يُفتح الملف. حاول مجددًا.');
@@ -456,8 +497,28 @@ class BrowserManager {
     }
     this.layout(ctx);
     this.pushState(ctx);
+    if (savedWindow && savedWindow.maximized) win.maximize();
     win.show();
     win.focus();
+    let boundsTimer = null;
+    const saveBounds = () => {
+      if (boundsTimer) clearTimeout(boundsTimer);
+      boundsTimer = setTimeout(() => {
+        if (win.isDestroyed() || !this.store || !this.store.saveSettings) return;
+        const bounds = win.getNormalBounds();
+        const profileWindows = Object.assign(
+          {}, this.store.settings.profileWindows || {});
+        profileWindows[profile.id] = {
+          width: bounds.width,
+          height: bounds.height,
+          maximized: win.isMaximized(),
+        };
+        this.store.saveSettings({ profileWindows });
+      }, 500);
+    };
+    win.on('resize', saveBounds);
+    win.on('maximize', saveBounds);
+    win.on('unmaximize', saveBounds);
     this.notifyWindowsChanged();
     settleOpening();
     return { alreadyOpen: false };
@@ -582,19 +643,78 @@ class BrowserManager {
     return true;
   }
 
+  /** Bounds of one tab's view inside the window content area. */
+  tabBounds(ctx, tab) {
+    const bounds = ctx.win.getContentBounds();
+    const chrome = ctx.htmlFullscreen ? 0 : ctx.chromeHeight;
+    const availWidth = Math.max(0, bounds.width);
+    const availHeight = Math.max(0, bounds.height - chrome);
+    if (!tab.desktopMode && !ctx.htmlFullscreen) {
+      // Mobile mode: a real phone-sized view centred in the window, so
+      // the page lays out and scrolls at phone size instead of being
+      // stretched/squeezed across a desktop window.
+      let phoneWidth = 412;
+      let phoneHeight = 915;
+      try {
+        const identity = sessionPolicy.deviceIdentity(ctx.env, false);
+        if (identity && identity.kind === 'mobile') {
+          phoneWidth = identity.width;
+          phoneHeight = identity.height;
+        }
+      } catch (_) { /* defaults above */ }
+      const width = Math.min(availWidth, phoneWidth);
+      const height = Math.min(availHeight, phoneHeight);
+      return {
+        x: Math.round((availWidth - width) / 2),
+        y: chrome,
+        width,
+        height,
+      };
+    }
+    return { x: 0, y: chrome, width: availWidth, height: availHeight };
+  }
+
   layout(ctx) {
     if (!ctx.win || ctx.win.isDestroyed()) return;
-    const bounds = ctx.win.getContentBounds();
     for (const tab of ctx.tabs.values()) {
       const active = tab.id === ctx.activeTabId;
       tab.view.setVisible(active && !ctx.contentHidden && !tab.error && !tab.newTabPage);
-      tab.view.setBounds({
-        x: 0,
-        y: ctx.chromeHeight,
-        width: bounds.width,
-        height: Math.max(0, bounds.height - ctx.chromeHeight),
-      });
+      tab.view.setBounds(this.tabBounds(ctx, tab));
     }
+    this.scheduleMetrics(ctx);
+  }
+
+  /**
+   * Keeps every tab's CDP viewport equal to its on-screen view size.
+   * Debounced so a drag-resize sends one metrics update at the end (plus
+   * the bounds themselves already resize the compositor surface live).
+   * A failure here never breaks browsing silently: it is surfaced once.
+   */
+  scheduleMetrics(ctx) {
+    if (!ctx.win || ctx.win.isDestroyed() || ctx.closing) return;
+    const active = ctx.tabs.get(ctx.activeTabId);
+    if (!active) return;
+    const bounds = this.tabBounds(ctx, active);
+    const key = bounds.width + 'x' + bounds.height + ':' + active.desktopMode;
+    if (key === ctx.metricsKey) return;
+    if (ctx.metricsTimer) clearTimeout(ctx.metricsTimer);
+    ctx.metricsTimer = setTimeout(() => {
+      ctx.metricsTimer = null;
+      ctx.metricsKey = key;
+      for (const tab of ctx.tabs.values()) {
+        const tabBounds = this.tabBounds(ctx, tab);
+        sessionPolicy.applyDeviceMetrics(
+          tab.view.webContents, ctx.env, tab.desktopMode, undefined,
+          { width: tabBounds.width, height: tabBounds.height },
+        ).catch(() => {
+          if (!ctx.metricsWarned) {
+            ctx.metricsWarned = true;
+            ctx.toast = 'تعذّر تحديث أبعاد عرض الصفحة مع حجم النافذة؛ أعد فتح الملف إن بدا العرض غير سليم.';
+            this.pushState(ctx);
+          }
+        });
+      }
+    }, 90);
   }
 
   async createTab(ctx, options) {
@@ -614,6 +734,9 @@ class BrowserManager {
     }
     const privateMode = Boolean(opts.privateMode);
     const view = new WebContentsView({
+      // Match the chrome theme so tab switches/resizes never flash white
+      // over a dark UI (or black over a light one).
+      backgroundColor: nativeTheme.shouldUseDarkColors ? '#191d24' : '#ffffff',
       webPreferences: {
         session: privateMode ? ctx.privateSession : ctx.session,
         contextIsolation: true,
@@ -635,20 +758,34 @@ class BrowserManager {
       canGoForward: false,
       error: null,
       newTabPage: false,
-      desktopMode: ctx.library.desktopMode !== false,
+      desktopMode: opts.desktopMode !== undefined
+        ? Boolean(opts.desktopMode)
+        : ctx.library.desktopMode !== false,
       loginAttempts: 0,
       findText: '',
+      pinned: Boolean(opts.pinned),
+      favicon: '',
+      zoomLevel: 0,
     };
     ctx.tabs.set(tab.id, tab);
-    ctx.tabOrder.push(tab.id);
+    if (tab.pinned) {
+      const pinnedCount = ctx.tabOrder
+        .filter((id) => ctx.tabs.get(id) && ctx.tabs.get(id).pinned).length;
+      ctx.tabOrder.splice(pinnedCount, 0, tab.id);
+    } else {
+      ctx.tabOrder.push(tab.id);
+    }
     ctx.win.contentView.addChildView(view);
     this.wireTab(ctx, tab);
 
     const url = stripUrlCredentials(String(opts.url || '').slice(0, MAX_URL_LENGTH));
     try {
+      const bounds = this.tabBounds(ctx, tab);
+      view.setBounds(bounds);
       await sessionPolicy.attachInjection(view.webContents, ctx.env, {
         desktopMode: tab.desktopMode,
         androidUserAgent: androidUserAgent(),
+        viewport: { width: bounds.width, height: bounds.height },
       });
     } catch (error) {
       ctx.tabs.delete(tab.id);
@@ -790,6 +927,7 @@ class BrowserManager {
           this.recordHistory(ctx, tab.url, tab.title);
         }
       }
+      this.applyOriginZoom(ctx, tab);
       this.updateNavState(ctx, tab);
       this.layout(ctx);
       this.pushState(ctx);
@@ -801,6 +939,20 @@ class BrowserManager {
       tab.title = str(title, 300) || tab.title;
       if (!tab.privateMode && tab.url) this.recordHistory(ctx, tab.url, tab.title);
       this.pushState(ctx);
+    });
+    wc.on('page-favicon-updated', (event, favicons) => {
+      const candidate = (favicons || []).find((url) => isSafeWebUrl(url));
+      if (candidate) this.loadFavicon(ctx, tab, candidate);
+    });
+    wc.on('media-started-playing', () => { tab.audible = true; this.pushState(ctx); });
+    wc.on('media-paused', () => { tab.audible = false; this.pushState(ctx); });
+    wc.on('enter-html-full-screen', () => {
+      ctx.htmlFullscreen = true;
+      this.layout(ctx);
+    });
+    wc.on('leave-html-full-screen', () => {
+      ctx.htmlFullscreen = false;
+      this.layout(ctx);
     });
     wc.on('did-fail-load', (event, errorCode, errorDescription, validatedURL, isMainFrame) => {
       if (!isMainFrame || errorCode === -3) return; // -3 = aborted by user/navigation
@@ -950,6 +1102,7 @@ class BrowserManager {
       path: savePath,
       uri: savePath,
       url: stripUrlCredentials(String(item.getURL() || '').slice(0, MAX_URL_LENGTH)),
+      mimeType: str(item.getMimeType ? item.getMimeType() : '', 120),
       totalBytes: item.getTotalBytes(),
       receivedBytes: 0,
       state: 'progressing',
@@ -1032,10 +1185,20 @@ class BrowserManager {
         { type: 'separator' },
       );
     }
+    if (params.mediaType === 'video') {
+      items.push(
+        { label: 'صورة داخل صورة', click: () => this.pictureInPicture(ctx, tab).catch((e) => { ctx.toast = e.message; this.pushState(ctx); }) },
+        { type: 'separator' },
+      );
+    }
     items.push(
       { label: 'رجوع', enabled: tab.canGoBack, click: () => this.goBack(ctx, tab) },
       { label: 'تقدم', enabled: tab.canGoForward, click: () => this.goForward(ctx, tab) },
       { label: 'تحديث', click: () => tab.view.webContents.reload() },
+      { type: 'separator' },
+      { label: 'حفظ الصفحة… (Ctrl+S)', click: () => this.savePage(ctx, tab).catch(() => {}) },
+      { label: 'حفظ PDF في تنزيلات الملف', click: () => this.savePagePdf(ctx, tab).catch(() => {}) },
+      { label: 'طباعة… (Ctrl+P)', click: () => this.printTab(ctx, tab) },
       { type: 'separator' },
       {
         label: tab.privateMode ? 'تبويب خاص جديد' : 'تبويب جديد',
@@ -1066,6 +1229,11 @@ class BrowserManager {
   }
 
   handleShortcut(ctx, tab, input) {
+    if (input.type === 'mouseWheel' && (input.control || input.meta)) {
+      // Ctrl+wheel zoom, like every desktop browser.
+      this.zoom(ctx, tab, input.deltaY < 0 ? 0.5 : -0.5);
+      return true;
+    }
     if (input.type !== 'keyDown') return false;
     if (ctx.closing) return true; // frozen while closing: swallow, don't act
     const key = String(input.key || '').toLowerCase();
@@ -1073,31 +1241,224 @@ class BrowserManager {
     const send = (action) => {
       if (ctx.win && !ctx.win.isDestroyed()) ctx.win.webContents.send('browser:shortcut', action);
     };
-    if (ctrl && key === 't') { this.createTab(ctx, { privateMode: Boolean(input.shift) }).catch(() => {}); return true; }
+    // Standard browser shortcuts (Chrome muscle memory). Ctrl+Shift+T
+    // reopens the last closed tab; private tab is Ctrl+Shift+N.
+    if (ctrl && input.shift && key === 't') { this.reopenClosedTab(ctx); return true; }
+    if (ctrl && input.shift && key === 'n') { this.createTab(ctx, { privateMode: true }).catch(() => {}); return true; }
+    if (ctrl && key === 't') { this.createTab(ctx, {}).catch(() => {}); return true; }
+    if (ctrl && key === 'n') { this.createTab(ctx, {}).catch(() => {}); return true; }
     if (ctrl && key === 'w') { this.closeTab(ctx, tab.id); return true; }
     if (ctrl && key === 'tab') { this.cycleTab(ctx, input.shift ? -1 : 1); return true; }
+    if (ctrl && key === 'pagedown') { this.cycleTab(ctx, 1); return true; }
+    if (ctrl && key === 'pageup') { this.cycleTab(ctx, -1); return true; }
     if (ctrl && /^[1-9]$/.test(key)) {
-      const target = ctx.tabOrder[Number(key) - 1];
+      const index = key === '9' ? ctx.tabOrder.length - 1 : Number(key) - 1;
+      const target = ctx.tabOrder[index];
       if (target) this.selectTab(ctx, target);
       return true;
     }
     if (ctrl && key === 'l') { send('focus-address'); return true; }
     if ((ctrl && key === 'r') || key === 'f5') { tab.view.webContents.reload(); return true; }
+    if (ctrl && input.shift && key === 'r') { tab.view.webContents.reloadIgnoringCache(); return true; }
     if (ctrl && key === 'f') { send('find'); return true; }
     if (ctrl && key === 'd') { this.toggleBookmark(ctx, tab); return true; }
     if (ctrl && key === 'h') { send('history'); return true; }
     if (ctrl && key === 'j') { send('downloads'); return true; }
+    if (ctrl && key === 'p') { this.printTab(ctx, tab); return true; }
+    if (ctrl && key === 's') { this.savePage(ctx, tab).catch(() => {}); return true; }
+    if (key === 'f11') { this.toggleWindowFullscreen(ctx); return true; }
+    if (input.alt && key === 'home') { this.action(ctx, 'home', {}).catch(() => {}); return true; }
     if (input.alt && key === 'arrowleft') { this.goBack(ctx, tab); return true; }
     if (input.alt && key === 'arrowright') { this.goForward(ctx, tab); return true; }
     if (ctrl && (key === '+' || key === '=')) { this.zoom(ctx, tab, 0.5); return true; }
     if (ctrl && key === '-') { this.zoom(ctx, tab, -0.5); return true; }
-    if (ctrl && key === '0') { tab.view.webContents.setZoomLevel(0); return true; }
+    if (ctrl && key === '0') { this.setZoom(ctx, tab, 0); return true; }
     return false;
   }
 
   zoom(ctx, tab, delta) {
-    const level = Math.max(-3, Math.min(5, tab.view.webContents.getZoomLevel() + delta));
-    tab.view.webContents.setZoomLevel(level);
+    this.setZoom(ctx, tab, tab.view.webContents.getZoomLevel() + delta);
+  }
+
+  /** Zoom is remembered per site origin in this profile (local pref). */
+  setZoom(ctx, tab, level) {
+    const clamped = Math.max(-3, Math.min(5, Math.round(level * 2) / 2));
+    tab.view.webContents.setZoomLevel(clamped);
+    tab.zoomLevel = clamped;
+    const origin = originOf(tab.url);
+    if (origin && !tab.privateMode) {
+      if (!ctx.library.zoomByOrigin) ctx.library.zoomByOrigin = {};
+      if (clamped === 0) delete ctx.library.zoomByOrigin[origin];
+      else ctx.library.zoomByOrigin[origin] = clamped;
+      this.persistLibrary(ctx);
+    }
+    ctx.toast = 'تكبير الصفحة: ' + Math.round(Math.pow(1.2, clamped) * 100) + '%';
+    this.pushState(ctx);
+  }
+
+  applyOriginZoom(ctx, tab) {
+    const origin = originOf(tab.url);
+    const level = origin && ctx.library.zoomByOrigin
+      ? Number(ctx.library.zoomByOrigin[origin]) || 0
+      : 0;
+    tab.zoomLevel = level;
+    try { tab.view.webContents.setZoomLevel(level); } catch (_) {}
+  }
+
+  /**
+   * Favicon fetched through the PROFILE session only (proxy included) and
+   * handed to the chrome as a data URL. The chrome renderer runs on the
+   * default session; an <img src> there would leak the real connection.
+   */
+  async loadFavicon(ctx, tab, url) {
+    try {
+      const ses = tab.privateMode ? ctx.privateSession : ctx.session;
+      const response = await ses.fetch(url, { credentials: 'omit' });
+      if (!response.ok) return;
+      const type = String(response.headers.get('content-type') || '');
+      if (!/^image\//i.test(type)) return;
+      const buffer = Buffer.from(await response.arrayBuffer());
+      if (!buffer.length || buffer.length > 128 * 1024) return;
+      tab.favicon = 'data:' + type.split(';')[0] + ';base64,' + buffer.toString('base64');
+      this.pushState(ctx);
+    } catch (_) { /* favicon is decoration; never break browsing for it */ }
+  }
+
+  reopenClosedTab(ctx) {
+    const entry = ctx.closedTabs.pop();
+    if (!entry) {
+      ctx.toast = 'لا توجد تبويبات مغلقة حديثًا لاستعادتها.';
+      this.pushState(ctx);
+      return;
+    }
+    this.createTab(ctx, {
+      url: entry.url, privateMode: entry.privateMode, pinned: entry.pinned,
+    }).catch(() => {});
+  }
+
+  togglePinTab(ctx, tabId) {
+    const tab = ctx.tabs.get(tabId);
+    if (!tab) return;
+    tab.pinned = !tab.pinned;
+    ctx.tabOrder = ctx.tabOrder.filter((id) => id !== tabId);
+    if (tab.pinned) {
+      const pinnedCount = ctx.tabOrder
+        .filter((id) => ctx.tabs.get(id) && ctx.tabs.get(id).pinned).length;
+      ctx.tabOrder.splice(pinnedCount, 0, tabId);
+    } else {
+      const pinnedCount = ctx.tabOrder
+        .filter((id) => ctx.tabs.get(id) && ctx.tabs.get(id).pinned).length;
+      ctx.tabOrder.splice(pinnedCount, 0, tabId);
+    }
+    this.pushState(ctx);
+    this.saveOpenTabs(ctx);
+  }
+
+  moveTab(ctx, tabId, toIndex) {
+    const from = ctx.tabOrder.indexOf(tabId);
+    if (from < 0) return;
+    const tab = ctx.tabs.get(tabId);
+    const pinnedCount = ctx.tabOrder
+      .filter((id) => ctx.tabs.get(id) && ctx.tabs.get(id).pinned).length;
+    let target = Math.max(0, Math.min(ctx.tabOrder.length - 1, Math.round(toIndex)));
+    // Pinned tabs stay in the pinned block, others after it.
+    if (tab && tab.pinned) target = Math.min(target, Math.max(0, pinnedCount - 1));
+    else target = Math.max(target, pinnedCount);
+    ctx.tabOrder.splice(from, 1);
+    ctx.tabOrder.splice(target, 0, tabId);
+    this.pushState(ctx);
+    this.saveOpenTabs(ctx);
+  }
+
+  closeOtherTabs(ctx, keepId) {
+    for (const id of ctx.tabOrder.slice()) {
+      const tab = ctx.tabs.get(id);
+      if (id !== keepId && tab && !tab.pinned) this.closeTab(ctx, id);
+    }
+  }
+
+  closeTabsToRight(ctx, fromId) {
+    const index = ctx.tabOrder.indexOf(fromId);
+    if (index < 0) return;
+    for (const id of ctx.tabOrder.slice(index + 1)) {
+      const tab = ctx.tabs.get(id);
+      if (tab && !tab.pinned) this.closeTab(ctx, id);
+    }
+  }
+
+  toggleMuteTab(ctx, tabId) {
+    const tab = ctx.tabs.get(tabId);
+    if (!tab) return;
+    const muted = !tab.view.webContents.isAudioMuted();
+    tab.view.webContents.setAudioMuted(muted);
+    tab.muted = muted;
+    this.pushState(ctx);
+  }
+
+  toggleWindowFullscreen(ctx) {
+    if (!ctx.win || ctx.win.isDestroyed()) return;
+    ctx.win.setFullScreen(!ctx.win.isFullScreen());
+  }
+
+  printTab(ctx, tab) {
+    if (!tab || tab.newTabPage) {
+      ctx.toast = 'لا توجد صفحة للطباعة في هذا التبويب.';
+      this.pushState(ctx);
+      return;
+    }
+    tab.view.webContents.print({ printBackground: true }, (success, reason) => {
+      if (!success && reason && reason !== 'cancelled') {
+        ctx.toast = 'تعذّرت الطباعة: ' + str(reason, 120);
+        this.pushState(ctx);
+      }
+    });
+  }
+
+  async savePagePdf(ctx, tab) {
+    if (!tab || tab.newTabPage) throw new Error('لا توجد صفحة لحفظها.');
+    const dir = path.join(this.downloadsDir, sanitizeDownloadName(ctx.profile.name));
+    fs.mkdirSync(dir, { recursive: true });
+    const name = sanitizeDownloadName((tab.title || hostOf(tab.url) || 'page') + '.pdf');
+    const target = uniquePath(dir, name);
+    const data = await tab.view.webContents.printToPDF({
+      printBackground: true,
+      pageSize: 'A4',
+    });
+    fs.writeFileSync(target, data);
+    ctx.toast = 'حُفظت الصفحة PDF في مجلد تنزيلات الملف: ' + path.basename(target);
+    this.pushState(ctx);
+    return target;
+  }
+
+  async savePage(ctx, tab) {
+    if (!tab || tab.newTabPage) {
+      ctx.toast = 'لا توجد صفحة لحفظها في هذا التبويب.';
+      this.pushState(ctx);
+      return;
+    }
+    const dir = path.join(this.downloadsDir, sanitizeDownloadName(ctx.profile.name));
+    fs.mkdirSync(dir, { recursive: true });
+    const base = sanitizeDownloadName(tab.title || hostOf(tab.url) || 'page');
+    const target = uniquePath(dir, base + '.html');
+    await tab.view.webContents.savePage(target, 'HTMLComplete');
+    ctx.toast = 'حُفظت الصفحة في مجلد تنزيلات الملف: ' + path.basename(target);
+    this.pushState(ctx);
+  }
+
+  async pictureInPicture(ctx, tab) {
+    if (!tab || tab.newTabPage) throw new Error('لا يوجد فيديو في هذا التبويب.');
+    const result = await tab.view.webContents.executeJavaScript(
+      '(async () => {' +
+      '  if (document.pictureInPictureElement) { await document.exitPictureInPicture(); return "closed"; }' +
+      '  const videos = Array.from(document.querySelectorAll("video"))' +
+      '    .filter((v) => v.readyState >= 2 && !v.disablePictureInPicture);' +
+      '  const video = videos.find((v) => !v.paused) || videos[0];' +
+      '  if (!video) return "none";' +
+      '  await video.requestPictureInPicture(); return "opened";' +
+      '})()', true);
+    if (result === 'none') throw new Error('لا يوجد فيديو جاهز لصورة داخل صورة في هذه الصفحة.');
+    ctx.toast = result === 'closed' ? 'أُغلقت صورة داخل صورة.' : 'فُتح الفيديو صورة داخل صورة.';
+    this.pushState(ctx);
   }
 
   cycleTab(ctx, direction) {
@@ -1126,6 +1487,14 @@ class BrowserManager {
     const tab = ctx.tabs.get(tabId);
     if (!tab || ctx.closing) return;
     this.clearFind(ctx, tab);
+    const closedUrl = stripUrlCredentials(tab.pendingUrl || tab.url || '');
+    if (!Array.isArray(ctx.closedTabs)) ctx.closedTabs = [];
+    if (isSafeWebUrl(closedUrl)) {
+      ctx.closedTabs.push({
+        url: closedUrl, privateMode: tab.privateMode, pinned: tab.pinned,
+      });
+      ctx.closedTabs = ctx.closedTabs.slice(-25);
+    }
     ctx.tabs.delete(tabId);
     const index = ctx.tabOrder.indexOf(tabId);
     ctx.tabOrder = ctx.tabOrder.filter((id) => id !== tabId);
@@ -1222,10 +1591,14 @@ class BrowserManager {
       .map((id) => ctx.tabs.get(id))
       .filter((tab) => tab && !tab.privateMode &&
         isSafeWebUrl(stripUrlCredentials(tab.pendingUrl || tab.url)));
-    ctx.library.tabs = open.map((tab) => ({
-      url: stripUrlCredentials(tab.pendingUrl || tab.url),
-      title: tab.title,
-    }));
+    ctx.library.tabs = open.map((tab) => {
+      const entry = {
+        url: stripUrlCredentials(tab.pendingUrl || tab.url),
+        title: tab.title,
+      };
+      if (tab.pinned) entry.pinned = true;
+      return entry;
+    });
     const activeIndex = open.findIndex((tab) => tab.id === ctx.activeTabId);
     ctx.library.selectedTab = activeIndex >= 0 ? activeIndex : 0;
     this.persistLibrary(ctx);
@@ -1285,6 +1658,11 @@ class BrowserManager {
         : null,
       newTabPage: tab.newTabPage,
       desktopMode: tab.desktopMode,
+      pinned: Boolean(tab.pinned),
+      favicon: tab.favicon || '',
+      audible: Boolean(tab.audible),
+      muted: Boolean(tab.muted),
+      zoomPercent: Math.round(Math.pow(1.2, tab.zoomLevel || 0) * 100),
       findResult: tab.findResult || null,
       bookmarked: (ctx.library.bookmarks || [])
         .some((entry) => stripUrlCredentials(entry.url) === stripUrlCredentials(tab.url)),
@@ -1352,12 +1730,29 @@ class BrowserManager {
         restoreTabs: ctx.library.restoreTabs !== false,
         rememberHistory: ctx.library.rememberHistory !== false,
       },
+      sitePermissions: ctx.sitePermissions || { origin: '', permissions: {} },
+      permissionLabels: sessionPolicy.PERMISSION_LABELS,
+      closedTabsCount: (ctx.closedTabs || []).length,
       toast: ctx.toast || '',
     };
   }
 
-  pushState(ctx) {
+  pushState(ctx, immediate) {
     if (!ctx.win || ctx.win.isDestroyed()) return;
+    // Coalesce bursts (download progress, title/favicon/loading events):
+    // full state carries history/bookmarks, so sending it per event made
+    // the chrome renderer rebuild everything constantly.
+    const now = Date.now();
+    if (!immediate && !ctx.toast && ctx.lastPushAt && now - ctx.lastPushAt < 70) {
+      if (!ctx.pushTimer) {
+        ctx.pushTimer = setTimeout(() => {
+          ctx.pushTimer = null;
+          this.pushState(ctx, true);
+        }, 75);
+      }
+      return;
+    }
+    ctx.lastPushAt = now;
     ctx.win.webContents.send('browser:state', this.publicState(ctx));
     if (ctx.toast) {
       const toast = ctx.toast;
@@ -1464,8 +1859,26 @@ class BrowserManager {
         const record = this.findDownload(ctx, data.id);
         if (!record || !record.path) {
           ctx.toast = 'هذا التنزيل غير موجود على الجهاز.';
-        } else if (record.state === 'progressing') {
+        } else if (record.state === 'progressing' || record.state === 'paused') {
           ctx.toast = 'التنزيل لم يكتمل بعد.';
+        } else if (record.state !== 'completed') {
+          ctx.toast = 'هذا التنزيل لم يكتمل؛ الملف جزئي ولن يُفتح.';
+        } else if (/\.(exe|msi|bat|cmd|com|scr|ps1|vbs|js|jar|dmg|pkg|deb|rpm|appimage|sh)$/i
+          .test(record.name || '')) {
+          const result = await dialog.showMessageBox(ctx.win, {
+            type: 'warning',
+            title: 'ملف قابل للتشغيل',
+            message: '«' + record.name + '» برنامج أو سكربت سيعمل على جهازك الحقيقي خارج حماية البروفايل.',
+            detail: 'افتحه فقط إن كنت تثق بمصدره تمامًا.',
+            buttons: ['تشغيل رغم ذلك', 'إلغاء'],
+            defaultId: 1,
+            cancelId: 1,
+            noLink: true,
+          });
+          if (result.response === 0) {
+            const failure = await shell.openPath(record.path);
+            if (failure) ctx.toast = 'تعذّر فتح الملف؛ ربما نُقل أو حُذف.';
+          }
         } else {
           const failure = await shell.openPath(record.path);
           if (failure) ctx.toast = 'تعذّر فتح الملف؛ ربما نُقل أو حُذف من مجلد التنزيلات.';
@@ -1638,6 +2051,112 @@ class BrowserManager {
           ? 'أُلغيت أذونات المواقع المحفوظة لهذا الملف (' + count + ' موقع)؛ ستُطلب من جديد عند الحاجة.'
           : 'لا توجد أذونات مواقع محفوظة لهذا الملف.';
         this.pushState(ctx);
+        break;
+      }
+      case 'reopen-closed-tab':
+        this.reopenClosedTab(ctx);
+        break;
+      case 'toggle-pin-tab':
+        this.togglePinTab(ctx, str(data.tabId, 128));
+        break;
+      case 'move-tab':
+        this.moveTab(ctx, str(data.tabId, 128), Number(data.toIndex) || 0);
+        break;
+      case 'duplicate-tab': {
+        const source = ctx.tabs.get(str(data.tabId, 128)) || tab;
+        if (source) {
+          await this.createTab(ctx, {
+            url: stripUrlCredentials(source.pendingUrl || source.url || ''),
+            privateMode: source.privateMode,
+            desktopMode: source.desktopMode,
+          });
+        }
+        break;
+      }
+      case 'close-other-tabs':
+        this.closeOtherTabs(ctx, str(data.tabId, 128));
+        break;
+      case 'close-tabs-right':
+        this.closeTabsToRight(ctx, str(data.tabId, 128));
+        break;
+      case 'toggle-mute-tab':
+        this.toggleMuteTab(ctx, str(data.tabId, 128));
+        break;
+      case 'zoom-in':
+        if (tab) this.zoom(ctx, tab, 0.5);
+        break;
+      case 'zoom-out':
+        if (tab) this.zoom(ctx, tab, -0.5);
+        break;
+      case 'zoom-reset':
+        if (tab) this.setZoom(ctx, tab, 0);
+        break;
+      case 'print':
+        this.printTab(ctx, tab);
+        break;
+      case 'save-pdf':
+        await this.savePagePdf(ctx, tab);
+        break;
+      case 'save-page':
+        await this.savePage(ctx, tab);
+        break;
+      case 'picture-in-picture':
+        await this.pictureInPicture(ctx, tab);
+        break;
+      case 'toggle-fullscreen':
+        this.toggleWindowFullscreen(ctx);
+        break;
+      case 'pause-download': {
+        const record = this.findDownload(ctx, data.id);
+        if (record && record._item && record.state === 'progressing') {
+          record._item.pause();
+          record.state = 'paused';
+          ctx.toast = 'أُوقف التنزيل مؤقتًا.';
+        }
+        this.pushState(ctx);
+        break;
+      }
+      case 'resume-download': {
+        const record = this.findDownload(ctx, data.id);
+        if (record && record._item && record._item.canResume()) {
+          record._item.resume();
+          record.state = 'progressing';
+          ctx.toast = 'استُؤنف التنزيل.';
+        } else {
+          ctx.toast = 'لا يمكن استئناف هذا التنزيل؛ أعد تنزيله من الصفحة.';
+        }
+        this.pushState(ctx);
+        break;
+      }
+      case 'site-permissions': {
+        const origin = originOf(tab ? tab.url : '');
+        const all = this.store.getPermissions(ctx.email, ctx.profile.id);
+        ctx.sitePermissions = {
+          origin,
+          permissions: origin && isObject(all[origin]) ? Object.assign({}, all[origin]) : {},
+        };
+        this.pushState(ctx, true);
+        break;
+      }
+      case 'set-site-permission': {
+        const origin = originOf(tab ? tab.url : '');
+        const permission = str(data.permission, 64);
+        if (origin && sessionPolicy.PERMISSION_LABELS[permission]) {
+          const all = this.store.getPermissions(ctx.email, ctx.profile.id);
+          if (data.value === 'default') {
+            if (isObject(all[origin])) delete all[origin][permission];
+            if (this.store.saveData) this.store.saveData();
+          } else {
+            this.store.setPermission(ctx.email, ctx.profile.id, origin, permission,
+              data.value === 'allow');
+          }
+          ctx.sitePermissions = {
+            origin,
+            permissions: isObject(all[origin]) ? Object.assign({}, all[origin]) : {},
+          };
+          ctx.toast = 'حُفظ إذن الموقع؛ قد تحتاج الصفحة تحديثًا لتطبيقه.';
+        }
+        this.pushState(ctx, true);
         break;
       }
       default:

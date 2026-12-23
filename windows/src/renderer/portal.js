@@ -20,6 +20,100 @@ const busyIds = new Set(); // profile ids with a row action in flight
 const selectedIds = new Set(); // bulk selection, survives re-renders
 let filterSignature = '';
 let toastTimer = null;
+let sortKey = null; // name | status | proxy | fingerprint | lastOpen | sync
+let sortDir = 1;
+let density = 'comfortable'; // comfortable | compact
+let hiddenColumns = new Set();
+let lastCheckedId = null; // shift-click range anchor
+let importBusy = false;
+const editorTouched = new Set(); // fields the user edited (live validation)
+
+function storageGet(key) {
+  try { return localStorage.getItem(key); } catch (error) { return null; }
+}
+function storageSet(key, value) {
+  try { localStorage.setItem(key, value); } catch (error) { /* prefs are best-effort */ }
+}
+(function loadTablePrefs() {
+  if (storageGet('priva.density') === 'compact') density = 'compact';
+  try {
+    const cols = JSON.parse(storageGet('priva.hiddenColumns') || '[]');
+    if (Array.isArray(cols)) {
+      hiddenColumns = new Set(cols.filter((col) =>
+        ['status', 'proxy', 'fingerprint', 'last-open', 'sync', 'actions'].includes(col)));
+    }
+    const sort = JSON.parse(storageGet('priva.sort') || 'null');
+    if (sort && ['name', 'status', 'proxy', 'fingerprint', 'lastOpen', 'sync'].includes(sort.key)) {
+      sortKey = sort.key;
+      sortDir = sort.dir === -1 ? -1 : 1;
+    }
+  } catch (error) { /* corrupted prefs fall back to defaults */ }
+})();
+
+function sortValue(profile, key) {
+  switch (key) {
+    case 'name': return profile.name || '';
+    case 'status': return { opening: 0, open: 1, closing: 2, closed: 3 }[profileStatus(profile.id)];
+    case 'proxy':
+      return profile.proxyId === 'direct'
+        ? '\uffffdirect'
+        : String(profile.protocol || '') + ' ' + String(profile.host || '') + ':' + String(profile.port || '');
+    case 'fingerprint':
+      return (profile.highProtectionNoIsolation ? '\uffff' : '') + (profile.windowsLabel || '');
+    case 'lastOpen': return Number(profile.lastOpenedAt) || 0;
+    case 'sync':
+      if (profile.pendingSync) return 0;
+      if (profile.windowsStateRevision > 0) return 1;
+      if (profile.stateRevision > 0) return 2;
+      return 3;
+    default: return '';
+  }
+}
+
+function sortedProfiles(list) {
+  if (!sortKey) return list;
+  return list.slice().sort((a, b) => {
+    const va = sortValue(a, sortKey);
+    const vb = sortValue(b, sortKey);
+    let cmp = typeof va === 'number' && typeof vb === 'number'
+      ? va - vb
+      : String(va).localeCompare(String(vb), 'ar', { numeric: true, sensitivity: 'base' });
+    if (cmp === 0) {
+      cmp = String(a.name || '').localeCompare(String(b.name || ''), 'ar', { sensitivity: 'base' });
+      return cmp;
+    }
+    return cmp * sortDir;
+  });
+}
+
+function updateSortHeaders() {
+  document.querySelectorAll('.sort-btn').forEach((button) => {
+    const active = button.dataset.sort === sortKey;
+    button.classList.toggle('active', active);
+    const indicator = button.querySelector('.sort-indicator');
+    if (indicator) indicator.textContent = active ? (sortDir === 1 ? '▲' : '▼') : '';
+    const th = button.closest('th');
+    if (th) {
+      if (active) th.setAttribute('aria-sort', sortDir === 1 ? 'ascending' : 'descending');
+      else th.removeAttribute('aria-sort');
+    }
+  });
+}
+
+function applyTablePrefs() {
+  const wrap = $('profile-table-wrap');
+  if (!wrap) return;
+  wrap.dataset.density = density;
+  wrap.dataset.hiddenColumns = Array.from(hiddenColumns).join(' ');
+  $('density-comfortable').classList.toggle('active', density === 'comfortable');
+  $('density-compact').classList.toggle('active', density === 'compact');
+  $('density-comfortable').setAttribute('aria-pressed', String(density === 'comfortable'));
+  $('density-compact').setAttribute('aria-pressed', String(density === 'compact'));
+  document.querySelectorAll('[data-column-toggle]').forEach((checkbox) => {
+    checkbox.checked = !hiddenColumns.has(checkbox.dataset.columnToggle);
+  });
+  updateSortHeaders();
+}
 
 function showToast(message) {
   const toast = $('toast');
@@ -90,6 +184,7 @@ function rowBusy(id) {
 
 function render(nextState) {
   state = nextState;
+  $('loading-view').classList.add('hidden');
   applyTheme(state.theme);
   if (state.authExpired && !wasAuthExpired) {
     showToast(state.sessionExpiredMessage || 'انتهت جلستك. سجّل الدخول من جديد.');
@@ -141,7 +236,7 @@ function filteredProfiles(profiles) {
   const group = $('filter-group').value;
   const tag = $('filter-tag').value;
   const status = $('filter-status').value;
-  return profiles.filter((profile) => {
+  const filtered = profiles.filter((profile) => {
     if (group && profile.groupName !== group) return false;
     if (tag && !(profile.tags || []).includes(tag)) return false;
     if (status === 'open' && profileStatus(profile.id) === 'closed') return false;
@@ -154,6 +249,7 @@ function filteredProfiles(profiles) {
     ].join(' ').toLowerCase();
     return haystack.includes(query);
   });
+  return sortedProfiles(filtered);
 }
 
 function renderHome() {
@@ -178,6 +274,14 @@ function renderHome() {
 
   syncFilterOptions(profiles);
   const filtered = filteredProfiles(profiles);
+  const hasFilter = Boolean($('search').value.trim() || $('filter-group').value ||
+    $('filter-tag').value || $('filter-status').value);
+  $('results-count').textContent = 'عرض ' + filtered.length + ' من ' + profiles.length;
+  $('btn-clear-filters').classList.toggle('hidden', !hasFilter);
+  $('btn-export').disabled = globalBusy || importBusy || profiles.length === 0;
+  $('btn-import').disabled = globalBusy || importBusy;
+  $('btn-create').disabled = globalBusy || importBusy;
+  applyTablePrefs();
 
   // Drop selection entries for profiles that no longer exist.
   const existingIds = new Set(profiles.map((p) => p.id));
@@ -189,9 +293,10 @@ function renderHome() {
     $('bulk-label').textContent = bulkBusy
       ? 'جارٍ تنفيذ الإجراء الجماعي…'
       : 'تم تحديد ' + selectedIds.size + ' بروفايل';
-    $('btn-bulk-open').disabled = bulkBusy || globalBusy;
-    $('btn-bulk-close').disabled = bulkBusy || globalBusy;
+    $('btn-bulk-open').disabled = bulkBusy || globalBusy || importBusy;
+    $('btn-bulk-close').disabled = bulkBusy || globalBusy || importBusy;
     $('btn-bulk-clear').disabled = bulkBusy;
+    $('btn-bulk-export').disabled = bulkBusy || globalBusy || importBusy;
   }
 
   const empty = $('empty-state');
@@ -232,7 +337,9 @@ function clearFilters() {
   $('filter-group').value = '';
   $('filter-tag').value = '';
   $('filter-status').value = '';
+  lastCheckedId = null;
   renderHome();
+  if (!$('home-view').classList.contains('hidden')) $('search').focus();
 }
 
 function statusBadge(profile) {
@@ -342,15 +449,31 @@ function profileRow(profile) {
   checkbox.checked = selectedIds.has(profile.id);
   checkbox.disabled = bulkBusy;
   checkbox.setAttribute('aria-label', 'تحديد «' + profile.name + '»');
-  checkbox.addEventListener('change', () => {
-    if (checkbox.checked) selectedIds.add(profile.id);
-    else selectedIds.delete(profile.id);
+  checkbox.addEventListener('click', (event) => {
+    const visible = filteredProfiles(state.profiles || []);
+    const index = visible.findIndex((item) => item.id === profile.id);
+    const anchor = lastCheckedId
+      ? visible.findIndex((item) => item.id === lastCheckedId)
+      : -1;
+    if (event.shiftKey && anchor >= 0 && index >= 0 && anchor !== index) {
+      const from = Math.min(anchor, index);
+      const to = Math.max(anchor, index);
+      visible.slice(from, to + 1).forEach((item) => {
+        if (checkbox.checked) selectedIds.add(item.id);
+        else selectedIds.delete(item.id);
+      });
+    } else if (checkbox.checked) {
+      selectedIds.add(profile.id);
+    } else {
+      selectedIds.delete(profile.id);
+    }
+    lastCheckedId = profile.id;
     renderHome();
   });
   checkCell.append(checkbox);
   row.append(checkCell);
 
-  const nameCell = el('td');
+  const nameCell = el('td', 'col-name');
   const nameWrap = el('div', 'cell-name');
   nameWrap.append(el('div', 'avatar', Array.from(profile.name || '؟')[0] || '؟'));
   const title = el('div', 'profile-title');
@@ -376,30 +499,30 @@ function profileRow(profile) {
   nameCell.append(nameWrap);
   row.append(nameCell);
 
-  const statusCell = el('td');
+  const statusCell = el('td', 'col-status');
   statusCell.append(statusBadge(profile));
   row.append(statusCell);
 
-  const proxyTd = el('td');
+  const proxyTd = el('td', 'col-proxy');
   proxyTd.append(proxyCell(profile));
   row.append(proxyTd);
 
-  const fingerprintTd = el('td');
+  const fingerprintTd = el('td', 'col-fingerprint');
   fingerprintTd.append(fingerprintCell(profile));
   row.append(fingerprintTd);
 
-  const lastOpenCell = el('td');
+  const lastOpenCell = el('td', 'col-last-open');
   const lastOpened = formatLastOpened(profile.lastOpenedAt);
   const lastOpenSpan = el('span', lastOpened ? 'cell-main' : 'cell-sub', lastOpened || 'لم يُفتح بعد');
   if (profile.lastOpenedAt) lastOpenSpan.title = formatDate(profile.lastOpenedAt);
   lastOpenCell.append(lastOpenSpan);
   row.append(lastOpenCell);
 
-  const syncTd = el('td');
+  const syncTd = el('td', 'col-sync');
   syncTd.append(syncCell(profile));
   row.append(syncTd);
 
-  const actionsCell = el('td');
+  const actionsCell = el('td', 'col-actions');
   const actions = el('div', 'row-actions');
   if (status === 'open') {
     actions.append(actionButton('إظهار', 'primary-btn small', 'إحضار نافذة البروفايل إلى الأمام',
@@ -699,6 +822,366 @@ function confirmDelete(profile) {
   ]);
 }
 
+/* Export / import profile list as JSON.
+ * There is no bulk-create IPC: creation reuses the editor's own
+ * window.kun.portal.saveProfile(draft) one profile at a time, exactly like
+ * saving from the editor. Proxy passwords/usernames never reach this
+ * renderer (only hasPassword/hasUsername flags), so exports cannot contain
+ * them; any password present in an imported file is stripped, never sent. */
+function exportProfileRecord(profile) {
+  const record = {
+    name: profile.name || '',
+    groupName: profile.groupName || '',
+    tags: (profile.tags || []).slice(),
+    notes: profile.notes || '',
+    highProtectionNoIsolation: Boolean(profile.highProtectionNoIsolation),
+    windowsPresetId: profile.windowsPresetId || 'auto',
+    networkType: profile.networkType || 'cellular',
+    webrtcMode: profile.webrtcMode || 'proxy',
+    languageMode: profile.languageMode || 'auto',
+    language: profile.language || '',
+    timeZoneMode: profile.timeZoneMode || 'auto',
+    timeZone: profile.timeZone || '',
+    locationMode: profile.locationMode || 'auto',
+    latitude: profile.latitude === undefined ? '' : String(profile.latitude),
+    longitude: profile.longitude === undefined ? '' : String(profile.longitude),
+    proxyId: profile.proxyId || 'direct',
+  };
+  if (profile.proxyId === 'manual') {
+    record.protocol = profile.protocol || 'socks5';
+    record.host = profile.host || '';
+    record.port = Number(profile.port) || 0;
+    // Informational only: the values themselves are never in the renderer.
+    record.hasUsername = Boolean(profile.hasUsername);
+    record.hasPassword = Boolean(profile.hasPassword);
+  }
+  return record;
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (error) {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.append(area);
+    area.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (ignored) { ok = false; }
+    area.remove();
+    return ok;
+  }
+}
+
+function downloadText(filename, text) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+function exportProfiles(profiles) {
+  if (!profiles.length) {
+    showToast('لا توجد بروفايلات لتصديرها.');
+    return;
+  }
+  const payload = {
+    app: 'privA',
+    kind: 'profile-list',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    note: 'لا يحتوي هذا الملف كلمات مرور أو أسماء مستخدم للبروكسي؛ أعد إدخالها بعد الاستيراد.',
+    profiles: profiles.map(exportProfileRecord),
+  };
+  const text = JSON.stringify(payload, null, 2);
+  const withCredentials = profiles.filter((p) => p.hasPassword || p.hasUsername).length;
+  showModal('تصدير ' + profiles.length + ' بروفايل JSON', [
+    'سيحتوي الملف إعدادات البروفايلات وعناوين البروكسي (host/port) وpreset البصمة واللغة والمنطقة.',
+    'تحذير: لن يحتوي أي كلمة مرور بروكسي — الواجهة لا تستلمها أصلًا من العملية الرئيسية — ولن يحتوي أسماء مستخدم.' +
+      (withCredentials
+        ? ' عدد ' + withCredentials + ' من البروفايلات لديها بيانات دخول محفوظة ستحتاج إعادة إدخالها بعد الاستيراد.'
+        : ''),
+    'عامل الملف كبيانات حساسة رغم غياب كلمات المرور، لأنه يكشف عناوين بروكسياتك وإعدادات حساباتك.',
+  ], [
+    { label: 'إلغاء' },
+    {
+      label: 'نسخ JSON',
+      onClick: async () => {
+        showToast(await copyText(text)
+          ? 'نُسخ JSON إلى الحافظة (دون كلمات مرور).'
+          : 'تعذّر النسخ إلى الحافظة؛ جرّب تنزيل الملف.');
+      },
+    },
+    {
+      label: 'تنزيل ملف JSON',
+      primary: true,
+      onClick: () => {
+        downloadText('priva-profiles.json', text);
+        showToast('بدأ تنزيل priva-profiles.json (دون كلمات مرور).');
+      },
+    },
+  ]);
+}
+
+function validLanguageValue(value) {
+  return /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*(?:\s*,\s*[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*)*$/
+    .test(String(value || '').trim());
+}
+
+function validTimeZoneValue(value) {
+  const zone = String(value || '').trim();
+  if (!zone) return false;
+  try {
+    Intl.DateTimeFormat('en', { timeZone: zone });
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+function normalizeImportedProfile(raw, index, context) {
+  const errors = [];
+  const warnings = [];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { label: 'عنصر ' + (index + 1), errors: ['ليس كائن بروفايل'], warnings, draft: null };
+  }
+  const src = Object.assign({}, raw);
+  if (raw.proxy && typeof raw.proxy === 'object' && !Array.isArray(raw.proxy)) {
+    // Tolerate a nested { proxy: { type, ... } } shape from other tools.
+    if (raw.proxy.type === 'direct') src.proxyId = 'direct';
+    else if (raw.proxy.type === 'account') src.proxyId = raw.proxy.proxyId || raw.proxy.id;
+    else {
+      src.proxyId = 'manual';
+      src.protocol = raw.proxy.protocol;
+      src.host = raw.proxy.host;
+      src.port = raw.proxy.port;
+      if (raw.proxy.username) src.username = raw.proxy.username;
+    }
+    if ('password' in raw.proxy) context.passwordsStripped += 1;
+  }
+  if ('password' in src) context.passwordsStripped += 1;
+
+  let name = typeof src.name === 'string' ? src.name.trim() : '';
+  if (!name) errors.push('بلا اسم');
+  if (name.length > 80) {
+    name = name.slice(0, 80);
+    warnings.push('قُصّ الاسم إلى 80 حرفًا');
+  }
+  const label = name || 'عنصر ' + (index + 1);
+  if (name && context.existingNames.has(name.toLowerCase())) {
+    warnings.push('اسم مكرر لبروفايل موجود (سيُنشأ بروفايل جديد رغم ذلك)');
+  }
+
+  const enums = {
+    networkType: ['cellular', 'wifi', 'auto'],
+    webrtcMode: ['proxy', 'public', 'disabled'],
+    languageMode: ['auto', 'custom'],
+    timeZoneMode: ['auto', 'custom'],
+    locationMode: ['auto', 'custom', 'off'],
+  };
+  const defaults = {
+    networkType: 'cellular', webrtcMode: 'proxy', languageMode: 'auto',
+    timeZoneMode: 'auto', locationMode: 'auto',
+  };
+  const picked = {};
+  Object.keys(enums).forEach((key) => {
+    if (src[key] === undefined || src[key] === '') picked[key] = defaults[key];
+    else if (enums[key].includes(src[key])) picked[key] = src[key];
+    else {
+      picked[key] = defaults[key];
+      warnings.push('قيمة ' + key + ' غير معروفة؛ استُخدم الافتراضي');
+    }
+  });
+
+  let preset = typeof src.windowsPresetId === 'string' && src.windowsPresetId
+    ? src.windowsPresetId
+    : 'auto';
+  if (preset !== 'auto' && !context.presetIds.has(preset)) {
+    warnings.push('preset بصمة غير معروف (' + preset + ')؛ استُخدم التلقائي');
+    preset = 'auto';
+  }
+
+  const language = typeof src.language === 'string' ? src.language.trim() : '';
+  if (picked.languageMode === 'custom' && !validLanguageValue(language)) {
+    errors.push('رمز لغة مخصص غير صالح');
+  }
+  const timeZone = typeof src.timeZone === 'string' ? src.timeZone.trim() : '';
+  if (picked.timeZoneMode === 'custom' && !validTimeZoneValue(timeZone)) {
+    errors.push('منطقة زمنية مخصصة غير صالحة');
+  }
+  const latitude = src.latitude === undefined || src.latitude === null ? '' : String(src.latitude);
+  const longitude = src.longitude === undefined || src.longitude === null ? '' : String(src.longitude);
+  if (picked.locationMode === 'custom') {
+    const lat = Number(latitude);
+    const lng = Number(longitude);
+    if (latitude === '' || !(lat >= -90 && lat <= 90)) errors.push('خط عرض غير صالح');
+    if (longitude === '' || !(lng >= -180 && lng <= 180)) errors.push('خط طول غير صالح');
+  }
+
+  let tags = [];
+  if (Array.isArray(src.tags)) tags = src.tags.filter((tag) => typeof tag === 'string');
+  else if (typeof src.tags === 'string') tags = src.tags.split(/[,،]/);
+  tags = tags.map((tag) => tag.trim()).filter(Boolean).slice(0, 30);
+
+  const draft = {
+    name,
+    groupName: typeof src.groupName === 'string' ? src.groupName.trim().slice(0, 60) : '',
+    tags,
+    notes: typeof src.notes === 'string' ? src.notes.trim().slice(0, 2000) : '',
+    highProtectionNoIsolation: Boolean(src.highProtectionNoIsolation),
+    windowsPresetId: preset,
+    presetChanged: false,
+    regenerateWindows: false,
+    networkType: picked.networkType,
+    webrtcMode: picked.webrtcMode,
+    languageMode: picked.languageMode,
+    language,
+    timeZoneMode: picked.timeZoneMode,
+    timeZone,
+    locationMode: picked.locationMode,
+    latitude,
+    longitude,
+    detected: null,
+  };
+
+  const proxyId = typeof src.proxyId === 'string' && src.proxyId
+    ? src.proxyId
+    : (src.host ? 'manual' : 'direct');
+  if (proxyId === 'direct') {
+    draft.proxyId = 'direct';
+    context.directCount += 1;
+  } else if (proxyId === 'manual') {
+    draft.proxyId = 'manual';
+    draft.protocol = src.protocol === 'http' ? 'http' : 'socks5';
+    if (src.protocol && src.protocol !== 'http' && src.protocol !== 'socks5') {
+      errors.push('بروتوكول بروكسي غير مدعوم: ' + src.protocol);
+    }
+    draft.host = typeof src.host === 'string' ? src.host.trim() : '';
+    draft.port = Number(src.port) || 0;
+    if (!draft.host) errors.push('بروكسي يدوي بلا عنوان');
+    if (!(draft.port >= 1 && draft.port <= 65535)) errors.push('منفذ بروكسي غير صالح');
+    if (typeof src.username === 'string' && src.username) draft.username = src.username;
+    // Same shape the editor sends for a new manual profile: no password.
+    draft.password = '';
+    draft.clearPassword = false;
+    context.manualCount += 1;
+  } else if (context.accountProxyIds.has(proxyId)) {
+    draft.proxyId = proxyId;
+  } else {
+    errors.push('بروكسي حساب غير موجود في قائمتك الحالية؛ حدّث البروكسيات أو عدّل الملف');
+  }
+
+  return { label, errors, warnings, draft: errors.length ? null : draft };
+}
+
+async function createImportedProfiles(valid) {
+  importBusy = true;
+  renderHome();
+  const succeeded = [];
+  const failed = [];
+  let lastState = null;
+  for (const item of valid) {
+    try {
+      const result = await window.kun.portal.saveProfile(item.draft);
+      lastState = result.state;
+      succeeded.push(item.label);
+    } catch (error) {
+      failed.push('«' + item.label + '»: ' + error.message);
+    }
+    showToast('جارٍ الاستيراد… ' + (succeeded.length + failed.length) + ' من ' + valid.length);
+  }
+  importBusy = false;
+  if (lastState) render(lastState);
+  else renderHome();
+  showModal('نتيجة الاستيراد', [
+    'نجح إنشاء ' + succeeded.length + ' وفشل ' + failed.length + ' من ' + valid.length + ' بروفايل.',
+    succeeded.length ? 'أُنشئ: ' + succeeded.join('، ') : '',
+    ...failed,
+    'تذكير: البروفايلات ذات البروكسي اليدوي أُنشئت دون كلمة مرور؛ أضفها من تعديل البروفايل إن كان البروكسي يتطلبها، قبل فتحه.',
+  ].filter(Boolean), [{ label: 'حسنًا', primary: true }]);
+}
+
+async function handleImportFile(file) {
+  if (!file || importBusy || globalBusy || !state || !state.signedIn) return;
+  let parsed;
+  try {
+    parsed = JSON.parse(await file.text());
+  } catch (error) {
+    showModal('تعذّر قراءة الملف', [
+      'الملف ليس JSON صالحًا. صدّر قائمة من privA أو تأكد من بنية الملف ثم حاول مجددًا.',
+    ], [{ label: 'حسنًا', primary: true }]);
+    return;
+  }
+  const list = Array.isArray(parsed)
+    ? parsed
+    : (parsed && Array.isArray(parsed.profiles) ? parsed.profiles : null);
+  if (!list) {
+    showModal('بنية ملف غير مدعومة', [
+      'يُتوقع ملف تصدير privA (كائن فيه profiles) أو مصفوفة بروفايلات مباشرة.',
+    ], [{ label: 'حسنًا', primary: true }]);
+    return;
+  }
+  if (!list.length) {
+    showToast('الملف لا يحتوي أي بروفايل.');
+    return;
+  }
+  if (list.length > 200) {
+    showModal('ملف كبير جدًا', [
+      'يحتوي الملف ' + list.length + ' بروفايل؛ الحد الآمن للاستيراد دفعة واحدة هو 200. قسّم الملف وحاول مجددًا.',
+    ], [{ label: 'حسنًا', primary: true }]);
+    return;
+  }
+  const context = {
+    accountProxyIds: new Set((state.accountProxies || [])
+      .filter((proxy) => String(proxy.status).toLowerCase() === 'active')
+      .map((proxy) => proxy.id)),
+    presetIds: new Set((state.windowsPresets || []).map((preset) => preset.id)),
+    existingNames: new Set((state.profiles || []).map((p) => String(p.name || '').toLowerCase())),
+    passwordsStripped: 0,
+    directCount: 0,
+    manualCount: 0,
+  };
+  const results = list.map((raw, index) => normalizeImportedProfile(raw, index, context));
+  const valid = results.filter((result) => !result.errors.length);
+  const invalid = results.filter((result) => result.errors.length);
+  const warningLines = results
+    .flatMap((result) => result.warnings.map((warning) => '«' + result.label + '»: ' + warning))
+    .slice(0, 8);
+  showModal('استيراد بروفايلات من JSON', [
+    'وُجد ' + list.length + ' بروفايل: ' + valid.length + ' صالح للإنشاء و' +
+      invalid.length + ' غير صالح سيُتخطى. لن يُنشأ شيء قبل تأكيدك.',
+    context.passwordsStripped
+      ? 'تحذير: وُجدت ' + context.passwordsStripped + ' كلمة مرور في الملف؛ ستُتجاهل كلها ولن تُحفظ أو تُرسل.'
+      : 'لا كلمات مرور في هذا الاستيراد؛ البروفايلات اليدوية ستُنشأ دون كلمة مرور.',
+    context.directCount
+      ? 'تنبيه: ' + context.directCount + ' بروفايل باتصال مباشر (IP جهازك ظاهر للمواقع).'
+      : '',
+    ...invalid.slice(0, 8).map((result) =>
+      'غير صالح «' + result.label + '»: ' + result.errors.join('؛ ')),
+    invalid.length > 8 ? '…و' + (invalid.length - 8) + ' غير صالح آخر.' : '',
+    ...warningLines,
+    valid.length
+      ? 'سيُنشأ كل بروفايل على حدة عبر نفس مسار حفظ المحرر (مع مزامنته)، وستصلك نتيجة كل واحد نجاحًا أو فشلًا.'
+      : '',
+  ].filter(Boolean), [
+    { label: 'إلغاء' },
+    valid.length
+      ? {
+        label: 'إنشاء ' + valid.length + ' بروفايل الآن',
+        primary: true,
+        onClick: () => createImportedProfiles(valid),
+      }
+      : { label: 'لا شيء صالح للإنشاء', primary: true },
+  ]);
+}
+
 /* Editor */
 function setProxySource(source) {
   proxySource = source;
@@ -713,6 +1196,7 @@ function setProxySource(source) {
     $('f-location-mode').value = 'off';
     syncConditionalFields();
   }
+  updateEditorReadiness();
 }
 
 function syncConditionalFields() {
@@ -724,6 +1208,7 @@ function syncConditionalFields() {
     public: 'يمرر WebRTC بمرشّحات عامة فقط دون IP محلي؛ مناسب مع VPN أو بروكسي يدعم UDP. يحتاج عنوان خروج موثّقًا من فحص البروكسي.',
     proxy: 'يبقى WebRTC مفعّلًا مع حصر UDP بمسار البروكسي وحجب الـ IP الحقيقي.',
   }[$('f-webrtc').value] || '';
+  updateEditorReadiness();
 }
 
 /**
@@ -774,16 +1259,177 @@ function renderProbeResult(geo, options) {
     box.append(el('p', 'hint', 'هذه بيانات آخر فحص/فتح ناجح؛ اضغط «فحص البروكسي» للتأكد من الخروج الحالي قبل الحفظ.'));
   }
   box.classList.toggle('hidden', !fields.length && geo.verifiedViaProxy !== true);
+  updateEditorReadiness();
 }
 
 function clearProbeResult() {
   detected = null;
   renderProbeResult(null);
   $('probe-error').classList.add('hidden');
+  updateEditorReadiness();
+}
+
+
+/* Editor readiness summary + immediate visual field validation.
+ * This layer never replaces editorValidationError()/main-process checks;
+ * it only mirrors them live so mistakes are visible before saving. */
+const FIELD_DEFS = {
+  name: ['f-name', 'msg-name'],
+  host: ['f-host', 'msg-host'],
+  port: ['f-port', 'msg-port'],
+  accountProxy: ['f-account-proxy', 'msg-account-proxy'],
+  language: ['f-language', 'msg-language'],
+  timezone: ['f-timezone', 'msg-timezone'],
+  latitude: ['f-latitude', 'msg-latitude'],
+  longitude: ['f-longitude', 'msg-longitude'],
+};
+
+function fieldError(key) {
+  switch (key) {
+    case 'name':
+      return $('f-name').value.trim() ? '' : 'اكتب اسمًا للبروفايل.';
+    case 'host':
+      return proxySource !== 'manual' || $('f-host').value.trim()
+        ? '' : 'أدخل عنوان البروكسي أو اختر الاتصال المباشر.';
+    case 'port': {
+      if (proxySource !== 'manual') return '';
+      const port = Number($('f-port').value);
+      return port >= 1 && port <= 65535 ? '' : 'منفذ صالح بين 1 و65535.';
+    }
+    case 'accountProxy':
+      return proxySource !== 'account' || $('f-account-proxy').value
+        ? '' : 'اختر بروكسيًا من حسابك.';
+    case 'language':
+      return $('f-language-mode').value !== 'custom' || validLanguageValue($('f-language').value)
+        ? '' : 'رمز لغة مثل ar-SA أو en-CA,en-US.';
+    case 'timezone':
+      return $('f-timezone-mode').value !== 'custom' || validTimeZoneValue($('f-timezone').value)
+        ? '' : 'منطقة IANA مثل Europe/Berlin.';
+    case 'latitude': {
+      if ($('f-location-mode').value !== 'custom') return '';
+      const value = $('f-latitude').value.trim();
+      return value !== '' && Number(value) >= -90 && Number(value) <= 90
+        ? '' : 'خط عرض بين ‎-90 و90.';
+    }
+    case 'longitude': {
+      if ($('f-location-mode').value !== 'custom') return '';
+      const value = $('f-longitude').value.trim();
+      return value !== '' && Number(value) >= -180 && Number(value) <= 180
+        ? '' : 'خط طول بين ‎-180 و180.';
+    }
+    default:
+      return '';
+  }
+}
+
+function updateFieldVisuals() {
+  Object.keys(FIELD_DEFS).forEach((key) => {
+    const input = $(FIELD_DEFS[key][0]);
+    const msg = $(FIELD_DEFS[key][1]);
+    if (!input || !msg) return;
+    const error = fieldError(key);
+    const show = Boolean(error && editorTouched.has(key));
+    input.classList.toggle('invalid', show);
+    input.setAttribute('aria-invalid', show ? 'true' : 'false');
+    msg.textContent = show ? error : '';
+    msg.classList.toggle('hidden', !show);
+  });
+}
+
+function setReadyItem(id, status, text) {
+  const item = $(id);
+  if (!item) return;
+  item.dataset.status = status;
+  const strong = item.querySelector('strong');
+  if (strong) strong.textContent = text;
+}
+
+function updateEditorReadiness() {
+  if ($('editor-view').classList.contains('hidden')) return;
+  updateFieldVisuals();
+  let missing = 0;
+  let warnings = 0;
+  if (!$('f-name').value.trim()) missing += 1;
+
+  if (proxySource === 'direct') {
+    warnings += 1;
+    setReadyItem('ready-proxy', 'warn', 'مباشر — IP جهازك ظاهر');
+  } else if (proxySource === 'manual') {
+    if (fieldError('host') || fieldError('port')) {
+      missing += 1;
+      setReadyItem('ready-proxy', 'bad', 'أكمل عنوان البروكسي والمنفذ');
+    } else if (detected) {
+      setReadyItem('ready-proxy', 'ok',
+        'تم فحصه · ' + [detected.country, detected.ip].filter(Boolean).join(' · '));
+    } else {
+      setReadyItem('ready-proxy', 'ok',
+        $('f-protocol').value.toUpperCase() + ' ' + $('f-host').value.trim() + ':' + $('f-port').value);
+    }
+  } else if (fieldError('accountProxy')) {
+    missing += 1;
+    setReadyItem('ready-proxy', 'bad', 'اختر بروكسيًا من حسابك');
+  } else {
+    const select = $('f-account-proxy');
+    const option = select.options[select.selectedIndex];
+    setReadyItem('ready-proxy', 'ok', option ? option.textContent : 'من حسابك');
+  }
+
+  if ($('f-no-isolation').checked) {
+    warnings += 1;
+    setReadyItem('ready-fingerprint', 'warn', 'حماية عالية بدون عزل — قيم جهازك الحقيقية');
+  } else if (regeneratePending) {
+    warnings += 1;
+    setReadyItem('ready-fingerprint', 'warn', 'ستُولّد بصمة سطح مكتب جديدة عند الحفظ');
+  } else {
+    const preset = $('f-windows-preset');
+    const option = preset.options[preset.selectedIndex];
+    setReadyItem('ready-fingerprint', 'ok',
+      (editingId ? 'معزولة ومقفلة · ' : 'ستُولّد وتُقفل · ') + (option ? option.textContent : 'تلقائي'));
+  }
+
+  if ($('f-language-mode').value === 'custom') {
+    if (fieldError('language')) {
+      missing += 1;
+      setReadyItem('ready-language', 'bad', 'رمز لغة غير صالح');
+    } else {
+      setReadyItem('ready-language', 'ok', $('f-language').value.trim());
+    }
+  } else {
+    setReadyItem('ready-language', 'ok',
+      proxySource === 'direct' ? 'en-US (اتصال مباشر)' : 'تلقائية حسب بلد خروج البروكسي');
+  }
+
+  const locationLabel = {
+    auto: 'موقع تلقائي عبر IP', custom: 'موقع مخصص', off: 'الموقع مغلق',
+  }[$('f-location-mode').value] || '';
+  if (fieldError('timezone') || fieldError('latitude') || fieldError('longitude')) {
+    missing += 1;
+    setReadyItem('ready-region', 'bad', 'أصلح المنطقة الزمنية أو الإحداثيات');
+  } else {
+    const zone = $('f-timezone-mode').value === 'custom'
+      ? $('f-timezone').value.trim()
+      : (proxySource === 'direct' ? 'UTC (اتصال مباشر)' : 'منطقة تلقائية حسب البروكسي');
+    setReadyItem('ready-region', 'ok', zone + ' · ' + locationLabel);
+  }
+
+  const overall = $('ready-overall');
+  const summary = $('editor-save-summary');
+  if (missing) {
+    overall.dataset.status = 'bad';
+    overall.textContent = 'ينقص ' + missing + ' عنصر أساسي';
+    summary.textContent = 'ينقص ' + missing + ' عنصر أساسي قبل الحفظ';
+  } else {
+    overall.dataset.status = warnings ? 'warn' : 'ok';
+    overall.textContent = warnings
+      ? 'جاهز للحفظ · ' + warnings + ' تنبيه أعلاه'
+      : 'جاهز للحفظ والمزامنة';
+    summary.textContent = overall.textContent;
+  }
 }
 
 function openEditor(profile) {
   editingId = profile ? profile.id : '';
+  editorTouched.clear();
   regeneratePending = false;
   detected = null;
   clearPasswordPending = false;
@@ -890,11 +1536,13 @@ function openEditor(profile) {
   syncConditionalFields();
   $('home-view').classList.add('hidden');
   $('editor-view').classList.remove('hidden');
+  updateEditorReadiness();
   $('f-name').focus();
 }
 
 function closeEditor() {
   editingId = null;
+  editorTouched.clear();
   $('editor-view').classList.add('hidden');
   $('home-view').classList.remove('hidden');
   renderHome();
@@ -958,10 +1606,14 @@ function editorValidationError(requireName) {
 async function saveEditor() {
   const errorBox = $('editor-error');
   errorBox.classList.add('hidden');
+  Object.keys(FIELD_DEFS).forEach((key) => editorTouched.add(key));
+  updateEditorReadiness();
   const validation = editorValidationError(true);
   if (validation) {
     errorBox.textContent = validation;
     errorBox.classList.remove('hidden');
+    const firstBad = Object.keys(FIELD_DEFS).find((key) => fieldError(key));
+    if (firstBad) $(FIELD_DEFS[firstBad][0]).focus();
     return;
   }
   setBusy(true);
@@ -983,6 +1635,8 @@ async function saveEditor() {
 async function checkProxy() {
   const errorBox = $('probe-error');
   errorBox.classList.add('hidden');
+  ['host', 'port', 'accountProxy'].forEach((key) => editorTouched.add(key));
+  updateEditorReadiness();
   const validation = proxySource === 'manual' || proxySource === 'account'
     ? editorValidationError(false)
     : '';
@@ -1062,41 +1716,35 @@ async function submitAuth() {
 
 /* Wiring */
 function wire() {
-  // Dynamically added editor controls (portal.html is out of scope here):
-  // explicit clear-password / clear-username buttons and the unavailable
-  // account-proxy warning.
-  const passwordHint = $('password-hint');
-  if (passwordHint && !$('btn-clear-password')) {
-    const clearPasswordBtn = el('button', 'ghost-btn hidden', 'مسح كلمة المرور المحفوظة');
-    clearPasswordBtn.type = 'button';
-    clearPasswordBtn.id = 'btn-clear-password';
-    clearPasswordBtn.addEventListener('click', () => {
-      clearPasswordPending = true;
-      $('f-password').value = '';
-      $('password-hint').textContent = 'ستُمسح كلمة المرور المحفوظة عند الحفظ؛ اكتب كلمة جديدة للإلغاء.';
-      clearPasswordBtn.classList.add('hidden');
-      clearProbeResult();
+  // Explicit clear-password / clear-username buttons (in portal.html).
+  applyTablePrefs();
+  const clearPasswordBtn = $('btn-clear-password');
+  clearPasswordBtn.addEventListener('click', () => {
+    clearPasswordPending = true;
+    $('f-password').value = '';
+    $('password-hint').textContent = 'ستُمسح كلمة المرور المحفوظة عند الحفظ؛ اكتب كلمة جديدة للإلغاء.';
+    clearPasswordBtn.classList.add('hidden');
+    clearProbeResult();
+  });
+  const clearUsernameBtn = $('btn-clear-username');
+  clearUsernameBtn.addEventListener('click', () => {
+    clearUsernamePending = true;
+    usernameDirty = false;
+    $('f-username').value = '';
+    $('f-username').placeholder = 'سيُمسح عند الحفظ';
+    clearUsernameBtn.classList.add('hidden');
+    clearProbeResult();
+  });
+  // Live readiness: any editor input/change refreshes the summary, and
+  // marks known fields touched so their inline message can appear.
+  ['input', 'change'].forEach((type) => {
+    $('editor-view').addEventListener(type, (event) => {
+      const key = Object.keys(FIELD_DEFS)
+        .find((name) => FIELD_DEFS[name][0] === event.target.id);
+      if (key) editorTouched.add(key);
+      updateEditorReadiness();
     });
-    passwordHint.after(clearPasswordBtn);
-    const clearUsernameBtn = el('button', 'ghost-btn hidden', 'مسح اسم المستخدم المحفوظ');
-    clearUsernameBtn.type = 'button';
-    clearUsernameBtn.id = 'btn-clear-username';
-    clearUsernameBtn.addEventListener('click', () => {
-      clearUsernamePending = true;
-      usernameDirty = false;
-      $('f-username').value = '';
-      $('f-username').placeholder = 'سيُمسح عند الحفظ';
-      clearUsernameBtn.classList.add('hidden');
-      clearProbeResult();
-    });
-    clearPasswordBtn.after(clearUsernameBtn);
-  }
-  const accountSelect = $('f-account-proxy');
-  if (accountSelect && !$('account-proxy-warning')) {
-    const warning = el('p', 'warning hidden', '');
-    warning.id = 'account-proxy-warning';
-    accountSelect.after(warning);
-  }
+  });
   $('f-username').addEventListener('input', () => {
     usernameDirty = true;
     clearUsernamePending = false;
@@ -1115,7 +1763,7 @@ function wire() {
     ], [
       {
         label: 'إلغاء وإعادة الاختيار السابق',
-        onClick: () => { select.value = editingPresetOriginal; },
+        onClick: () => { select.value = editingPresetOriginal; updateEditorReadiness(); },
       },
       {
         label: 'نعم، ولّد بصمة جديدة بالـ preset المختار',
@@ -1123,6 +1771,7 @@ function wire() {
         onClick: () => {
           regeneratePending = true;
           $('regenerate-pending').classList.remove('hidden');
+          updateEditorReadiness();
         },
       },
     ]);
@@ -1149,11 +1798,64 @@ function wire() {
   $('home-theme').addEventListener('change', themeChanged);
 
   $('btn-create').addEventListener('click', () => openEditor(null));
+  $('btn-clear-filters').addEventListener('click', clearFilters);
+  document.querySelectorAll('.sort-btn').forEach((button) => {
+    button.addEventListener('click', () => {
+      const key = button.dataset.sort;
+      if (sortKey === key) sortDir = -sortDir;
+      else {
+        sortKey = key;
+        sortDir = key === 'lastOpen' ? -1 : 1; // most recent first
+      }
+      storageSet('priva.sort', JSON.stringify({ key: sortKey, dir: sortDir }));
+      renderHome();
+    });
+  });
+  [['density-comfortable', 'comfortable'], ['density-compact', 'compact']]
+    .forEach(([id, value]) => {
+      $(id).addEventListener('click', () => {
+        density = value;
+        storageSet('priva.density', density);
+        applyTablePrefs();
+      });
+    });
+  const columnsMenu = $('columns-menu');
+  const closeColumnsMenu = () => {
+    columnsMenu.classList.add('hidden');
+    $('btn-columns').setAttribute('aria-expanded', 'false');
+  };
+  $('btn-columns').addEventListener('click', () => {
+    const opening = columnsMenu.classList.contains('hidden');
+    columnsMenu.classList.toggle('hidden', !opening);
+    $('btn-columns').setAttribute('aria-expanded', String(opening));
+  });
+  document.addEventListener('click', (event) => {
+    if (!columnsMenu.classList.contains('hidden') &&
+        !event.target.closest('.columns-menu-wrap')) {
+      closeColumnsMenu();
+    }
+  });
+  document.querySelectorAll('[data-column-toggle]').forEach((checkbox) => {
+    checkbox.addEventListener('change', () => {
+      if (checkbox.checked) hiddenColumns.delete(checkbox.dataset.columnToggle);
+      else hiddenColumns.add(checkbox.dataset.columnToggle);
+      storageSet('priva.hiddenColumns', JSON.stringify(Array.from(hiddenColumns)));
+      applyTablePrefs();
+    });
+  });
+  $('btn-export').addEventListener('click', () => exportProfiles(state.profiles || []));
+  $('btn-import').addEventListener('click', () => $('import-file').click());
+  $('import-file').addEventListener('change', (event) => {
+    const file = event.target.files && event.target.files[0];
+    event.target.value = ''; // allow re-importing the same file
+    handleImportFile(file);
+  });
   $('search').addEventListener('input', renderHome);
   $('filter-group').addEventListener('change', renderHome);
   $('filter-tag').addEventListener('change', renderHome);
   $('filter-status').addEventListener('change', renderHome);
   $('select-all').addEventListener('change', (event) => {
+    lastCheckedId = null;
     const visible = filteredProfiles(state.profiles || []);
     if (event.target.checked) visible.forEach((profile) => selectedIds.add(profile.id));
     else visible.forEach((profile) => selectedIds.delete(profile.id));
@@ -1163,7 +1865,11 @@ function wire() {
   $('btn-bulk-close').addEventListener('click', bulkClose);
   $('btn-bulk-clear').addEventListener('click', () => {
     selectedIds.clear();
+    lastCheckedId = null;
     renderHome();
+  });
+  $('btn-bulk-export').addEventListener('click', () => {
+    exportProfiles((state.profiles || []).filter((profile) => selectedIds.has(profile.id)));
   });
   $('btn-sync-all').addEventListener('click', async () => {
     setBusy(true);
@@ -1242,6 +1948,7 @@ function wire() {
         onClick: () => {
           regeneratePending = true;
           $('regenerate-pending').classList.remove('hidden');
+          updateEditorReadiness();
         },
       },
     ]);
@@ -1253,8 +1960,42 @@ function wire() {
   $('modal-backdrop').addEventListener('click', (event) => {
     if (event.target === $('modal-backdrop')) $('modal-backdrop').classList.add('hidden');
   });
+  $('modal-close').addEventListener('click', () => {
+    $('modal-backdrop').classList.add('hidden');
+  });
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') $('modal-backdrop').classList.add('hidden');
+    const modalOpen = !$('modal-backdrop').classList.contains('hidden');
+    const homeOpen = Boolean(state && state.signedIn &&
+      !$('home-view').classList.contains('hidden'));
+    const modifier = (event.ctrlKey || event.metaKey) && !event.altKey;
+    const code = event.code || '';
+    const key = String(event.key || '').toLowerCase();
+    if (modifier && (code === 'KeyK' || key === 'k')) {
+      if (homeOpen) {
+        event.preventDefault();
+        $('search').focus();
+        $('search').select();
+      }
+      return;
+    }
+    if (modifier && (code === 'KeyN' || key === 'n')) {
+      if (homeOpen && !modalOpen && !globalBusy && !importBusy) {
+        event.preventDefault();
+        openEditor(null);
+      }
+      return;
+    }
+    if (event.key === 'Escape') {
+      if (modalOpen) {
+        $('modal-backdrop').classList.add('hidden');
+      } else if (!$('columns-menu').classList.contains('hidden')) {
+        $('columns-menu').classList.add('hidden');
+        $('btn-columns').setAttribute('aria-expanded', 'false');
+      } else if (homeOpen && ($('search').value || $('filter-group').value ||
+          $('filter-tag').value || $('filter-status').value)) {
+        clearFilters();
+      }
+    }
   });
 
   window.kun.portal.onState((next) => {
@@ -1273,4 +2014,7 @@ function wire() {
 }
 
 wire();
-window.kun.portal.getState().then(render).catch((error) => showToast(error.message));
+window.kun.portal.getState().then(render).catch((error) => {
+  $('loading-text').textContent = 'تعذّر تحميل privA: ' + error.message;
+  showToast(error.message);
+});

@@ -509,9 +509,13 @@ test('executed injection: prototypes, UA-CH hints, geometry, gpu, fonts, voices'
     fontLoaded: document.fonts.check('12px "My Web Font"'),
     voices: speechSynthesis.getVoices().map(v => v.name + '|' + v.lang),
   })`, sandbox);
-  assert.equal(out.innerWidth, 2560);
-  assert.ok(out.innerHeight < out.availHeight && out.availHeight < out.screenHeight);
-  assert.equal(out.outerHeight, out.availHeight);
+  // inner/outer stay native: the CDP viewport follows the real window, so
+  // layout/scrolling/media queries match what the user sees. Only the
+  // claimed panel (screen/avail) comes from the fingerprint.
+  assert.equal(out.innerWidth, 800);
+  assert.equal(out.innerHeight, 600);
+  assert.equal(out.outerWidth, 800);
+  assert.ok(out.availHeight < out.screenHeight);
   assert.equal(out.uaDataProto, true);
   const expectedBrands = fingerprint.userAgentClientHints({
     chromeVersion: CHROME, os: 'Windows 11', platform: 'Windows',

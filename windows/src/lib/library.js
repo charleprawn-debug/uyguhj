@@ -195,6 +195,19 @@ function asNonNegativeInt(value) {
   return Math.max(0, n);
 }
 
+/** Per-origin zoom levels (desktop): bounded, http(s) origins only. */
+function sanitizeZoomByOrigin(value) {
+  const out = {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
+  for (const [origin, level] of Object.entries(value).slice(0, 200)) {
+    if (!/^https?:\/\/[^/\s@]+$/.test(origin)) continue;
+    const n = Number(level);
+    if (!Number.isFinite(n) || n === 0) continue;
+    out[origin] = Math.max(-3, Math.min(5, Math.round(n * 2) / 2));
+  }
+  return out;
+}
+
 /**
  * Encodes a library to the version-1 JSON string. Like the Kotlin codec,
  * oversized bookmark/history lists are an error (not silently truncated),
@@ -215,6 +228,10 @@ function encodeLibrary(profileId, lib) {
     profile: profileKey(profileId),
     bookmarks: pages(state.bookmarks).slice(0, LIMITS.bookmarks),
     history: pages(state.history).slice(0, LIMITS.history),
+    // Codec v1 is a fixed-field Android-compatible format: desktop-only
+    // extras (pinned tabs, per-origin zoom) are local preferences kept in
+    // the local library object by normalizeLibrary and deliberately never
+    // encoded here, so sync can neither break Android nor lose them.
     tabs: asArray(state.tabs)
       .slice(0, LIMITS.tabs)
       .map((tab) => ({ url: asString(tab && tab.url), title: asString(tab && tab.title) })),
@@ -298,7 +315,9 @@ function decodeLibrary(profileId, raw) {
       const url = asString(row.url);
       // Unknown/private records are never restored, even from edited state.
       if (row.private === true || !(safePage(url) || url === 'about:blank')) return [];
-      return [{ url, title: asString(row.title).slice(0, 300) }];
+      const entry = { url, title: asString(row.title).slice(0, 300) };
+      if (row.pinned === true) entry.pinned = true;
+      return [entry];
     });
 
   const seenUris = new Set();
@@ -332,6 +351,7 @@ function decodeLibrary(profileId, raw) {
     rememberHistory: root.rememberHistory !== false,
     downloads,
     desktopMode: root.desktopMode === true,
+    zoomByOrigin: sanitizeZoomByOrigin(root.zoomByOrigin),
   };
 }
 
@@ -344,4 +364,5 @@ module.exports = {
   webAddress,
   sanitizeFileName,
   safePage,
+  sanitizeZoomByOrigin,
 };

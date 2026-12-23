@@ -16,3 +16,4 @@ require('./linuxPlatform.test.js');
 require('./openTimeout.test.js');
 require('./browserFixes.test.js');
 require('./protectionFixes.test.js');
+require('./professionalDesktop.test.js');

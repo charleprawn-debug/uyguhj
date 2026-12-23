@@ -32,7 +32,8 @@
           "Categories": "Network;WebBrowser;",
           "Comment": "Isolated per-profile browsing with proxy, fingerprint and E2E cloud sync",
           "Name": "privA",
-          "StartupWMClass": "privA"
+          "StartupWMClass": "privA",
+          "MimeType": "x-scheme-handler/http;x-scheme-handler/https;text/html;"
         }
       },
       "executableName": "privA",
@@ -53,10 +54,15 @@
           "target": "deb"
         }
       ],
-      "syncDesktopName": true
+      "syncDesktopName": true,
+      "mimeTypes": [
+        "x-scheme-handler/http",
+        "x-scheme-handler/https",
+        "text/html"
+      ]
     },
     "nsis": {
-      "allowElevation": true,
+      "allowElevation": false,
       "allowToChangeInstallationDirectory": true,
       "artifactName": "privA-${version}-win-${arch}-Setup.${ext}",
       "createDesktopShortcut": true,
@@ -86,7 +92,8 @@
           "target": "portable"
         }
       ]
-    }
+    },
+    "copyright": "Copyright © 2026 privA"
   },
   "description": "privA — isolated per-profile browsing with proxy, fingerprint and E2E cloud sync",
   "devDependencies": {
@@ -115,7 +122,8 @@
     "predist:portable": "node scripts/prepare-icon.js",
     "prepack": "node scripts/prepare-icon.js"
   },
-  "version": "0.4.0",
+  "version": "0.5.0",
   "author": "uyguhj maintainers",
-  "desktopName": "privA.desktop"
+  "desktopName": "privA.desktop",
+  "license": "UNLICENSED"
 }
