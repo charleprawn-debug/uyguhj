@@ -714,7 +714,9 @@ internal class BrowserController(private var activity: BrowserActivity) {
         tab.restoreSessionState = ""
         if (state.isNotBlank() && !tab.privateMode) {
             val restored = runCatching {
-                tab.session.restoreState(GeckoSession.SessionState.fromString(state))
+                val sessionState = GeckoSession.SessionState.fromString(state)
+                    ?: error("invalid session state")
+                tab.session.restoreState(sessionState)
             }.isSuccess
             if (restored) return
         }
