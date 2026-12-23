@@ -176,6 +176,11 @@ internal class BrowserTab(
     var viewGeneration by mutableStateOf(0)
     var cancelPermission: (() -> Unit)? = null
     var restorePending = false
+    /** Popup session Gecko has not opened yet; we must never open it ourselves. */
+    var awaitingGeckoOpen by mutableStateOf(false)
+    var openerTabId: String? = null
+    var sessionState: String = ""
+    var restoreSessionState: String = ""
     var viewReady = false
     var pendingLoadUri: String? = null
 }
@@ -405,6 +410,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
         openImmediately: Boolean = true,
         selectImmediately: Boolean = true,
         restoreLazily: Boolean = false,
+        openerTabId: String? = null,
+        desktopModeOverride: Boolean? = null,
     ): BrowserTab? {
         val currentRuntime = runtime ?: return null
         if (!privacyReady || tabs.size >= 24 || profileId != activeProfileId) return null
@@ -424,7 +431,9 @@ internal class BrowserController(private var activity: BrowserActivity) {
         val session = GeckoSession(settingsBuilder.build())
         configureProfileEnvironment(session)
         val tab = BrowserTab(UUID.randomUUID().toString(), session, privateMode, profileId)
-        tab.desktopMode = library.desktopMode
+        tab.openerTabId = openerTabId
+        tab.awaitingGeckoOpen = !openImmediately && !restoreLazily
+        tab.desktopMode = desktopModeOverride ?: library.desktopMode
         if (tab.desktopMode) applyDesktopUserAgent(session, true)
         tab.uri = initialUri
         tab.restorePending = restoreLazily && initialUri.isNotBlank() && initialUri != "about:blank"
@@ -444,8 +453,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 if (tabs.any { it.id == tab.id }) closeTab(tab.id)
             }
 
-            override fun onCrash(session: GeckoSession) = markCrashed(tab)
-            override fun onKill(session: GeckoSession) = markCrashed(tab)
+            override fun onCrash(session: GeckoSession) = markCrashed(tab, killedBySystem = false)
+            override fun onKill(session: GeckoSession) = markCrashed(tab, killedBySystem = true)
 
             override fun onContextMenu(
                 session: GeckoSession,
@@ -454,7 +463,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 element: GeckoSession.ContentDelegate.ContextElement,
             ) {
                 if (!isLiveTab(tab) || tab.id != selectedTabId) return
-                val link = element.linkUri?.takeIf { BrowserPolicy.allowsNavigation(it) }
+                val link = element.linkUri?.takeIf { BrowserPolicy.allowsNavigation(it) || BrowserPolicy.classifyExternal(it) != null }
                 val src = element.srcUri?.takeIf { BrowserPolicy.allowsNavigation(it) }
                 if (link == null && src == null) return
                 contextMenu = BrowserContextMenu(link, src, element.type, element.title, element.altText, tab.privateMode)
@@ -476,14 +485,38 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 if (isLiveTab(tab) && connectionReady && BrowserPolicy.allowsNavigation(request.uri)) {
                     return GeckoResult.fromValue(AllowOrDeny.ALLOW)
                 }
-                if (request.isDirectNavigation) {
-                    tab.loading = false
-                    tab.errorTitle = "لم يُفتح الرابط"
-                    tab.errorHost = runCatching { Uri.parse(request.uri).host }.getOrNull()
-                    tab.errorMessage = "نوع الرابط غير مدعوم أو الاتصال غير جاهز بعد."
+                // External app links (market/intent/tel/mailto/geo): only a
+                // real user tap on the visible tab may leave the profile, and
+                // only after an explicit confirmation. Redirects and
+                // background tabs never launch another app.
+                val external = BrowserPolicy.classifyExternal(request.uri)
+                if (external != null && isLiveTab(tab) && connectionReady &&
+                    request.hasUserGesture && !request.isRedirect && tab.id == selectedTabId
+                ) {
+                    promptExternalLink(tab, external)
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+                if (request.hasUserGesture && tab.id == selectedTabId) {
+                    transientMessage = if (!connectionReady) {
+                        "الاتصال غير جاهز بعد؛ انتظر تهيئة الملف ثم حاول مجددًا."
+                    } else {
+                        "نوع الرابط غير مدعوم داخل المتصفح."
+                    }
                 }
                 return GeckoResult.fromValue(AllowOrDeny.DENY)
             }
+
+            override fun onSubframeLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest,
+            ): GeckoResult<AllowOrDeny> {
+                val uri = request.uri.lowercase(java.util.Locale.ROOT)
+                val allowed = BrowserPolicy.allowsNavigation(request.uri) ||
+                    uri.startsWith("about:srcdoc") || uri.startsWith("data:") ||
+                    uri.startsWith("blob:")
+                return GeckoResult.fromValue(if (allowed) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
+            }
+
             override fun onLocationChange(
                 session: GeckoSession,
                 url: String?,
@@ -491,7 +524,15 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 hasUserGesture: Boolean,
             ) {
                 if (!isLiveTab(tab)) return
-                tab.uri = url.orEmpty()
+                tab.awaitingGeckoOpen = false
+                val next = BrowserPolicy.sanitizeForStorage(url.orEmpty())
+                // A reopened/restoring session first reports about:blank;
+                // never let that erase the page the user was on.
+                val blankReport = next.isBlank() || next == "about:blank" || next.startsWith("about:blank#")
+                if (blankReport && (tab.restorePending || tab.crashed) &&
+                    BrowserPolicy.allowsNavigation(tab.uri) && tab.uri != "about:blank"
+                ) return
+                tab.uri = next
                 persistLibrary()
             }
 
@@ -537,21 +578,59 @@ internal class BrowserController(private var activity: BrowserActivity) {
             }
 
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
-                if (!isLiveTab(tab) || !connectionReady) return null
+                if (!isLiveTab(tab) || !connectionReady) {
+                    transientMessage = "تعذّر فتح نافذة جديدة قبل جاهزية الاتصال."
+                    return null
+                }
                 val safeUri = uri.ifBlank { "about:blank" }
-                if (!BrowserPolicy.allowsNavigation(safeUri)) return null
-                // Gecko opens and loads this session itself. Returning an open session
-                // throws AssertionError in GeckoSession and terminates the app.
-                val popupTab = createTab(tab.privateMode, tab.profileId, safeUri, openImmediately = false) ?: return null
+                if (!BrowserPolicy.allowsNavigation(safeUri)) {
+                    BrowserPolicy.classifyExternal(safeUri)?.let { promptExternalLink(tab, it) }
+                    return null
+                }
+                if (tabs.size >= BrowserLibrary.TAB_LIMIT) {
+                    transientMessage = "الحد الأقصى ${BrowserLibrary.TAB_LIMIT} تبويبًا. أغلق تبويبًا ثم حاول مجددًا."
+                    return null
+                }
+                // Gecko opens and loads this session itself, preserving
+                // window.opener for OAuth. Returning an open session throws
+                // in GeckoSession. Select the tab immediately; binding a
+                // GeckoView to a not-yet-open session is supported and does
+                // not open it, so the popup is visible the moment Gecko
+                // starts loading it instead of running unseen in background.
+                val popupTab = createTab(
+                    tab.privateMode, tab.profileId, safeUri,
+                    openImmediately = false,
+                    openerTabId = tab.id,
+                    desktopModeOverride = tab.desktopMode,
+                ) ?: return null
+                selectTab(popupTab.id)
+                persistLibrary()
                 return GeckoResult.fromValue(popupTab.session)
             }
         })
         session.setProgressDelegate(object : GeckoSession.ProgressDelegate {
+            override fun onSessionStateChange(
+                session: GeckoSession,
+                sessionState: GeckoSession.SessionState,
+            ) {
+                if (!isLiveTab(tab) || tab.privateMode) return
+                tab.sessionState = sessionState.toString()
+                    .take(BrowserLibrary.MAX_SESSION_STATE_CHARS)
+                persistLibrary()
+            }
+
             override fun onPageStart(session: GeckoSession, url: String) {
                 if (!isLiveTab(tab)) return
+                tab.awaitingGeckoOpen = false
                 tab.loading = true
                 tab.secureConnection = false
-                tab.uri = url
+                val next = BrowserPolicy.sanitizeForStorage(url)
+                val blankReport = next.isBlank() || next == "about:blank" || next.startsWith("about:blank#")
+                if (!(blankReport && (tab.restorePending || tab.crashed) &&
+                        BrowserPolicy.allowsNavigation(tab.uri) && tab.uri != "about:blank")
+                ) {
+                    tab.uri = next
+                }
                 tab.errorMessage = null
                 tab.errorTitle = null
                 tab.errorHost = null
@@ -600,9 +679,6 @@ internal class BrowserController(private var activity: BrowserActivity) {
             if (!restoreLazily && connectionReady && initialUri.isNotBlank() && initialUri != "about:blank") session.loadUri(initialUri)
         } else if (!restoreLazily) {
             tab.uri = initialUri
-            mainHandler.post {
-                if (tab in tabs && session.isOpen) selectTab(tab.id)
-            }
         }
         return tab
     }
@@ -613,16 +689,38 @@ internal class BrowserController(private var activity: BrowserActivity) {
         if (old?.id != id) old?.cancelPermission?.invoke()
         if (old?.id != id && old?.session?.isOpen == true) old.session.setActive(false)
         selectedTabId = id
+        if (next.awaitingGeckoOpen && !next.session.isOpen) {
+            // Gecko is opening this popup session itself; binding the view
+            // is fine, opening it ourselves would break window.opener.
+            persistLibrary()
+            return
+        }
+        val reopened = !next.session.isOpen
         if (!ensureSessionOpen(next)) {
             persistLibrary()
             return
         }
         if (next.session.isOpen) next.session.setActive(true)
-        if (next.restorePending && connectionReady) {
+        if ((next.restorePending || reopened) && connectionReady) {
             next.restorePending = false
-            loadWhenViewReady(next, next.uri)
+            restoreTabContent(next)
         }
         persistLibrary()
+    }
+
+    /** Restore a reopened tab where the user left it, not on the home page. */
+    private fun restoreTabContent(tab: BrowserTab) {
+        val state = tab.restoreSessionState.ifBlank { tab.sessionState }
+        tab.restoreSessionState = ""
+        if (state.isNotBlank() && !tab.privateMode) {
+            val restored = runCatching {
+                tab.session.restoreState(GeckoSession.SessionState.fromString(state))
+            }.isSuccess
+            if (restored) return
+        }
+        if (BrowserPolicy.allowsNavigation(tab.uri) && tab.uri != "about:blank") {
+            loadWhenViewReady(tab, tab.uri)
+        }
     }
 
     fun onTabViewReady(tab: BrowserTab) {
@@ -662,7 +760,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
         tabs.removeAt(index)
         runCatching { closing.session.close() }
         if (selectedTabId == id) {
-            val next = tabs.getOrNull((index - 1).coerceAtLeast(0)) ?: tabs.firstOrNull()
+            val next = tabs.firstOrNull { it.id == closing.openerTabId }
+                ?: tabs.getOrNull((index - 1).coerceAtLeast(0)) ?: tabs.firstOrNull()
             if (next == null) newTab() else selectTab(next.id)
         }
         persistLibrary()
@@ -694,7 +793,9 @@ internal class BrowserController(private var activity: BrowserActivity) {
         if (!ensureSessionOpen(tab)) return
         tab.errorMessage = null
         if (recovering) {
-            if (BrowserPolicy.allowsNavigation(tab.uri)) tab.session.loadUri(tab.uri)
+            tab.crashed = false
+            tab.restorePending = false
+            restoreTabContent(tab)
         } else tab.session.reload()
     }
     fun stop() { selectedTab?.takeIf { it.session.isOpen }?.session?.stop() }
@@ -730,6 +831,74 @@ internal class BrowserController(private var activity: BrowserActivity) {
 
     fun navigateSelected(url: String) {
         if (BrowserPolicy.allowsNavigation(url)) goToAddress(url)
+    }
+
+    // ---- External app links ----------------------------------------------
+    /**
+     * Leaving the profile is an explicit user decision: another app sees the
+     * real device/account and its own network, never this profile's proxy.
+     * Confirm first, name the destination, and keep an in-browser fallback.
+     */
+    private fun promptExternalLink(tab: BrowserTab, link: BrowserPolicy.ExternalLink) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        val destination = when (link.kind) {
+            BrowserPolicy.ExternalKind.DIAL -> "تطبيق الهاتف"
+            BrowserPolicy.ExternalKind.SEND_TO -> "تطبيق البريد أو الرسائل"
+            BrowserPolicy.ExternalKind.GEO -> "تطبيق الخرائط"
+            BrowserPolicy.ExternalKind.MARKET -> "Google Play"
+            BrowserPolicy.ExternalKind.APP_INTENT -> "تطبيق خارجي"
+        }
+        val builder = android.app.AlertDialog.Builder(activity)
+            .setTitle("فتح في $destination؟")
+            .setMessage(
+                "سيُفتح الرابط خارج هذا الملف، وسيستخدم التطبيق الخارجي اتصال الجهاز وحسابه الحقيقيين، " +
+                    "لا بروكسي هذا الملف ولا عزله.",
+            )
+            .setPositiveButton("فتح في $destination") { _, _ -> launchExternalLink(tab, link) }
+            .setNegativeButton("إلغاء", null)
+        if (link.fallbackUrl != null) {
+            builder.setNeutralButton("فتح داخل المتصفح") { _, _ ->
+                if (isLiveTab(tab)) {
+                    tab.restorePending = false
+                    loadWhenViewReady(tab, link.fallbackUrl)
+                }
+            }
+        }
+        builder.show()
+    }
+
+    private fun launchExternalLink(tab: BrowserTab, link: BrowserPolicy.ExternalLink) {
+        val intent = when (link.kind) {
+            BrowserPolicy.ExternalKind.DIAL ->
+                Intent(Intent.ACTION_DIAL, Uri.parse(link.uri))
+            BrowserPolicy.ExternalKind.SEND_TO ->
+                Intent(Intent.ACTION_SENDTO, Uri.parse(link.uri))
+            BrowserPolicy.ExternalKind.GEO, BrowserPolicy.ExternalKind.MARKET,
+            BrowserPolicy.ExternalKind.APP_INTENT ->
+                Intent(Intent.ACTION_VIEW, Uri.parse(link.uri)).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                    // Never carry component/selector/extras from the page;
+                    // only an optional package pin for market/app links.
+                    link.packageName?.let { setPackage(it) }
+                }
+        }
+        val launched = runCatching { activity.startActivity(intent) }.isSuccess
+        if (!launched) {
+            val fallback = link.fallbackUrl
+            if (fallback != null && isLiveTab(tab)) {
+                transientMessage = "التطبيق غير متاح على الجهاز؛ فتحنا الرابط داخل المتصفح."
+                tab.restorePending = false
+                loadWhenViewReady(tab, fallback)
+            } else {
+                transientMessage = "لا يوجد تطبيق متاح لفتح هذا الرابط على الجهاز."
+            }
+        }
+    }
+
+    /** Context-menu entry for external links. */
+    fun openExternalLink(url: String) {
+        val tab = selectedTab ?: return
+        BrowserPolicy.classifyExternal(url)?.let { promptExternalLink(tab, it) }
     }
 
     // ---- Find in page -----------------------------------------------------
@@ -1026,7 +1195,11 @@ internal class BrowserController(private var activity: BrowserActivity) {
         try {
             if (saved.restoreTabs) saved.tabs.forEach { entry ->
                 createTab(false, activeProfileId, entry.url, openImmediately = false, selectImmediately = false, restoreLazily = true)
-                    ?.let { it.title = entry.title.ifBlank { "تبويب جديد" } }
+                    ?.let {
+                        it.title = entry.title.ifBlank { "تبويب جديد" }
+                        it.restoreSessionState = entry.sessionState
+                        it.sessionState = entry.sessionState
+                    }
             }
             if (tabs.isEmpty()) newTab()
             else selectTab(tabs[saved.selectedTab.coerceIn(0, tabs.lastIndex)].id)
@@ -1040,7 +1213,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
         persistTask?.let { mainHandler.removeCallbacks(it) }
         val save = Runnable {
             val snapshot = library.captureSession(tabs.map {
-                BrowserLiveTab(it.id, it.uri, it.title, it.privateMode)
+                BrowserLiveTab(it.id, it.uri, it.title, it.privateMode, it.sessionState)
             }, selectedTabId)
             library = snapshot
             storageWriter.execute {
@@ -1055,6 +1228,39 @@ internal class BrowserController(private var activity: BrowserActivity) {
         }
         persistTask = save
         if (immediate) save.run() else mainHandler.postDelayed(save, 350L)
+    }
+
+    /**
+     * Flush the library before the process can be killed in background.
+     * Snapshot is captured now and the write is awaited with a bound, so
+     * the last navigation/tab state survives an LMK kill after switching apps.
+     */
+    fun persistLibrarySync() {
+        if (!privacyReady || suppressPersistence) return
+        val store = libraryStore ?: return
+        persistTask?.let { mainHandler.removeCallbacks(it) }
+        val snapshot = library.captureSession(tabs.map {
+            BrowserLiveTab(it.id, it.uri, it.title, it.privateMode, it.sessionState)
+        }, selectedTabId)
+        library = snapshot
+        if (storageWriter.isShutdown) {
+            runCatching { store.save(snapshot) }
+            return
+        }
+        val done = java.util.concurrent.CountDownLatch(1)
+        storageWriter.execute {
+            runCatching { store.save(snapshot) }
+            done.countDown()
+        }
+        runCatching { done.await(800, TimeUnit.MILLISECONDS) }
+    }
+
+    fun dismissTabError() {
+        selectedTab?.let {
+            it.errorMessage = null
+            it.errorTitle = null
+            it.errorHost = null
+        }
     }
 
     fun clearBrowsingData(includeBookmarks: Boolean = false) {
@@ -1104,38 +1310,71 @@ internal class BrowserController(private var activity: BrowserActivity) {
     fun attach(activity: BrowserActivity) { this.activity = activity }
 
     fun setActive(active: Boolean) {
-        if (!active) tabs.forEach { it.cancelPermission?.invoke() }
-        selectedTab?.takeIf { it.session.isOpen }?.session?.setActive(active)
-        if (!active) persistLibrary(immediate = true)
+        // GeckoView owns surface foreground/background via attach/detach;
+        // calling setActive(true) before the surface returns can leave a
+        // black, never-repainted display. We only persist on the way out
+        // and recover a killed selected tab on the way back in.
+        if (!active) {
+            tabs.forEach { it.cancelPermission?.invoke() }
+            persistLibrarySync()
+            return
+        }
+        val tab = selectedTab ?: return
+        if ((tab.crashed || !tab.session.isOpen) && !tab.awaitingGeckoOpen &&
+            BrowserPolicy.allowsNavigation(tab.uri) && tab.uri != "about:blank"
+        ) {
+            tab.crashed = false
+            tab.restorePending = true
+            selectTab(tab.id)
+        }
     }
 
     private fun isLiveTab(tab: BrowserTab): Boolean =
         privacyReady && tab.profileId == activeProfileId && tabs.any { it === tab }
 
-    private fun markCrashed(tab: BrowserTab) {
+    private fun markCrashed(tab: BrowserTab, killedBySystem: Boolean) {
         if (!isLiveTab(tab)) return
         tab.cancelPermission?.invoke()
-        tab.crashed = true
+        tab.awaitingGeckoOpen = false
         tab.viewReady = false
         tab.pendingLoadUri = null
         tab.secureConnection = false
-        tab.viewGeneration++
         tab.loading = false
-        tab.errorMessage = "توقّف محرك هذا التبويب. اضغط إعادة المحاولة لاستعادته، أو حدّث تطبيق Priva إذا تكررت المشكلة."
+        val hasPage = BrowserPolicy.allowsNavigation(tab.uri) && tab.uri != "about:blank"
+        tab.restorePending = hasPage
+        if (killedBySystem && hasPage && tab.id == selectedTabId &&
+            !activity.isFinishing && !activity.isDestroyed
+        ) {
+            // Android killed the content process in background; recover in
+            // place instead of leaving a black surface or an error page.
+            tab.crashed = false
+            tab.errorMessage = null
+            mainHandler.post {
+                if (isLiveTab(tab) && tab.id == selectedTabId) selectTab(tab.id)
+            }
+            return
+        }
+        tab.crashed = true
+        tab.errorMessage = "توقّف محرك هذا التبويب. اضغط إعادة المحاولة لاستعادته من حيث كنت."
     }
 
-    private fun ensureSessionOpen(tab: BrowserTab): Boolean = runCatching {
-        if (!tab.session.isOpen) {
-            tab.session.open(checkNotNull(runtime))
-            tab.crashed = false
-            tab.viewReady = false
-            tab.viewGeneration++
-            tab.session.setActive(tab.id == selectedTabId)
+    private fun ensureSessionOpen(tab: BrowserTab): Boolean {
+        if (tab.awaitingGeckoOpen && !tab.session.isOpen) return false
+        return runCatching {
+            if (!tab.session.isOpen) {
+                tab.session.open(checkNotNull(runtime))
+                tab.crashed = false
+                tab.errorMessage = null
+                tab.errorTitle = null
+                tab.errorHost = null
+                tab.viewReady = false
+                tab.session.setActive(tab.id == selectedTabId)
+            }
+            true
+        }.getOrElse {
+            markCrashed(tab, killedBySystem = false)
+            false
         }
-        true
-    }.getOrElse {
-        markCrashed(tab)
-        false
     }
 
     @androidx.annotation.OptIn(markerClass = [org.mozilla.geckoview.ExperimentalGeckoViewApi::class])
@@ -1748,14 +1987,14 @@ class BrowserActivity : ComponentActivity() {
     override fun onRetainCustomNonConfigurationInstance(): Any? =
         if (::controller.isInitialized) controller else null
 
-    override fun onStart() {
-        super.onStart()
+    override fun onResume() {
+        super.onResume()
         if (::controller.isInitialized) controller.setActive(true)
     }
 
-    override fun onStop() {
+    override fun onPause() {
         if (::controller.isInitialized) controller.setActive(false)
-        super.onStop()
+        super.onPause()
     }
 
     private fun clearDiskProfile() {

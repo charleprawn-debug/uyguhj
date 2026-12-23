@@ -48,7 +48,61 @@ class BrowserPolicyTest {
         assertTrue(BrowserPolicy.allowsNavigation("https://accounts.google.com"))
         assertTrue(BrowserPolicy.allowsNavigation("HTTP://example.com"))
         assertFalse(BrowserPolicy.allowsNavigation("example.com"))
-        assertFalse(BrowserPolicy.allowsNavigation("about:blank#evil"))
+        assertTrue(BrowserPolicy.allowsNavigation("about:blank#section"))
+    }
+
+    @Test fun navigationValidatorAcceptsRealWebUrls() {
+        listOf(
+            "https://example.com/?ids[]=1&ids[]=2",
+            "https://example.com/search?q=a|b",
+            "https://sub_domain.example.com/path",
+            "https://user@example.com/account",
+            "https://example.com/path#frag|ment",
+            "blob:https://example.com/1234",
+        ).forEach { assertTrue(it, BrowserPolicy.allowsNavigation(it)) }
+        listOf(
+            "https://", "https://example.com:99999", "https://exa mple.com",
+            "file:///etc/passwd", "javascript:alert(1)", "data:text/html,hi",
+            "intent://x#Intent;end", "market://details?id=com.example",
+        ).forEach { assertFalse(it, BrowserPolicy.allowsNavigation(it)) }
+    }
+
+    @Test fun sanitizeStripsCredentialsForStorage() {
+        assertEquals(
+            "https://example.com/account",
+            BrowserPolicy.sanitizeForStorage("https://user:secret@example.com/account"),
+        )
+        assertEquals(
+            "https://example.com/a?b=1",
+            BrowserPolicy.sanitizeForStorage("https://example.com/a?b=1"),
+        )
+    }
+
+    @Test fun externalLinkClassification() {
+        assertEquals(BrowserPolicy.ExternalKind.DIAL,
+            BrowserPolicy.classifyExternal("tel:+963900000000")?.kind)
+        assertEquals(BrowserPolicy.ExternalKind.SEND_TO,
+            BrowserPolicy.classifyExternal("mailto:a@example.com")?.kind)
+        assertEquals(BrowserPolicy.ExternalKind.GEO,
+            BrowserPolicy.classifyExternal("geo:33.5,36.3")?.kind)
+        val market = BrowserPolicy.classifyExternal("market://details?id=com.example.app")
+        assertEquals(BrowserPolicy.ExternalKind.MARKET, market?.kind)
+        assertEquals(
+            "https://play.google.com/store/apps/details?id=com.example.app",
+            market?.fallbackUrl,
+        )
+        val intent = BrowserPolicy.classifyExternal(
+            "intent://scan/#Intent;scheme=zxing;package=com.example.scan;" +
+                "S.browser_fallback_url=https%3A%2F%2Fexample.com%2Fget;end",
+        )
+        assertEquals(BrowserPolicy.ExternalKind.APP_INTENT, intent?.kind)
+        assertEquals("zxing://scan/", intent?.uri)
+        assertEquals("https://example.com/get", intent?.fallbackUrl)
+        assertEquals("com.example.scan", intent?.packageName)
+        listOf("file:///etc/passwd", "content://secret", "javascript:alert(1)",
+            "data:text/html,hi", "view-source:https://example.com", "about:config",
+            "intent://x#Intent;scheme=file;end",
+        ).forEach { assertNull(it, BrowserPolicy.classifyExternal(it)) }
     }
 
     @Test fun profileKeysAreStableDistinctAndPathSafe() {

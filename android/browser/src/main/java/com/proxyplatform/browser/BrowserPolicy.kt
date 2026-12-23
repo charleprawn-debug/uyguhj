@@ -50,11 +50,118 @@ internal object BrowserPolicy {
         }.getOrNull()
     }
 
+    /**
+     * Lenient validator for URIs Gecko itself produced (link clicks,
+     * redirects, form posts). The strict address-bar parser above rejects
+     * legitimate web URLs (`?a[]=1`, `|` in queries, userinfo, underscore
+     * hosts), which silently killed ordinary link navigation. Here we only
+     * check scheme, a non-blank host, a sane port, and no controls/spaces.
+     */
     fun allowsNavigation(uri: String): Boolean {
+        if (uri.isEmpty() || uri.length > 16384 || uri.any { it.isISOControl() || it == ' ' }) return false
         val normalized = uri.lowercase(Locale.ROOT)
-        return normalized == "about:blank" ||
-            (normalized.startsWith("https://") || normalized.startsWith("http://")) &&
-            webAddress(uri) != null
+        if (normalized == "about:blank" || normalized.startsWith("about:blank#")) return true
+        if (normalized.startsWith("blob:https://") || normalized.startsWith("blob:http://")) return true
+        val rest = when {
+            normalized.startsWith("https://") -> uri.substring(8)
+            normalized.startsWith("http://") -> uri.substring(7)
+            else -> return false
+        }
+        val authority = rest.substringBefore('/').substringBefore('?').substringBefore('#')
+        if (authority.isBlank()) return false
+        val hostPort = authority.substringAfterLast('@')
+        if (hostPort.isBlank()) return false
+        val portText = if (hostPort.startsWith("[")) {
+            val close = hostPort.indexOf(']')
+            if (close <= 1) return false
+            hostPort.substring(close + 1).removePrefix(":").takeIf { hostPort.length > close + 1 }
+        } else {
+            hostPort.substringAfterLast(':', "").takeIf { ':' in hostPort }
+        }
+        if (portText != null && (portText.isEmpty() || portText.any { !it.isDigit() } ||
+                portText.toIntOrNull() !in 1..65535)) return false
+        val host = if (hostPort.startsWith("[")) hostPort.substringBefore(']') + "]"
+            else hostPort.substringBefore(':')
+        return host.isNotBlank()
+    }
+
+    /** Strip userinfo so credentials never reach display, history, or sync. */
+    fun sanitizeForStorage(uri: String): String {
+        val schemeEnd = uri.indexOf("://")
+        if (schemeEnd < 0) return uri
+        val rest = uri.substring(schemeEnd + 3)
+        val authority = rest.substringBefore('/').substringBefore('?').substringBefore('#')
+        if ('@' !in authority) return uri
+        val tail = rest.removePrefix(authority)
+        return uri.substring(0, schemeEnd + 3) + authority.substringAfterLast('@') + tail
+    }
+
+    enum class ExternalKind { DIAL, SEND_TO, GEO, MARKET, APP_INTENT }
+
+    data class ExternalLink(
+        val kind: ExternalKind,
+        val uri: String,
+        val fallbackUrl: String? = null,
+        val packageName: String? = null,
+        val appScheme: String? = null,
+    )
+
+    /**
+     * Classify a non-web link the user tapped. Returns null for anything we
+     * must never hand to another app (file:, content:, javascript:, data:,
+     * view-source:, about:*). intent:// is decomposed here; the caller
+     * strips component/selector/extras and only ever fires ACTION_VIEW.
+     */
+    fun classifyExternal(uri: String): ExternalLink? {
+        if (uri.isEmpty() || uri.length > 16384 || uri.any { it.isISOControl() }) return null
+        val lower = uri.lowercase(Locale.ROOT)
+        return when {
+            lower.startsWith("tel:") && uri.length > 4 -> ExternalLink(ExternalKind.DIAL, uri)
+            lower.startsWith("mailto:") && uri.length > 7 -> ExternalLink(ExternalKind.SEND_TO, uri)
+            lower.startsWith("sms:") || lower.startsWith("smsto:") -> ExternalLink(ExternalKind.SEND_TO, uri)
+            lower.startsWith("geo:") && uri.length > 4 -> ExternalLink(ExternalKind.GEO, uri)
+            lower.startsWith("market://") -> {
+                val id = Regex("[?&]id=([^&#]+)").find(uri)?.groupValues?.get(1)
+                    ?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrNull() }
+                val fallback = id?.takeIf { Regex("[A-Za-z0-9_.]+").matches(it) }
+                    ?.let { "https://play.google.com/store/apps/details?id=$it" }
+                ExternalLink(ExternalKind.MARKET, uri, fallbackUrl = fallback,
+                    packageName = "com.android.vending")
+            }
+            lower.startsWith("intent://") -> parseIntentLink(uri)
+            else -> null
+        }
+    }
+
+    private fun parseIntentLink(uri: String): ExternalLink? {
+        val fragment = uri.substringAfter("#Intent;", "")
+        if (fragment.isEmpty()) return null
+        var scheme: String? = null
+        var pkg: String? = null
+        var fallback: String? = null
+        for (part in fragment.split(';')) {
+            when {
+                part.startsWith("scheme=") -> scheme = part.removePrefix("scheme=")
+                part.startsWith("package=") -> pkg = part.removePrefix("package=")
+                part.startsWith("S.browser_fallback_url=") -> fallback =
+                    runCatching {
+                        java.net.URLDecoder.decode(part.removePrefix("S.browser_fallback_url="), "UTF-8")
+                    }.getOrNull()
+            }
+        }
+        val safeScheme = scheme?.lowercase(Locale.ROOT)
+            ?.takeIf { Regex("[a-z][a-z0-9+.-]*").matches(it) && it !in setOf("file", "content", "javascript", "data", "intent") }
+        val safeFallback = fallback?.takeIf { allowsNavigation(it) && !it.lowercase(Locale.ROOT).startsWith("blob:") }
+        if (safeScheme == null && safeFallback == null) return null
+        val body = uri.removePrefix("intent://").substringBefore("#Intent;")
+        val appUri = safeScheme?.let { "$it://$body" }
+        return ExternalLink(
+            ExternalKind.APP_INTENT,
+            appUri ?: uri,
+            fallbackUrl = safeFallback,
+            packageName = pkg?.takeIf { Regex("[A-Za-z0-9_.]+").matches(it) },
+            appScheme = safeScheme,
+        )
     }
 
     /**
