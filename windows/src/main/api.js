@@ -159,8 +159,10 @@ class ApiClient {
         protocol,
         host,
         port,
-        username: str(row.username, 512),
-        password: str(row.password, 512),
+        // Credentials are never truncated silently; an over-long value is
+        // rejected with a clear error when the profile is saved/probed.
+        username: typeof row.username === 'string' ? row.username : '',
+        password: typeof row.password === 'string' ? row.password : '',
         status,
       };
     }).filter((proxy) => proxy.id && proxy.host && proxy.port >= 1 && proxy.port <= 65535);
@@ -185,7 +187,8 @@ class ApiClient {
   }
 
   async deleteBrowserProfile(id) {
-    await this.request('/me/browser-profiles/' + encodeURIComponent(id), { method: 'DELETE' });
+    const json = await this.request('/me/browser-profiles/' + encodeURIComponent(id), { method: 'DELETE' });
+    return isObject(json.data) ? json.data : {};
   }
 
   /**

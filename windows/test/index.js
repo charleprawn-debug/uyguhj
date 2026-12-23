@@ -14,3 +14,5 @@ require('./inject.test.js');
 require('./state.test.js');
 require('./linuxPlatform.test.js');
 require('./openTimeout.test.js');
+require('./browserFixes.test.js');
+require('./protectionFixes.test.js');

@@ -53,5 +53,5 @@ test('open path steps carry explicit deadlines and state download cannot block o
   const profiles = read('src/main/profiles.js');
   assert.match(profiles, /PROBE_TIMEOUT_MS/);
   // Direct profiles skip the probe entirely: no network wait to open.
-  assert.match(profiles, /if \(profile\.proxyId !== 'direct'\) \{/);
+  assert.match(profiles, /if \(profile\.protocol !== 'direct'\) \{/);
 });

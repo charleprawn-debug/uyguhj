@@ -39,13 +39,19 @@ test('proxyRules are general Chromium rules, never scheme-keyed socks5=', () => 
   }
 });
 
-test('electronProxyConfig: only protocol direct is direct; proxyId never decides', () => {
+test('electronProxyConfig: only protocol direct is direct; proxyId/protocol mismatch is rejected', () => {
   assert.deepEqual(electronProxyConfig({ proxyId: 'direct', protocol: 'direct', host: '', port: 0 }), { mode: 'direct' });
-  assert.deepEqual(electronProxyConfig({ proxyId: 'manual', protocol: 'direct', host: 'proxy.example.com', port: 1080 }), { mode: 'direct' });
-  // proxyId 'direct' must not downgrade a proxied profile to direct.
-  const downgraded = electronProxyConfig({ ...socks, proxyId: 'direct' });
-  assert.equal(downgraded.mode, 'fixed_servers');
-  assert.equal(downgraded.proxyRules, 'socks5://proxy.example.com:1080');
+  assert.deepEqual(electronProxyConfig({ protocol: 'direct', host: 'proxy.example.com', port: 1080 }), { mode: 'direct' });
+  // Contradictory stored state is rejected, never reinterpreted either way:
+  // half the app would read it as direct, half as proxied.
+  for (const bad of [
+    { proxyId: 'manual', protocol: 'direct', host: 'proxy.example.com', port: 1080 },
+    { proxyId: 'account-9', protocol: 'direct', host: '', port: 0 },
+    { ...socks, proxyId: 'direct' },
+  ]) {
+    assert.throws(() => electronProxyConfig(bad),
+      (error) => error.code === 'PROXY_ID_PROTOCOL_MISMATCH');
+  }
   assert.deepEqual(electronProxyConfig(socks), {
     mode: 'fixed_servers',
     proxyRules: 'socks5://proxy.example.com:1080',

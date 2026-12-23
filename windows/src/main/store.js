@@ -68,7 +68,7 @@ class Store {
   }
 
   load() {
-    fs.mkdirSync(this.dir, { recursive: true });
+    fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     try {
       const parsed = JSON.parse(fs.readFileSync(this.dataPath, 'utf8'));
       if (isObject(parsed)) {
@@ -100,6 +100,12 @@ class Store {
     } else if (fs.existsSync(this.secretsPath) && this.platform !== 'linux') {
       this.secretsWarning = 'تشفير نظام التشغيل غير متاح حاليًا، فلا يمكن قراءة الأسرار المحفوظة؛ سجّل الدخول من جديد.';
     }
+    // Tighten permissions on pre-existing files where the OS supports it
+    // (POSIX modes; a no-op on Windows). data.json holds profile metadata
+    // and libraries, secrets.bin the encrypted tokens/credentials.
+    for (const file of [this.dataPath, this.secretsPath]) {
+      try { fs.chmodSync(file, 0o600); } catch (_) {}
+    }
     if (!this.encryptionAvailable) {
       // Always surface why secrets are memory-only (on Linux: no keyring),
       // even alongside another warning such as a corrupt data.json.
@@ -114,8 +120,20 @@ class Store {
 
   writeAtomic(file, contents) {
     const tmp = file + '.tmp-' + process.pid;
-    fs.writeFileSync(tmp, contents);
+    // 0600 from creation (not just after rename) so the temp file is never
+    // world-readable; chmod after rename covers a pre-existing tmp file
+    // whose mode writeFileSync would otherwise keep. POSIX only in effect.
+    try { fs.unlinkSync(tmp); } catch (_) {}
+    fs.writeFileSync(tmp, contents, { mode: 0o600 });
+    try { fs.chmodSync(tmp, 0o600); } catch (_) {}
     fs.renameSync(tmp, file);
+    try { fs.chmodSync(file, 0o600); } catch (_) {}
+  }
+
+  /** Removes secrets.bin unconditionally, even in basic_text/memory-only mode. */
+  deleteSecretsFile() {
+    try { fs.unlinkSync(this.secretsPath); } catch (_) {}
+    this.secretsPersisted = false;
   }
 
   saveData() {
@@ -147,7 +165,32 @@ class Store {
   }
 
   setSecrets(patch) {
-    this.secrets = Object.assign({}, this.secrets || {}, patch || {});
+    const patchObj = patch || {};
+    const nextEmail = typeof patchObj.email === 'string'
+      ? patchObj.email.trim().toLowerCase() : '';
+    const currentEmail = this.secrets && typeof this.secrets.email === 'string'
+      ? this.secrets.email.trim().toLowerCase() : '';
+    if (nextEmail && nextEmail !== currentEmail) {
+      // Account switch (including a fresh launch where a previous account's
+      // secrets.bin exists but could not be read, e.g. Linux basic_text):
+      // the old file must not survive with the previous account's tokens,
+      // sync key and proxy credentials. Delete it before saving the new
+      // session; in memory-only mode it then stays deleted.
+      this.deleteSecretsFile();
+      // Proxy credentials are keyed by account hash; keep only the signing-in
+      // account's, never carry another account's credentials into its session.
+      const prefix = emailHash(nextEmail) + ':';
+      const carried = isObject(patchObj.proxyCreds)
+        ? patchObj.proxyCreds
+        : ((this.secrets && this.secrets.proxyCreds) || {});
+      const filtered = {};
+      for (const [key, value] of Object.entries(carried)) {
+        if (key.startsWith(prefix)) filtered[key] = value;
+      }
+      patchObj.proxyCreds = filtered;
+      if (!currentEmail) this.secrets = { proxyCreds: filtered };
+    }
+    this.secrets = Object.assign({}, this.secrets || {}, patchObj);
     if (!isObject(this.secrets.proxyCreds)) this.secrets.proxyCreds = {};
     this.saveSecrets();
   }
@@ -158,14 +201,18 @@ class Store {
   }
 
   /**
-   * Sign-out: drop tokens and the sync key, but keep proxy credentials
-   * encrypted on-device (like Android's per-account profile store) so
-   * local-only profiles are not destroyed by signing out.
+   * Sign-out: drop tokens and the sync key AND delete secrets.bin from disk
+   * unconditionally — including Linux basic_text / memory-only mode, where
+   * saveSecrets() alone would leave a previous (possibly readable) file in
+   * place. Proxy credentials survive only in memory for a same-account
+   * sign-in during this run; they are not re-persisted after logout, so a
+   * restart after logout requires the cloud copy / re-entry. That is the
+   * deliberate trade-off of deleting the file.
    */
   clearSession() {
     const proxyCreds = (this.secrets && this.secrets.proxyCreds) || {};
     this.secrets = { proxyCreds };
-    this.saveSecrets();
+    this.deleteSecretsFile();
   }
 
   get settings() {
@@ -187,12 +234,66 @@ class Store {
         libraries: {},
         permissions: {},
         syncMeta: {},
+        // Local tombstones: profiles deleted on this device whose cloud
+        // delete has not succeeded yet. Kept outside syncMeta (which is
+        // wiped with the profile) so sync retries the delete and deferred
+        // uploads can never resurrect the profile.
+        pendingDeletes: {},
+        // Deletes confirmed by the cloud but not yet seen in a cloud list:
+        // a sync whose snapshot predates the delete must not resurrect the
+        // profile from the stale row. Cleared when a list confirms the
+        // tombstone, on explicit re-save, or after expiry in sync.
+        recentDeletes: {},
         downloads: [],
         lastSyncAt: '',
         lastSyncError: '',
       };
     }
-    return this.data.accounts[key];
+    const bucket = this.data.accounts[key];
+    // Migrate buckets written by older builds.
+    if (!Array.isArray(bucket.profiles)) bucket.profiles = [];
+    if (!isObject(bucket.libraries)) bucket.libraries = {};
+    if (!isObject(bucket.permissions)) bucket.permissions = {};
+    if (!isObject(bucket.syncMeta)) bucket.syncMeta = {};
+    if (!isObject(bucket.pendingDeletes)) bucket.pendingDeletes = {};
+    if (!isObject(bucket.recentDeletes)) bucket.recentDeletes = {};
+    return bucket;
+  }
+
+  markPendingDelete(email, profileId) {
+    const bucket = this.account(email);
+    bucket.pendingDeletes[profileId] = { deletedAt: Date.now() };
+    bucket.recentDeletes[profileId] = { deletedAt: Date.now() };
+    this.saveData();
+  }
+
+  recentDeleteAt(email, profileId) {
+    const entry = this.account(email).recentDeletes[profileId];
+    return entry ? Number(entry.deletedAt) || 0 : 0;
+  }
+
+  clearRecentDelete(email, profileId) {
+    const bucket = this.account(email);
+    if (bucket.recentDeletes[profileId]) {
+      delete bucket.recentDeletes[profileId];
+      this.saveData();
+    }
+  }
+
+  clearPendingDelete(email, profileId) {
+    const bucket = this.account(email);
+    if (bucket.pendingDeletes[profileId]) {
+      delete bucket.pendingDeletes[profileId];
+      this.saveData();
+    }
+  }
+
+  isPendingDelete(email, profileId) {
+    return Boolean(this.account(email).pendingDeletes[profileId]);
+  }
+
+  pendingDeleteIds(email) {
+    return Object.keys(this.account(email).pendingDeletes);
   }
 
   credKey(email, profileId) {
@@ -227,8 +328,10 @@ class Store {
       const key = this.credKey(email, copy.id);
       seen.add(key);
       const previous = this.secrets.proxyCreds[key] || {};
-      const username = copy.username !== undefined ? str(copy.username, 512) : (previous.username || '');
-      const password = copy.password !== undefined ? str(copy.password, 512) : (previous.password || '');
+      // Never truncate credentials silently: length limits are enforced with
+      // a clear error at save/validation time, storage keeps the exact value.
+      const username = copy.username !== undefined ? String(copy.username || '') : (previous.username || '');
+      const password = copy.password !== undefined ? String(copy.password || '') : (previous.password || '');
       if (username || password) this.secrets.proxyCreds[key] = { username, password };
       else delete this.secrets.proxyCreds[key];
       delete copy.username;
@@ -251,7 +354,27 @@ class Store {
 
   setLibrary(email, profileId, library) {
     const bucket = this.account(email);
-    bucket.libraries[profileId] = library;
+    const next = isObject(library) ? library : {};
+    if (!Number(next.updatedAt)) {
+      // An unstamped empty library is the explicit "clear browsing data"
+      // write (main clears with a fresh default library). Stamp it and
+      // record a pending clear so account sync uploads the empty library
+      // instead of adopting the cloud copy back over the clear, and state
+      // download does not rebound cookies/library from the cloud.
+      const empty = !(Array.isArray(next.bookmarks) && next.bookmarks.length) &&
+        !(Array.isArray(next.history) && next.history.length) &&
+        !(Array.isArray(next.tabs) && next.tabs.length) &&
+        !(Array.isArray(next.downloads) && next.downloads.length);
+      next.updatedAt = Date.now();
+      if (empty && !this.isPendingDelete(email, profileId)) {
+        const meta = this.syncMeta(email, profileId);
+        meta.pendingDataClear = true;
+        meta.pendingStateClear = true;
+        meta.pendingProfileUpload = true;
+        meta.windowsPlainChecksum = '';
+      }
+    }
+    bucket.libraries[profileId] = next;
     this.saveData();
   }
 

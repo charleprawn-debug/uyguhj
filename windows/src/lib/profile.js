@@ -25,6 +25,7 @@ const {
   proxyRulesForSession,
   electronProxyConfig,
   resolvedProxyMatchesProfile,
+  assertProxyIdProtocolConsistent,
 } = require('./proxy');
 
 const PROTOCOLS = ['direct', 'http', 'socks5'];
@@ -74,6 +75,13 @@ function normalizeProfile(input) {
   tags = [...new Set(tags.filter((t) => t !== ''))].slice(0, LIMITS.tags);
 
   const portNumber = typeof src.port === 'number' ? src.port : Number.parseInt(str(src.port), 10);
+  const protocol = lowerChoice(src.protocol, PROTOCOLS, 'direct');
+  // A missing proxyId defaults coherently with the protocol (direct <->
+  // 'direct', proxied <-> 'manual'). An explicitly stored proxyId is kept
+  // verbatim even when it contradicts the protocol, so validateProfile /
+  // the launch gates can reject it instead of normalization silently
+  // rewriting the profile into a different exit than the user saved.
+  const proxyId = trimmed(src.proxyId) || (protocol === 'direct' ? 'direct' : 'manual');
 
   return {
     id: trimmed(src.id),
@@ -81,8 +89,8 @@ function normalizeProfile(input) {
     groupName: trimmed(src.groupName),
     notes: trimmed(src.notes),
     tags,
-    proxyId: trimmed(src.proxyId) || 'manual',
-    protocol: lowerChoice(src.protocol, PROTOCOLS, 'direct'),
+    proxyId,
+    protocol,
     host: trimmed(src.host),
     port: Number.isInteger(portNumber) ? portNumber : 0,
     username: trimmed(src.username),
@@ -131,6 +139,58 @@ function normalizeAcceptLanguages(value) {
   return normalized.length > 0 ? normalized.join(',') : null;
 }
 
+/**
+ * Expands a language tag list the way Chrome's language settings do: every
+ * regional tag is followed by its base language, and (for auto/exit-matched
+ * lists) en-US + en are appended as the fallback Chrome profiles almost
+ * always carry. "de-DE" -> ["de-DE", "de", "en-US", "en"], which is what
+ * navigator.languages and Accept-Language must both show. Explicit custom
+ * lists keep the user's set (bases only, no forced English).
+ */
+function expandLanguages(tags, options) {
+  const appendEnglish = !options || options.appendEnglish !== false;
+  const input = Array.isArray(tags) ? tags : str(tags).split(',');
+  const out = [];
+  const push = (tag) => {
+    const clean = trimmed(tag);
+    if (clean && !out.includes(clean)) out.push(clean);
+  };
+  for (const raw of input) {
+    // Tolerate an Accept-Language header value as input: drop q-values.
+    const tag = trimmed(str(raw).split(';')[0]);
+    if (!tag) continue;
+    let canonical = tag;
+    try { canonical = Intl.getCanonicalLocales(tag)[0] || tag; } catch (_) {}
+    push(canonical);
+    const base = canonical.split('-')[0];
+    if (base && base !== canonical) push(base);
+  }
+  if (appendEnglish && out.length && out[0].split('-')[0] !== 'en') {
+    push('en-US');
+    push('en');
+  } else if (appendEnglish && out.length && !out.includes('en')) {
+    push('en');
+  }
+  return out.length ? out : ['en-US', 'en'];
+}
+
+/**
+ * Chrome's Accept-Language header form: first tag bare, then decreasing
+ * q-values ("de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7"). One formatter for the
+ * session header, the CDP override, and the probe, so they cannot drift.
+ */
+function formatAcceptLanguage(languages) {
+  // Format exactly the given list (bases filled in, nothing appended):
+  // the header must match navigator.languages tag-for-tag. Callers that
+  // want the en-US/en fallback pass an already-expanded list.
+  const tags = expandLanguages(languages, { appendEnglish: false });
+  return tags.map((tag, index) => {
+    if (index === 0) return tag;
+    const q = Math.max(0.1, Math.round((1 - index * 0.1) * 10) / 10);
+    return tag + ';q=' + q.toFixed(1);
+  }).join(',');
+}
+
 /** Valid IANA zone id or null; never silently falls back. Mirrors Android. */
 function normalizeTimeZone(value) {
   const candidate = trimmed(value);
@@ -177,6 +237,11 @@ function validateProfile(profile) {
     add('tags');
   }
   if (str(p.proxyId).length > LIMITS.proxyId) add('proxyId');
+  try {
+    assertProxyIdProtocolConsistent(p);
+  } catch (_) {
+    add('proxyIdProtocolMismatch');
+  }
 
   if (!PROTOCOLS.includes(p.protocol)) {
     add('protocol');
@@ -285,10 +350,14 @@ const COUNTRY_BOUNDS = Object.freeze({
   BR: [-33.8, 5.3, -74.0, -34.8], CN: [18.2, 53.6, 73.5, 135.1],
 });
 
-/** Android proxyAcceptLanguages: primary locale for the exit country + en-US. */
+/**
+ * Exit-country language list in Chrome form: primary locale, its base
+ * language, then en-US/en ("de-DE,de,en-US,en"). Callers that store this as
+ * detectedLocale keep a list normalizeAcceptLanguages accepts (<= 6 tags).
+ */
 function proxyAcceptLanguages(countryCode) {
   const primary = COUNTRY_LOCALES[trimmed(countryCode).toUpperCase()] || 'en-US';
-  return [...new Set([primary, 'en-US'])].join(',');
+  return expandLanguages([primary]).join(',');
 }
 
 function geoField(geo, profile, geoNames, profileName) {
@@ -305,22 +374,33 @@ function geoField(geo, profile, geoNames, profileName) {
  * geo (optional) is a fresh exit lookup: { countryCode, locale|language,
  * timeZone, latitude, longitude, ip }; profile detected* fields are the
  * fallback when no fresh lookup is supplied.
- * Returns { language, languages, timeZone, latitude, longitude,
- * locationMode, networkType, webrtcMode, highProtectionNoIsolation }.
+ * Returns { protocol, proxyId, direct, language, languages, acceptLanguage,
+ * timeZone, latitude, longitude, locationMode, networkType, webrtcMode,
+ * highProtectionNoIsolation }. `direct` derives from protocol alone (the
+ * single source every consumer must use); a proxyId/protocol contradiction
+ * throws instead of producing an environment for the wrong exit.
+ * `languages` is the expanded Chrome list and `acceptLanguage` its
+ * q-valued header form; `language` is the same list comma-joined.
  * locationMode 'auto' with resolved coordinates becomes 'resolved' (as on
  * Android); 'auto' without coordinates stays 'auto' with null coordinates.
  */
 function resolveEnvironment(profile, geo) {
   const p = normalizeProfile(profile);
+  assertProxyIdProtocolConsistent(p); // throws Arabic; never build a lying env
   const countryCode = trimmed(geoField(geo, p, ['countryCode', 'country_code'], 'detectedCountryCode')).toUpperCase();
 
-  let language;
+  let languages;
   if (p.languageMode === 'custom') {
-    language = normalizeAcceptLanguages(p.language) || 'en-US';
+    const custom = normalizeAcceptLanguages(p.language);
+    languages = expandLanguages(custom ? custom.split(',') : ['en-US'],
+      { appendEnglish: false });
   } else {
     const fromGeo = normalizeAcceptLanguages(geoField(geo, p, ['locale', 'language'], 'detectedLocale'));
-    language = fromGeo || proxyAcceptLanguages(countryCode);
+    languages = fromGeo
+      ? expandLanguages(fromGeo.split(','))
+      : expandLanguages([COUNTRY_LOCALES[countryCode] || 'en-US']);
   }
+  const language = languages.join(',');
 
   let timeZone;
   if (p.timeZoneMode === 'custom') {
@@ -344,8 +424,12 @@ function resolveEnvironment(profile, geo) {
 
   const fp = p.fingerprint || {};
   return {
+    protocol: p.protocol,
+    proxyId: p.proxyId,
+    direct: p.protocol === 'direct',
     language,
-    languages: language.split(','),
+    languages,
+    acceptLanguage: formatAcceptLanguage(languages),
     timeZone,
     latitude,
     longitude,
@@ -367,10 +451,12 @@ function checkEnvironmentCoherence(profile, geo) {
   const add = (code) => { if (!issues.includes(code)) issues.push(code); };
 
   for (const code of validateProfile(p)) {
-    if (['language', 'languageMode', 'timeZone', 'timeZoneMode', 'locationMode', 'coordinates'].includes(code)) {
+    if (['language', 'languageMode', 'timeZone', 'timeZoneMode', 'locationMode',
+      'coordinates', 'proxyIdProtocolMismatch'].includes(code)) {
       add(code);
     }
   }
+  if (issues.includes('proxyIdProtocolMismatch')) return issues;
 
   const hasProxy = p.protocol !== 'direct';
   const countryCode = trimmed(geoField(geo, p, ['countryCode', 'country_code'], 'detectedCountryCode')).toUpperCase();
@@ -430,4 +516,6 @@ module.exports = {
   normalizeAcceptLanguages,
   normalizeTimeZone,
   proxyAcceptLanguages,
+  expandLanguages,
+  formatAcceptLanguage,
 };

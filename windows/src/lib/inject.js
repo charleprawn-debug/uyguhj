@@ -1,40 +1,108 @@
 'use strict';
 /**
  * Builds the main-world injection script for a profile (run before page
- * scripts, e.g. via CDP Page.addScriptToEvaluateOnNewDocument or an
- * Electron preload with contextIsolation off for the page world).
+ * scripts, e.g. via CDP Page.addScriptToEvaluateOnNewDocument).
  *
  * Modes:
- * - highProtectionNoIsolation: NO device spoofing at all. The generated
- *   script does not even contain the isolation code or the Windows identity;
- *   only language, timezone, geolocation, network type, WebRTC mode, and
- *   matching permission states are applied. Sites see the real machine.
- * - Isolation: additionally spoofs the Windows device identity (navigator,
- *   screen, UA-CH), deterministic per-profile Canvas/WebGL/Audio noise
- *   (same philosophy as Android profile.js: +-1 LSB on a sparse pixel set,
- *   tiny/blank canvases untouched, stable across calls), generic
- *   mediaDevices, and a stable desktop battery.
+ * - highProtectionNoIsolation (desktop only): NO device spoofing at all.
+ *   The generated script does not even contain the isolation code or the
+ *   device identity; only language, timezone, network type, WebRTC mode,
+ *   and matching permission states are applied. Sites see the real machine.
+ *   Mobile mode + no-isolation is refused: a real desktop identity inside
+ *   a mobile viewport is a hybrid no real device produces.
+ * - Isolation desktop: spoofs the Windows device identity (navigator,
+ *   screen geometry, UA-CH from the single lib/fingerprint source),
+ *   deterministic per-profile Canvas/WebGL/Audio noise, generic
+ *   mediaDevices, a stable desktop battery, WebGPU adapter info, a
+ *   Windows-core font whitelist for document.fonts.check, and renamed
+ *   generic speech voices.
+ * - Isolation mobile (desktopMode=false): the same surfaces describe one
+ *   consistent Chrome-on-Android phone (UA/platform/screen/cores/UA-CH/
+ *   WebGL all from the profile's Android preset) — never Windows values
+ *   in a mobile viewport.
  *
- * Honest limits (JS main-world injection cannot do better):
- * - Workers/ServiceWorkers are not covered; the main process must set the
- *   session User-Agent (and Accept-Language) so headers, workers, and this
- *   script agree.
+ * Geolocation is deliberately NOT faked in JS: CDP
+ * Emulation.setGeolocationOverride (sessionPolicy, accuracy
+ * GEO_ACCURACY_METERS) plus the session permission handler are the single
+ * source, so a user denial is a real native PERMISSION_DENIED with real
+ * GeolocationPosition/Coordinates prototypes, and accuracy can never
+ * disagree between a JS hook and CDP.
+ *
+ * Honest limits (JS main-world injection cannot do better; exported as
+ * INJECTION_LIMITS for any UI that wants to state them):
+ * - Workers/ServiceWorkers are not covered by this script; the main
+ *   process sets the session User-Agent/Accept-Language and CDP overrides
+ *   so headers agree, but a worker's navigator values are Chromium's.
  * - WebRTC 'proxy'/'public' cannot be enforced from JS; the main process
- *   must set Electron's webRTC IP handling policy. 'disabled' removes
- *   RTCPeerConnection, which is functional but detectable as absence.
+ *   sets Electron's webRTC IP handling policy (and treats 'public' with a
+ *   TCP proxy as 'proxy' — see sessionPolicy.webrtcPolicy). 'disabled'
+ *   removes RTCPeerConnection, which is functional but detectable as
+ *   absence.
  * - Date.prototype.toString() zone abbreviation/name is not spoofed;
  *   Intl.DateTimeFormat (incl. resolvedOptions) and getTimezoneOffset are.
- * - permissions.query returns a plain status object, not a real
- *   PermissionStatus instance; UA-CH GREASE brand is approximated.
- * - Network downlink is capped at 10 Mbps like real Chrome (Android's
- *   cellular values exceed the Chrome cap and are not copied).
+ * - Fonts: document.fonts.check is whitelisted to the claimed OS core
+ *   fonts, but canvas measureText metrics and text rendering still use
+ *   locally installed fonts (canvas readback noise perturbs the hash, not
+ *   the metrics). A site measuring text widths can still infer fonts.
+ * - Voices: speechSynthesis voices are renamed/filtered to a generic set
+ *   for the claimed OS, but the underlying TTS engine is the host's.
+ * - WebGPU: adapter.info is spoofed to the claimed GPU family, but
+ *   adapter features/limits are the real adapter's (faking them would
+ *   break WebGPU sites); they can narrow down the real GPU class.
+ * - navigator.plugins/mimeTypes, media codecs (canPlayType /
+ *   MediaSource.isTypeSupported / WebCodecs), and keyboard layout are
+ *   Chromium's real values.
+ * - Network downlink is capped at 10 Mbps like real Chrome.
  * Everything is wrapped so a failure in one hook never breaks the page.
  */
-const { noiseSeeds } = require('./fingerprint');
+const {
+  noiseSeeds,
+  desktopIdentityFromWindows,
+  mobileIdentityFromAndroid,
+  screenGeometry,
+} = require('./fingerprint');
+const { expandLanguages, formatAcceptLanguage } = require('./profile');
 
 const LOCATION_MODES = ['auto', 'off', 'custom', 'resolved'];
 const NETWORK_TYPES = ['cellular', 'wifi', 'auto'];
 const WEBRTC_MODES = ['proxy', 'disabled', 'public'];
+
+// Single geolocation accuracy for the CDP override (sessionPolicy imports
+// this). City-level exit coordinates claiming 50 m would itself be a tell;
+// 500 m is a plausible desktop Wi-Fi fix.
+const GEO_ACCURACY_METERS = 500;
+
+const INJECTION_LIMITS = Object.freeze([
+  'workers: navigator values inside Workers/ServiceWorkers are not spoofed by the injection script',
+  'fonts: canvas text metrics still use locally installed fonts; only document.fonts.check is whitelisted',
+  'voices: speechSynthesis voices are renamed to a generic set; the TTS engine remains the host one',
+  'webgpu: adapter.info is spoofed, adapter features/limits remain the real adapter values',
+  'plugins/codecs/keyboard-layout: navigator.plugins, media codec support and keyboard layout are Chromium real values',
+  'date-tostring: Date.prototype.toString() zone name is not spoofed (Intl and getTimezoneOffset are)',
+]);
+
+// Core fonts shipped with each claimed OS. document.fonts.check answers
+// true only for these (plus fonts actually loaded via @font-face, which
+// are checked natively), so probing for host-only fonts (e.g. Linux
+// families on a Windows identity) finds nothing.
+const DESKTOP_CORE_FONTS = [
+  'arial', 'arial black', 'calibri', 'cambria', 'candara', 'comic sans ms',
+  'consolas', 'constantia', 'corbel', 'courier new', 'georgia', 'impact',
+  'lucida console', 'lucida sans unicode', 'microsoft sans serif',
+  'palatino linotype', 'segoe ui', 'segoe ui emoji', 'segoe ui symbol',
+  'symbol', 'tahoma', 'times new roman', 'trebuchet ms', 'verdana',
+  'webdings', 'wingdings', 'ms gothic', 'ms pgothic', 'microsoft yahei',
+  'simsun', 'malgun gothic',
+];
+const MOBILE_CORE_FONTS = [
+  'roboto', 'noto sans', 'noto sans arabic', 'noto color emoji',
+  'droid sans', 'sans-serif', 'serif', 'monospace',
+];
+const GENERIC_FONT_FAMILIES = [
+  'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui',
+  'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'math', 'emoji',
+  'fangsong',
+];
 
 // --- Script fragments --------------------------------------------------------
 // These functions are serialized with Function.prototype.toString and run in
@@ -71,17 +139,24 @@ function kunHelpers() {
   function defineGetter(obj, prop, getter) {
     if (!obj) return;
     var found = findDescriptor(obj, prop);
-    if (!found || typeof found.desc.get !== 'function') return;
-    var origGet = found.desc.get;
-    var wrapped = function () {
-      // Validate receiver natively so proto[prop] throws the WebIDL TypeError.
-      Reflect.apply(origGet, this, []);
-      return getter.call(this);
-    };
-    markNative(wrapped, origGet.name || ('get ' + prop));
+    if (!found) return;
+    var wrapped = function () { return getter.call(this); };
+    if (typeof found.desc.get === 'function') {
+      var origGet = found.desc.get;
+      wrapped = function () {
+        // Validate receiver natively so proto[prop] throws the WebIDL TypeError.
+        Reflect.apply(origGet, this, []);
+        return getter.call(this);
+      };
+      markNative(wrapped, origGet.name || ('get ' + prop));
+    } else {
+      // Data property (only in non-browser realms; real WebIDL surfaces
+      // are accessors): convert to a getter with the same enumerability.
+      markNative(wrapped, 'get ' + prop);
+    }
     try {
       Object.defineProperty(found.owner, prop, {
-        configurable: found.desc.configurable,
+        configurable: true,
         enumerable: found.desc.enumerable,
         get: wrapped,
         set: found.desc.set,
@@ -120,6 +195,19 @@ function kunHelpers() {
     } catch (e) { return null; }
     return orig;
   }
+  // Object with the real WebIDL prototype (instanceof / proto chain hold)
+  // and own data properties shadowing the native getters.
+  function fakeInstance(Ctor, props) {
+    var obj = Ctor && Ctor.prototype ? Object.create(Ctor.prototype) : {};
+    Object.keys(props).forEach(function (key) {
+      try {
+        Object.defineProperty(obj, key, {
+          value: props[key], writable: true, enumerable: true, configurable: true,
+        });
+      } catch (e) { obj[key] = props[key]; }
+    });
+    return obj;
+  }
   function mulberry32(seed) {
     var a = seed >>> 0;
     return function () {
@@ -129,29 +217,49 @@ function kunHelpers() {
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
   }
-  // +-1 LSB on a sparse deterministic set of non-transparent pixels.
-  // Tiny (<16x16) probe canvases and blank canvases are never touched.
-  function perturbRgba(data, width, height, baseSeed) {
+  function hash32(seed, x, y) {
+    var h = (seed ^ Math.imul(x + 1, 374761393) ^ Math.imul(y + 1, 668265263)) >>> 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+    return (h ^ (h >>> 16)) >>> 0;
+  }
+  // Per-pixel LSB noise that is IDEMPOTENT and position-absolute: a sparse
+  // deterministic set of pixels (hash of seed+absolute x/y) has one
+  // channel's least-significant bit SET to a seed-derived bit. Setting
+  // (not flipping/adding) means:
+  // - partial sub-rect reads agree with full reads pixel-for-pixel;
+  // - round-trips (read -> write back -> read/encode) do not accumulate
+  //   or revert: f(f(v)) === f(v);
+  // - encoded clones agree with direct reads.
+  // Fully transparent pixels are untouched, so a blank canvas stays blank.
+  // Any size >= 2x2 is noised (small probe canvases included); a 1x1 read
+  // is left exact because sites legitimately read single-pixel colours.
+  function perturbRgba(data, width, height, baseSeed, offsetX, offsetY, stride) {
     if (!data || !data.length || !baseSeed) return;
-    if ((width | 0) < 16 || (height | 0) < 16) return;
-    var pixelCount = Math.floor(data.length / 4);
-    if (pixelCount <= 0) return;
-    var rng = mulberry32((baseSeed ^ Math.imul(width | 0, 374761393) ^ Math.imul(height | 0, 668265263)) >>> 0);
-    var samples = Math.min(16, pixelCount);
-    var touched = 0;
-    for (var attempt = 0; attempt < samples * 4 && touched < samples; attempt++) {
-      var idx = Math.floor(rng() * pixelCount) * 4;
-      if (data[idx + 3] === 0 && (data[idx] | data[idx + 1] | data[idx + 2]) === 0) continue;
-      var channel = Math.floor(rng() * 3);
-      var next = data[idx + channel] + (rng() < 0.5 ? -1 : 1);
-      data[idx + channel] = next < 0 ? 1 : next > 255 ? 254 : next;
-      touched++;
+    var w = width | 0;
+    var h = height | 0;
+    if (w < 2 || h < 2) return;
+    var step = stride === 3 ? 3 : 4;
+    var ox = offsetX | 0;
+    var oy = offsetY | 0;
+    var pixelCount = Math.min(w * h, Math.floor(data.length / step));
+    for (var i = 0; i < pixelCount; i++) {
+      var x = ox + (i % w);
+      var y = oy + Math.floor(i / w);
+      var hash = hash32(baseSeed, x, y);
+      if (hash % 8 !== 0) continue; // ~1/8 of pixels, ~half visibly change (even 8x8 probes move)
+      var idx = i * step;
+      if (step === 4 && data[idx + 3] === 0 &&
+          (data[idx] | data[idx + 1] | data[idx + 2]) === 0) continue;
+      var channel = (hash >>> 4) % 3;
+      var bit = (hash >>> 8) & 1;
+      data[idx + channel] = (data[idx + channel] & 0xfe) | bit;
     }
   }
   return {
     markNative: markNative, safe: safe, defineGetter: defineGetter,
     defineValue: defineValue, wrapMethod: wrapMethod,
-    mulberry32: mulberry32, perturbRgba: perturbRgba,
+    fakeInstance: fakeInstance, mulberry32: mulberry32,
+    perturbRgba: perturbRgba,
   };
 }
 
@@ -163,7 +271,10 @@ function kunBase(cfg, H) {
     H.defineGetter(nav, 'language', function () { return languages[0]; });
     H.defineGetter(nav, 'languages', function () { return languages; });
   });
-  // Timezone via Intl + getTimezoneOffset (both modes).
+  // Timezone + locale via Intl (both modes). Every Intl constructor gets
+  // the spoofed default locale; DateTimeFormat also the spoofed zone.
+  // Wrapper length/name/prototype match the native constructor (length 0
+  // for most, 2 for DisplayNames — copied from the original, not guessed).
   H.safe(function () {
     function patchIntl(name, isDate) {
       var Orig = globalThis.Intl && globalThis.Intl[name];
@@ -178,14 +289,17 @@ function kunBase(cfg, H) {
       };
       Wrapped.prototype = Orig.prototype;
       if (Orig.supportedLocalesOf) Wrapped.supportedLocalesOf = Orig.supportedLocalesOf;
+      try { Object.defineProperty(Wrapped, 'length', { value: Orig.length, configurable: true }); } catch (e) {}
       H.markNative(Wrapped, name);
       try {
         Object.defineProperty(globalThis.Intl, name, { value: Wrapped, writable: true, configurable: true });
       } catch (e) {}
     }
-    patchIntl('DateTimeFormat', true);
-    patchIntl('NumberFormat', false);
-    patchIntl('Collator', false);
+    ['DateTimeFormat', 'NumberFormat', 'Collator', 'PluralRules',
+      'ListFormat', 'RelativeTimeFormat', 'DisplayNames', 'Segmenter',
+      'DurationFormat'].forEach(function (name) {
+      patchIntl(name, name === 'DateTimeFormat');
+    });
   });
   H.safe(function () {
     function tzOffsetMinutes(date) {
@@ -204,70 +318,8 @@ function kunBase(cfg, H) {
       try { return -tzOffsetMinutes(this); } catch (e) { return Reflect.apply(orig, this, args); }
     });
   });
-  // Geolocation per locationMode; 'auto' leaves the native implementation.
-  H.safe(function () {
-    if (cfg.locationMode === 'auto') return;
-    var Geo = globalThis.Geolocation;
-    if (!Geo || !Geo.prototype) return;
-    if (cfg.locationMode === 'off') {
-      var deny = function (success, failure) {
-        if (typeof success !== 'function') throw new TypeError('A callback is required.');
-        if (typeof failure === 'function') {
-          var error = {
-            code: 1, message: 'User denied geolocation prompt',
-            PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3,
-          };
-          setTimeout(function () { failure(error); }, 0);
-        }
-      };
-      H.wrapMethod(Geo.prototype, 'getCurrentPosition', function (orig, args) {
-        if (!(this instanceof Geo)) return Reflect.apply(orig, this, args);
-        return deny(args[0], args[1]);
-      });
-      H.wrapMethod(Geo.prototype, 'watchPosition', function (orig, args) {
-        if (!(this instanceof Geo)) return Reflect.apply(orig, this, args);
-        deny(args[0], args[1]);
-        return 0;
-      });
-      return;
-    }
-    // custom / resolved: deliver the configured coordinates.
-    var nextWatch = 1;
-    var watchers = new Set();
-    function deliver(callback, id) {
-      setTimeout(function () {
-        if (id !== undefined && !watchers.has(id)) return;
-        var coords = {
-          latitude: cfg.latitude, longitude: cfg.longitude, accuracy: 500,
-          altitude: null, altitudeAccuracy: null, heading: null, speed: null,
-        };
-        coords.toJSON = function () {
-          return {
-            latitude: coords.latitude, longitude: coords.longitude, accuracy: coords.accuracy,
-            altitude: null, altitudeAccuracy: null, heading: null, speed: null,
-          };
-        };
-        callback({ coords: coords, timestamp: Date.now() });
-      }, 0);
-    }
-    H.wrapMethod(Geo.prototype, 'getCurrentPosition', function (orig, args) {
-      if (!(this instanceof Geo)) return Reflect.apply(orig, this, args);
-      if (typeof args[0] !== 'function') throw new TypeError('A callback is required.');
-      deliver(args[0]);
-    });
-    H.wrapMethod(Geo.prototype, 'watchPosition', function (orig, args) {
-      if (!(this instanceof Geo)) return Reflect.apply(orig, this, args);
-      if (typeof args[0] !== 'function') throw new TypeError('A callback is required.');
-      var id = nextWatch++;
-      watchers.add(id);
-      deliver(args[0], id);
-      return id;
-    });
-    H.wrapMethod(Geo.prototype, 'clearWatch', function (orig, args) {
-      if (!(this instanceof Geo)) return Reflect.apply(orig, this, args);
-      watchers.delete(args[0]);
-    });
-  });
+  // Geolocation: intentionally no JS hook (see header). CDP override +
+  // session permission handler decide; denial is native and respected.
   // NetworkInformation per networkType; 'auto' leaves native values.
   H.safe(function () {
     if (!cfg.network || !nav || !nav.connection) return;
@@ -284,20 +336,27 @@ function kunBase(cfg, H) {
       H.defineValue(globalThis, 'webkitRTCPeerConnection', undefined);
     }
   });
-  // permissions.query coherence for geolocation / notifications.
+  // permissions.query coherence. Geolocation delegates to the native query
+  // (real prompt/granted/denied from the session permission handler),
+  // except locationMode 'off' where the handler always denies. The
+  // notifications shortcut returns a real-prototype status object.
   H.safe(function () {
     if (!nav || !nav.permissions) return;
     function status(name, state) {
-      return {
+      var obj = H.fakeInstance(globalThis.PermissionStatus, {
         name: name, state: state, onchange: null,
-        addEventListener: function () {}, removeEventListener: function () {},
-        dispatchEvent: function () { return true; },
-      };
+      });
+      if (!globalThis.PermissionStatus) {
+        obj.addEventListener = function () {};
+        obj.removeEventListener = function () {};
+        obj.dispatchEvent = function () { return true; };
+      }
+      return obj;
     }
     H.wrapMethod(nav.permissions, 'query', function (orig, args) {
       var name = args[0] && args[0].name;
-      if (name === 'geolocation' && cfg.locationMode !== 'auto') {
-        return Promise.resolve(status(name, cfg.locationMode === 'off' ? 'denied' : 'granted'));
+      if (name === 'geolocation' && cfg.locationMode === 'off') {
+        return Promise.resolve(status(name, 'denied'));
       }
       if (name === 'notifications' && typeof globalThis.Notification !== 'undefined') {
         var p = globalThis.Notification.permission;
@@ -310,82 +369,227 @@ function kunBase(cfg, H) {
 
 function kunIsolation(cfg, H) {
   var nav = globalThis.navigator;
-  var win = cfg.windows;
-  // Navigator / screen device identity (only with a Windows fingerprint).
-  if (win) {
+  var dev = cfg.device;
+  if (dev) {
     H.safe(function () {
-      H.defineGetter(nav, 'platform', function () { return win.platform; });
-      H.defineGetter(nav, 'userAgent', function () { return win.userAgent; });
-      H.defineGetter(nav, 'appVersion', function () { return win.userAgent.replace(/^Mozilla\//, ''); });
+      H.defineGetter(nav, 'platform', function () { return dev.platform; });
+      H.defineGetter(nav, 'userAgent', function () { return dev.userAgent; });
+      H.defineGetter(nav, 'appVersion', function () { return dev.userAgent.replace(/^Mozilla\//, ''); });
       H.defineGetter(nav, 'vendor', function () { return 'Google Inc.'; });
-      H.defineGetter(nav, 'hardwareConcurrency', function () { return win.hardwareConcurrency; });
-      H.defineGetter(nav, 'deviceMemory', function () { return win.deviceMemory; });
-      H.defineGetter(nav, 'maxTouchPoints', function () { return win.maxTouchPoints; });
+      H.defineGetter(nav, 'hardwareConcurrency', function () { return dev.hardwareConcurrency; });
+      H.defineGetter(nav, 'deviceMemory', function () { return dev.deviceMemory; });
+      H.defineGetter(nav, 'maxTouchPoints', function () { return dev.maxTouchPoints; });
       H.defineGetter(nav, 'webdriver', function () { return false; });
       H.defineGetter(nav, 'productSub', function () { return '20030107'; });
     });
+    // UA-CH from the single lib/fingerprint source: identical brands
+    // (GREASE included), platformVersion, model and mobile flag to the
+    // Sec-CH-UA* headers the main process sets via CDP.
     H.safe(function () {
-      var major = String(win.chromeVersion).split('.')[0];
-      var brands = [
-        { brand: 'Chromium', version: major },
-        { brand: 'Google Chrome', version: major },
-        { brand: 'Not-A.Brand', version: '99' },
-      ];
-      var fullVersionList = brands.map(function (b) {
-        return { brand: b.brand, version: b.brand === 'Not-A.Brand' ? '99.0.0.0' : win.chromeVersion };
-      });
-      var uaData = {
-        brands: brands, mobile: false, platform: 'Windows',
-        getHighEntropyValues: function () {
-          return Promise.resolve({
-            architecture: 'x86', bitness: '64', brands: brands, fullVersionList: fullVersionList,
-            mobile: false, model: '', platform: 'Windows',
-            platformVersion: win.os === 'Windows 11' ? '15.0.0' : '10.0.0',
-            uaFullVersion: win.chromeVersion, wow64: false,
-          });
-        },
-        toJSON: function () { return { brands: brands, mobile: false, platform: 'Windows' }; },
+      var hints = dev.uaCh;
+      function frozenBrands(list) {
+        return Object.freeze(list.map(function (b) {
+          return Object.freeze({ brand: b.brand, version: b.version });
+        }));
+      }
+      var getHighEntropyValues = function (requested) {
+        if (!requested || typeof requested !== 'object' ||
+            typeof requested[Symbol.iterator] !== 'function') {
+          throw new TypeError('Failed to execute \'getHighEntropyValues\' on \'NavigatorUAData\': The provided value cannot be converted to a sequence.');
+        }
+        var wanted = {};
+        Array.prototype.forEach.call(requested, function (hint) { wanted[String(hint)] = true; });
+        var result = {
+          brands: frozenBrands(hints.brands),
+          mobile: hints.mobile,
+          platform: hints.platform,
+        };
+        if (wanted.architecture) result.architecture = hints.architecture;
+        if (wanted.bitness) result.bitness = hints.bitness;
+        if (wanted.formFactors) result.formFactors = hints.formFactors.slice();
+        if (wanted.fullVersionList) result.fullVersionList = frozenBrands(hints.fullVersionList);
+        if (wanted.model) result.model = hints.model;
+        if (wanted.platformVersion) result.platformVersion = hints.platformVersion;
+        if (wanted.uaFullVersion) result.uaFullVersion = hints.fullVersion;
+        if (wanted.wow64) result.wow64 = hints.wow64;
+        return Promise.resolve(result);
       };
+      try { Object.defineProperty(getHighEntropyValues, 'length', { value: 1, configurable: true }); } catch (e) {}
+      H.markNative(getHighEntropyValues, 'getHighEntropyValues');
+      var uaData = H.fakeInstance(globalThis.NavigatorUAData, {
+        brands: frozenBrands(hints.brands),
+        mobile: hints.mobile,
+        platform: hints.platform,
+        getHighEntropyValues: getHighEntropyValues,
+      });
+      if (!globalThis.NavigatorUAData) {
+        uaData.toJSON = function () {
+          return { brands: frozenBrands(hints.brands), mobile: hints.mobile, platform: hints.platform };
+        };
+      }
       H.defineGetter(nav, 'userAgentData', function () { return uaData; });
     });
     H.safe(function () {
       var scr = globalThis.screen;
-      H.defineGetter(scr, 'width', function () { return win.width; });
-      H.defineGetter(scr, 'height', function () { return win.height; });
-      H.defineGetter(scr, 'availWidth', function () { return win.width; });
-      H.defineGetter(scr, 'availHeight', function () { return win.availHeight; });
-      H.defineGetter(scr, 'availLeft', function () { return 0; });
-      H.defineGetter(scr, 'availTop', function () { return 0; });
+      var geo = dev.geometry;
+      H.defineGetter(scr, 'width', function () { return dev.width; });
+      H.defineGetter(scr, 'height', function () { return dev.height; });
+      H.defineGetter(scr, 'availWidth', function () { return geo.availWidth; });
+      H.defineGetter(scr, 'availHeight', function () { return geo.availHeight; });
+      H.defineGetter(scr, 'availLeft', function () { return geo.availLeft; });
+      H.defineGetter(scr, 'availTop', function () { return geo.availTop; });
       H.defineGetter(scr, 'colorDepth', function () { return 24; });
       H.defineGetter(scr, 'pixelDepth', function () { return 24; });
-      H.defineGetter(globalThis, 'devicePixelRatio', function () { return win.pixelRatio; });
+      H.defineGetter(globalThis, 'devicePixelRatio', function () { return dev.pixelRatio; });
+      // Window geometry coherent with the CDP device-metrics viewport:
+      // inner <= avail, outer = inner + browser UI, never inner == screen
+      // height while availHeight is smaller.
+      H.defineGetter(globalThis, 'innerWidth', function () { return geo.viewportWidth; });
+      H.defineGetter(globalThis, 'innerHeight', function () { return geo.viewportHeight; });
+      H.defineGetter(globalThis, 'outerWidth', function () { return geo.outerWidth; });
+      H.defineGetter(globalThis, 'outerHeight', function () { return geo.outerHeight; });
+      H.defineGetter(globalThis, 'screenX', function () { return geo.screenX; });
+      H.defineGetter(globalThis, 'screenY', function () { return geo.screenY; });
+      H.defineGetter(globalThis, 'screenLeft', function () { return geo.screenX; });
+      H.defineGetter(globalThis, 'screenTop', function () { return geo.screenY; });
       if (scr && scr.orientation) {
-        H.defineGetter(scr.orientation, 'type', function () { return 'landscape-primary'; });
+        var mobile = dev.kind === 'mobile';
+        H.defineGetter(scr.orientation, 'type', function () {
+          return mobile ? 'portrait-primary' : 'landscape-primary';
+        });
         H.defineGetter(scr.orientation, 'angle', function () { return 0; });
       }
+    });
+    // WebGPU adapter.info spoofed to the claimed GPU family; the real
+    // adapter/device keep working. Features/limits stay real (documented
+    // limit — faking them breaks WebGPU sites).
+    H.safe(function () {
+      var gpu = nav && nav.gpu;
+      if (!gpu || !dev.webgpu) return;
+      // wrapMethod walks the prototype chain and patches the owner
+      // (GPU.prototype in Chrome).
+      H.wrapMethod(gpu, 'requestAdapter', function (orig, args) {
+        var promise = Reflect.apply(orig, this, args);
+        if (!promise || typeof promise.then !== 'function') return promise;
+        return promise.then(function (adapter) {
+          if (!adapter) return adapter;
+          H.safe(function () {
+            var info = H.fakeInstance(globalThis.GPUAdapterInfo, {
+              vendor: dev.webgpu.vendor,
+              architecture: dev.webgpu.architecture,
+              device: dev.webgpu.device,
+              description: dev.webgpu.description,
+            });
+            H.defineGetter(adapter, 'info', function () { return info; });
+            if (typeof adapter.requestAdapterInfo === 'function') {
+              H.wrapMethod(adapter, 'requestAdapterInfo', function () {
+                return Promise.resolve(info);
+              });
+            }
+          });
+          return adapter;
+        });
+      });
+    });
+    // document.fonts.check whitelist (see header limits for metrics).
+    H.safe(function () {
+      var doc = globalThis.document;
+      if (!doc || !doc.fonts || typeof doc.fonts.check !== 'function') return;
+      var whitelist = {};
+      dev.coreFonts.forEach(function (f) { whitelist[f] = true; });
+      function familiesOf(font) {
+        var text = String(font || '');
+        // CSS font shorthand: [style variant weight stretch] size[/lh] family[, family]*
+        var match = /(?:^|\s)(?:\d+(?:\.\d+)?(?:px|pt|em|rem|%|vw|vh|vmin|vmax|cm|mm|in|pc|ex|ch|q)|xx-small|x-small|small|medium|large|x-large|xx-large|smaller|larger)(?:\/\S+)?\s+(.+)$/i.exec(text);
+        var familyPart = match ? match[1] : text;
+        return familyPart.split(',').map(function (part) {
+          return part.trim().replace(/^["']|["']$/g, '').toLowerCase();
+        }).filter(Boolean);
+      }
+      H.wrapMethod(doc.fonts, 'check', function (orig, args) {
+        var families = familiesOf(args[0]);
+        if (!families.length) return Reflect.apply(orig, this, args);
+        // Fonts actually loaded via @font-face are answered natively.
+        var loaded = {};
+        H.safe(function () {
+          doc.fonts.forEach(function (face) {
+            if (face && face.family) {
+              loaded[String(face.family).replace(/^["']|["']$/g, '').toLowerCase()] = true;
+            }
+          });
+        });
+        var first = families[0];
+        if (loaded[first]) return Reflect.apply(orig, this, args);
+        return whitelist[first] === true;
+      });
+    });
+    // Speech voices renamed/filtered to a generic set for the claimed OS.
+    // Real voice objects are reused (utterance.voice accepts them) with
+    // name/lang/voiceURI shadowed; count is capped like a stock install.
+    H.safe(function () {
+      var synth = globalThis.speechSynthesis;
+      if (!synth || typeof synth.getVoices !== 'function') return;
+      var renamed = new WeakMap();
+      var genericNames = dev.kind === 'mobile'
+        ? ['Google US English', 'Google UK English Female']
+        : ['Microsoft David - English (United States)',
+          'Microsoft Zira - English (United States)',
+          'Microsoft Mark - English (United States)'];
+      H.wrapMethod(synth, 'getVoices', function (orig, args) {
+        var voices = Reflect.apply(orig, this, args) || [];
+        if (!voices.length) return voices;
+        var langBase = String(cfg.languages[0] || 'en').split('-')[0].toLowerCase();
+        var sorted = voices.slice().sort(function (a, b) {
+          var score = function (v) {
+            var lang = String(v.lang || '').toLowerCase();
+            if (lang.indexOf(langBase) === 0) return 0;
+            if (lang.indexOf('en') === 0) return 1;
+            return 2;
+          };
+          return score(a) - score(b);
+        });
+        return sorted.slice(0, genericNames.length).map(function (voice, index) {
+          if (!renamed.has(voice)) {
+            var name = genericNames[index] || genericNames[0];
+            H.safe(function () {
+              H.defineGetter(voice, 'name', function () { return name; });
+              H.defineGetter(voice, 'lang', function () { return 'en-US'; });
+              H.defineGetter(voice, 'voiceURI', function () { return name; });
+              H.defineGetter(voice, 'default', function () { return index === 0; });
+              H.defineGetter(voice, 'localService', function () { return true; });
+            });
+            renamed.set(voice, voice);
+          }
+          return voice;
+        });
+      });
     });
   }
   // Canvas 2D noise: getImageData, toDataURL, toBlob, OffscreenCanvas.
   H.safe(function () {
     var seed = cfg.noise.canvas;
     if (!seed) return;
-    var ctxProto = globalThis.CanvasRenderingContext2D && globalThis.CanvasRenderingContext2D.prototype;
-    H.wrapMethod(ctxProto, 'getImageData', function (orig, args) {
-      var imageData = Reflect.apply(orig, this, args);
-      try { H.perturbRgba(imageData.data, imageData.width, imageData.height, seed); } catch (e) {}
-      return imageData;
-    });
-    var offCtxProto = globalThis.OffscreenCanvasRenderingContext2D &&
-      globalThis.OffscreenCanvasRenderingContext2D.prototype;
-    H.wrapMethod(offCtxProto, 'getImageData', function (orig, args) {
-      var imageData = Reflect.apply(orig, this, args);
-      try { H.perturbRgba(imageData.data, imageData.width, imageData.height, seed); } catch (e) {}
-      return imageData;
-    });
+    function hookGetImageData(proto) {
+      H.wrapMethod(proto, 'getImageData', function (orig, args) {
+        var imageData = Reflect.apply(orig, this, args);
+        try {
+          // Absolute offset so sub-rect reads match full-canvas reads.
+          // Negative/flipped rects: ImageData starts at min(x, x+w).
+          var sx = args.length >= 4 ? Math.min(args[0] | 0, (args[0] | 0) + (args[2] | 0)) : 0;
+          var sy = args.length >= 4 ? Math.min(args[1] | 0, (args[1] | 0) + (args[3] | 0)) : 0;
+          H.perturbRgba(imageData.data, imageData.width, imageData.height, seed, sx, sy, 4);
+        } catch (e) {}
+        return imageData;
+      });
+    }
+    hookGetImageData(globalThis.CanvasRenderingContext2D &&
+      globalThis.CanvasRenderingContext2D.prototype);
+    hookGetImageData(globalThis.OffscreenCanvasRenderingContext2D &&
+      globalThis.OffscreenCanvasRenderingContext2D.prototype);
     function cloneWithNoise(source) {
       var w = source.width | 0;
       var h = source.height | 0;
-      if (w < 16 || h < 16) return null;
+      if (w < 2 || h < 2) return null;
       var doc = globalThis.document;
       if (!doc || typeof doc.createElement !== 'function') return null;
       var clone = doc.createElement('canvas');
@@ -418,7 +622,7 @@ function kunIsolation(cfg, H) {
       try {
         var w = this.width | 0;
         var h = this.height | 0;
-        if (w >= 16 && h >= 16 && typeof globalThis.OffscreenCanvas === 'function') {
+        if (w >= 2 && h >= 2 && typeof globalThis.OffscreenCanvas === 'function') {
           var clone = new globalThis.OffscreenCanvas(w, h);
           var ctx = clone.getContext('2d');
           if (ctx) {
@@ -436,10 +640,10 @@ function kunIsolation(cfg, H) {
   H.safe(function () {
     [globalThis.WebGLRenderingContext, globalThis.WebGL2RenderingContext].forEach(function (Ctor) {
       if (!Ctor || !Ctor.prototype) return;
-      if (win) {
+      if (dev) {
         H.wrapMethod(Ctor.prototype, 'getParameter', function (orig, args) {
-          if (args[0] === 37445) return win.vendor;   // UNMASKED_VENDOR_WEBGL
-          if (args[0] === 37446) return win.renderer; // UNMASKED_RENDERER_WEBGL
+          if (args[0] === 37445) return dev.vendor;   // UNMASKED_VENDOR_WEBGL
+          if (args[0] === 37446) return dev.renderer; // UNMASKED_RENDERER_WEBGL
           return Reflect.apply(orig, this, args);
         });
       }
@@ -447,9 +651,15 @@ function kunIsolation(cfg, H) {
         H.wrapMethod(Ctor.prototype, 'readPixels', function (orig, args) {
           var result = Reflect.apply(orig, this, args);
           try {
+            // readPixels(x, y, width, height, format, type, pixels[, ...])
             var pixels = args[6];
-            if (pixels && typeof pixels.length === 'number' && pixels.BYTES_PER_ELEMENT === 1) {
-              H.perturbRgba(pixels, args[2] || 0, args[3] || 0, cfg.noise.webgl);
+            var format = args[4];
+            var type = args[5];
+            var stride = format === 6407 ? 3 : format === 6408 ? 4 : 0; // RGB / RGBA
+            if (stride && type === 5121 && pixels &&
+                typeof pixels.length === 'number' && pixels.BYTES_PER_ELEMENT === 1) {
+              H.perturbRgba(pixels, args[2] || 0, args[3] || 0, cfg.noise.webgl,
+                args[0] | 0, args[1] | 0, stride);
             }
           } catch (e) {}
           return result;
@@ -506,28 +716,43 @@ function kunIsolation(cfg, H) {
     });
   });
   // Generic media devices: no real device labels/ids in isolation.
+  // Objects carry the real MediaDeviceInfo prototype.
   H.safe(function () {
     if (!nav || !nav.mediaDevices) return;
     function device(kind) {
-      return {
+      var obj = H.fakeInstance(globalThis.MediaDeviceInfo, {
         deviceId: '', kind: kind, label: '', groupId: '',
-        toJSON: function () { return { deviceId: '', kind: kind, label: '', groupId: '' }; },
-      };
+      });
+      if (!globalThis.MediaDeviceInfo) {
+        obj.toJSON = function () { return { deviceId: '', kind: kind, label: '', groupId: '' }; };
+      }
+      return obj;
     }
-    var devices = [device('audioinput'), device('videoinput'), device('audiooutput')];
+    var kinds = dev && dev.kind === 'mobile'
+      ? ['audioinput', 'videoinput', 'audiooutput']
+      : ['audioinput', 'videoinput', 'audiooutput'];
+    var devices = kinds.map(device);
     H.wrapMethod(nav.mediaDevices, 'enumerateDevices', function () {
       return Promise.resolve(devices.slice());
     });
   });
-  // Stable desktop battery (plugged in, full).
+  // Stable battery: plugged-in desktop / typical phone charge. Real
+  // BatteryManager prototype; same object on every getBattery() call.
   H.safe(function () {
-    var battery = {
-      charging: true, chargingTime: 0, dischargingTime: Infinity, level: 1,
+    var mobile = dev && dev.kind === 'mobile';
+    var battery = H.fakeInstance(globalThis.BatteryManager, {
+      charging: !mobile,
+      chargingTime: mobile ? Infinity : 0,
+      dischargingTime: mobile ? 28800 : Infinity,
+      level: mobile ? 0.87 : 1,
       onchargingchange: null, onchargingtimechange: null,
       ondischargingtimechange: null, onlevelchange: null,
-      addEventListener: function () {}, removeEventListener: function () {},
-      dispatchEvent: function () { return true; },
-    };
+    });
+    if (!globalThis.BatteryManager) {
+      battery.addEventListener = function () {};
+      battery.removeEventListener = function () {};
+      battery.dispatchEvent = function () { return true; };
+    }
     H.wrapMethod(nav, 'getBattery', function () { return Promise.resolve(battery); });
   });
 }
@@ -563,19 +788,62 @@ function choice(value, allowed, fallback, name) {
 }
 
 /**
- * env: { seed, highProtectionNoIsolation, windows|null, languages, timeZone,
- * latitude, longitude, locationMode, networkType, webrtcMode }
+ * Resolves the single device identity for an env, or null in desktop
+ * no-isolation mode. Throws on mobile+no-isolation (hybrid) and on a
+ * missing/incoherent stored fingerprint in isolation — the caller must
+ * fail closed instead of browsing with a half-spoofed identity.
+ * env: { seed, highProtectionNoIsolation, desktopMode, windows,
+ * androidFingerprint, chromeVersion }
+ */
+function resolveDeviceIdentity(env) {
+  const desktopMode = !env || env.desktopMode !== false;
+  const isolation = !env || env.highProtectionNoIsolation !== true;
+  if (!isolation) {
+    if (!desktopMode) {
+      const error = new TypeError(
+        'وضع الجوال غير متاح مع «حماية عالية بدون عزل»؛ فعّل العزل أو عد إلى وضع سطح المكتب.');
+      error.code = 'MOBILE_NO_ISOLATION_HYBRID';
+      throw error;
+    }
+    return null;
+  }
+  if (!desktopMode) {
+    if (env.mobile && env.mobile.kind === 'mobile' && env.mobile.uaCh) return env.mobile;
+    return mobileIdentityFromAndroid(env.androidFingerprint || null, {
+      seed: env.seed,
+      chromeVersion: env.chromeVersion,
+    });
+  }
+  const windows = env.windows || env.windowsFingerprint || env.fingerprint;
+  if (!windows) {
+    const error = new TypeError('لا توجد بصمة سطح مكتب لهذا الملف؛ لن يُفتح دون هوية معزولة كاملة.');
+    error.code = 'FINGERPRINT_INVALID';
+    throw error;
+  }
+  return desktopIdentityFromWindows(windows, env.chromeVersion);
+}
+
+/**
+ * env: { seed, highProtectionNoIsolation, desktopMode, windows,
+ * androidFingerprint, chromeVersion, languages, timeZone, latitude,
+ * longitude, locationMode, networkType, webrtcMode }
  * Returns the script string to evaluate in the page main world.
  */
 function buildInjectionScript(env) {
   if (!env || typeof env !== 'object') throw new TypeError('env object is required');
   const noise = noiseSeeds(env.seed); // validates the 64-hex seed
   const isolation = env.highProtectionNoIsolation !== true;
+  const desktopMode = env.desktopMode !== false;
 
-  const languages =
+  // Expanded Chrome language list: navigator.languages here and the
+  // Accept-Language header (formatAcceptLanguage) always agree.
+  const rawLanguages =
     Array.isArray(env.languages) && env.languages.length > 0
-      ? env.languages.map((l) => String(l))
-      : ['en-US'];
+      ? env.languages
+      : typeof env.language === 'string' && env.language
+        ? env.language.split(',')
+        : ['en-US'];
+  const languages = expandLanguages(rawLanguages);
   const timeZone = typeof env.timeZone === 'string' && env.timeZone !== '' ? env.timeZone : 'UTC';
   try {
     new Intl.DateTimeFormat('en-US', { timeZone });
@@ -586,44 +854,38 @@ function buildInjectionScript(env) {
   const networkType = choice(env.networkType, NETWORK_TYPES, 'cellular', 'networkType');
   const webrtcMode = choice(env.webrtcMode, WEBRTC_MODES, 'proxy', 'webrtcMode');
 
-  let latitude = null;
-  let longitude = null;
   if (locationMode === 'custom' || locationMode === 'resolved') {
     const coord = (v) =>
       typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
-    latitude = coord(env.latitude);
-    longitude = coord(env.longitude);
+    const latitude = coord(env.latitude);
+    const longitude = coord(env.longitude);
     if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
         !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
       throw new TypeError('custom/resolved locationMode requires valid latitude/longitude');
     }
   }
 
-  let windows = null;
-  if (isolation && env.windows) {
-    const w = env.windows;
-    const chromeMatch = /Chrome\/(\d+(?:\.\d+){1,3})/.exec(String(w.userAgent || ''));
-    if (!chromeMatch || typeof w.vendor !== 'string' || typeof w.renderer !== 'string' ||
-        !(w.width > 0) || !(w.height > 0) || !(w.pixelRatio > 0) ||
-        !Number.isInteger(w.hardwareConcurrency) || !(w.deviceMemory > 0) ||
-        !Number.isInteger(w.maxTouchPoints)) {
-      throw new TypeError('windows fingerprint is incomplete');
-    }
-    windows = {
-      os: w.os === 'Windows 10' ? 'Windows 10' : 'Windows 11',
-      platform: 'Win32',
-      userAgent: w.userAgent,
-      chromeVersion: chromeMatch[1],
-      vendor: w.vendor,
-      renderer: w.renderer,
-      width: w.width,
-      height: w.height,
-      // Windows 11 taskbar is 48 physical px; availHeight is in CSS px.
-      availHeight: w.height - Math.round(48 / w.pixelRatio),
-      pixelRatio: w.pixelRatio,
-      hardwareConcurrency: w.hardwareConcurrency,
-      deviceMemory: w.deviceMemory,
-      maxTouchPoints: w.maxTouchPoints,
+  const identity = resolveDeviceIdentity(env); // throws on hybrid/missing fp
+  let device = null;
+  if (identity) {
+    device = {
+      kind: identity.kind,
+      os: identity.os,
+      platform: identity.platform,
+      userAgent: identity.userAgent,
+      vendor: identity.vendor,
+      renderer: identity.renderer,
+      width: identity.width,
+      height: identity.height,
+      pixelRatio: identity.pixelRatio,
+      hardwareConcurrency: identity.hardwareConcurrency,
+      deviceMemory: identity.deviceMemory,
+      maxTouchPoints: identity.maxTouchPoints,
+      webgpu: identity.webgpu,
+      uaCh: identity.uaCh,
+      geometry: screenGeometry(identity),
+      coreFonts: (identity.kind === 'mobile' ? MOBILE_CORE_FONTS : DESKTOP_CORE_FONTS)
+        .concat(GENERIC_FONT_FAMILIES),
     };
   }
 
@@ -631,12 +893,10 @@ function buildInjectionScript(env) {
     noise,
     languages,
     timeZone,
-    latitude,
-    longitude,
     locationMode,
     network: networkValues(networkType, noise.network),
     webrtcMode,
-    windows, // null in no-isolation mode: identity never enters the script
+    device, // null in no-isolation mode: identity never enters the script
   };
   const cfgJson = JSON.stringify(cfg)
     .replace(/</g, '\\u003c')
@@ -657,4 +917,13 @@ function buildInjectionScript(env) {
   return parts.join('\n');
 }
 
-module.exports = { buildInjectionScript };
+module.exports = {
+  buildInjectionScript,
+  resolveDeviceIdentity,
+  GEO_ACCURACY_METERS,
+  INJECTION_LIMITS,
+  // Re-exported so header/JS language formatting has one home.
+  formatAcceptLanguage,
+  expandLanguages,
+  desktopModeOf: (env) => !env || env.desktopMode !== false,
+};

@@ -2,14 +2,14 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {
-  app, BrowserWindow, ipcMain, safeStorage, nativeTheme, dialog, shell, session,
+  app, BrowserWindow, ipcMain, safeStorage, nativeTheme, dialog, shell, session, Menu,
 } = require('electron');
 const cryptoLib = require('../lib/crypto');
 const { Store } = require('./store');
 const { ApiClient } = require('./api');
-const { SyncService, normalizeLibrary } = require('./sync');
+const { SyncService } = require('./sync');
 const { ProfileService, windowsPresets } = require('./profiles');
-const { BrowserManager } = require('./browserWindow');
+const { BrowserManager, STATE_DOWNLOAD_FAILED_MESSAGE } = require('./browserWindow');
 const sessionPolicy = require('./sessionPolicy');
 const { probeProxy } = require('./proxyCheck');
 const { isObject, str, cleanId, arabicError, shouldUseLegacyKunUserData } = require('./util');
@@ -54,6 +54,11 @@ let accountProxies = [];
 let accountProxiesError = '';
 let syncStatus = { busy: false, message: '', lastSyncAt: '' };
 let quitting = false;
+let logoutInProgress = false;
+let authExpired = false;
+const SESSION_EXPIRED_MESSAGE =
+  'انتهت جلستك. سجّل الدخول من جديد لمتابعة المزامنة وفتح البروفايلات؛ ' +
+  'بياناتك المحلية والسحابية لم تُمسح.';
 // profileId -> in-flight open promise. Opening is slow (proxy probe + cloud
 // state restore); without this, double-clicking "فتح" — or a bulk open
 // overlapping a single open — could prepare and create two windows for the
@@ -86,6 +91,8 @@ function portalState() {
   const bucket = email ? store.account(email) : null;
   return {
     signedIn: isSignedIn(),
+    authExpired,
+    sessionExpiredMessage: authExpired ? SESSION_EXPIRED_MESSAGE : '',
     email,
     lastEmail: store.data.lastEmail || '',
     theme: store.settings.theme || 'system',
@@ -130,20 +137,30 @@ function setSyncStatus(patch) {
 }
 
 async function refreshAccountProxies() {
-  if (!isSignedIn()) {
-    accountProxies = [];
-    return;
+  if (!isSignedIn() || authExpired) {
+    if (!isSignedIn()) accountProxies = [];
+    accountProxiesError = authExpired ? SESSION_EXPIRED_MESSAGE : accountProxiesError;
+    pushPortalState();
+    return { ok: false, error: accountProxiesError };
   }
   try {
     accountProxies = await api.listAccountProxies();
     accountProxiesError = '';
+    pushPortalState();
+    return { ok: true, error: '' };
   } catch (error) {
     accountProxiesError = arabicError(error, 'تعذر تحميل بروكسيات الحساب الآن؛ تستطيع إضافة بروكسي يدويًا.');
+    pushPortalState();
+    return { ok: false, error: accountProxiesError };
   }
-  pushPortalState();
 }
 
 async function runAccountSync(reason) {
+  if (authExpired) {
+    setSyncStatus({ busy: false, message: SESSION_EXPIRED_MESSAGE });
+    if (reason === 'manual') throw new Error(SESSION_EXPIRED_MESSAGE);
+    return null;
+  }
   if (!isSignedIn() || syncStatus.busy) return null;
   setSyncStatus({ busy: true, message: 'جارٍ مزامنة الملفات والمكتبات مع السحابة…' });
   try {
@@ -185,6 +202,8 @@ async function afterSignIn(email, password, tokens) {
   });
   store.data.lastEmail = email.trim().toLowerCase();
   store.saveData();
+  authExpired = false;
+  accountProxiesError = '';
   pushPortalState();
   await runAccountSync('login');
   await refreshAccountProxies();
@@ -247,31 +266,49 @@ function handlePortal(channel, fn) {
  * requests for the same profile share a single in-flight open. Fail-closed:
  * prepareOpen throws before any window exists when the proxy/env check fails.
  */
-function openOneProfile(id) {
-  if (browserManager.focus(id)) {
-    return Promise.resolve({ alreadyOpen: true });
-  }
-  const inFlight = openingProfiles.get(id);
-  if (inFlight) {
-    return inFlight.then((result) => {
-      browserManager.focus(id);
-      return { alreadyOpen: true, joined: true, result };
-    });
+async function openOneProfile(id) {
+  for (;;) {
+    if (quitting) throw new Error('جارٍ إغلاق التطبيق؛ لم يُفتح البروفايل.');
+    if (logoutInProgress) throw new Error('جارٍ تسجيل الخروج؛ لم يُفتح البروفايل.');
+    if (!isSignedIn()) throw new Error('سجّل الدخول أولًا لفتح البروفايل.');
+    if (authExpired) throw new Error(SESSION_EXPIRED_MESSAGE);
+    if (browserManager.focus(id)) return { alreadyOpen: true };
+    const inFlight = openingProfiles.get(id);
+    if (inFlight) {
+      // Join the in-flight open, then re-check: it may have been cancelled
+      // by a close/logout, in which case claiming "already open" would lie
+      // and a fresh open must start instead.
+      try { await inFlight; } catch (_) { /* re-evaluated below */ }
+      if (browserManager.focus(id)) return { alreadyOpen: true, joined: true };
+      continue;
+    }
+    if (browserManager.isClosing(id)) {
+      // Opening a profile that is still closing must wait for the close
+      // (and its state upload) instead of creating a second window.
+      await browserManager.closeProfile(id).catch(() => {});
+      continue;
+    }
+    break;
   }
   const task = (async () => {
     const prepared = await profiles.prepareOpen(id);
+    if (quitting || logoutInProgress) throw new Error('أُلغي فتح البروفايل.');
     const result = await browserManager.open(prepared.profile, prepared.env);
+    if (quitting || logoutInProgress) {
+      await browserManager.closeProfile(id).catch(() => {});
+      throw new Error('أُلغي فتح البروفايل.');
+    }
     if (!result.alreadyOpen) profiles.markOpened(id);
     return result;
   })();
   openingProfiles.set(id, task);
   pushPortalState();
-  const settle = () => {
+  try {
+    return await task;
+  } finally {
     if (openingProfiles.get(id) === task) openingProfiles.delete(id);
     pushPortalState();
-  };
-  task.then(settle, settle);
-  return task;
+  }
 }
 
 /** Waits out an in-flight open so delete/clear cannot race window creation. */
@@ -279,6 +316,13 @@ async function waitForOpenToSettle(id) {
   const inFlight = openingProfiles.get(id);
   if (inFlight) {
     try { await inFlight; } catch (_) { /* failed open = nothing to close */ }
+  }
+}
+
+/** Waits until no profile open is in flight (logout/quit gate). */
+async function waitForAllOpensToSettle() {
+  while (openingProfiles.size) {
+    await Promise.allSettled(Array.from(openingProfiles.values()));
   }
 }
 
@@ -321,37 +365,65 @@ function registerIpc() {
   });
 
   handlePortal('portal:logout', async () => {
-    const open = profiles.list().filter((profile) => browserManager.isOpen(profile.id));
-    if (open.length) {
-      const result = await dialog.showMessageBox(portalWindow, {
-        type: 'question',
-        title: 'تسجيل الخروج؟',
-        message: 'توجد نوافذ تصفح مفتوحة (' + open.length + '). ستُغلق وتُزامن قبل الخروج.',
-        buttons: ['إغلاق النوافذ والخروج', 'إلغاء'],
-        defaultId: 1,
-        cancelId: 1,
-        noLink: true,
-      });
-      if (result.response !== 0) return portalState();
+    if (logoutInProgress) return portalState();
+    // Gate new opens from the first moment: a profile opening while the
+    // confirm dialog is up (or while windows close) must never produce a
+    // window after the session is cleared.
+    logoutInProgress = true;
+    try {
+      const busyIds = new Set([
+        ...browserManager.openIds(),
+        ...Array.from(openingProfiles.keys()),
+      ]);
+      if (busyIds.size) {
+        const result = await dialog.showMessageBox(portalWindow, {
+          type: 'question',
+          title: 'تسجيل الخروج؟',
+          message: 'توجد نوافذ تصفح مفتوحة أو جارٍ فتحها (' + busyIds.size +
+            '). ستُغلق وتُزامن قبل الخروج.',
+          buttons: ['إغلاق النوافذ والخروج', 'إلغاء'],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+        });
+        if (result.response !== 0) return portalState();
+      }
+      // Cancel/close first, then wait out prepare-phase opens (they check
+      // logoutInProgress and abort), then close anything that slipped in.
       await browserManager.closeAll();
+      await waitForAllOpensToSettle();
+      await browserManager.closeAll();
+      store.clearSession();
+      authExpired = false;
+      accountProxies = [];
+      accountProxiesError = '';
+      setSyncStatus({ busy: false, message: '' });
+      pushPortalState();
+      return portalState();
+    } finally {
+      logoutInProgress = false;
+      pushPortalState();
     }
-    store.clearSession();
-    accountProxies = [];
-    accountProxiesError = '';
-    setSyncStatus({ busy: false, message: '' });
-    pushPortalState();
-    return portalState();
   });
 
   handlePortal('portal:sync-all', async () => {
-    await runAccountSync('manual');
-    await refreshAccountProxies();
-    return portalState();
+    const result = await runAccountSync('manual');
+    const proxies = await refreshAccountProxies();
+    return Object.assign({}, portalState(), {
+      syncResult: result
+        ? { uploaded: result.uploaded, downloaded: result.downloaded, errors: result.errors }
+        : null,
+      proxiesOk: proxies.ok,
+      proxiesError: proxies.error,
+    });
   });
 
   handlePortal('portal:refresh-proxies', async () => {
-    await refreshAccountProxies();
-    return portalState();
+    const proxies = await refreshAccountProxies();
+    return Object.assign({}, portalState(), {
+      proxiesOk: proxies.ok,
+      proxiesError: proxies.error,
+    });
   });
 
   handlePortal('portal:save-profile', async (payload) => {
@@ -456,19 +528,39 @@ function registerIpc() {
     const id = cleanId(payload.id);
     const profile = profiles.get(id);
     if (!profile) throw new Error('الملف غير موجود.');
-    if (browserManager.isOpen(id)) {
-      const ctx = browserManager.windows.get(id);
-      const result = await sync.uploadState(profile, ctx.session, ctx.library, { force: true });
+    if (authExpired) throw new Error(SESSION_EXPIRED_MESSAGE);
+    const ctx = browserManager.windows.get(id);
+    if (ctx && !ctx.closing) {
+      if (ctx.stateDownloadFailed) {
+        // Same guard as close/sync-now, with the same Arabic explanation.
+        setSyncStatus({ message: '«' + profile.name + '»: ' + STATE_DOWNLOAD_FAILED_MESSAGE });
+      } else {
+        const result = await sync.uploadState(profile, ctx.session, ctx.library, { force: true });
+        setSyncStatus({
+          message: result.uploaded
+            ? 'زومنت كوكيز ومكتبة «' + profile.name + '» (' + result.cookieCount + ' كوكي).'
+            : 'حالة «' + profile.name + '» محدّثة أصلًا.',
+        });
+      }
+    } else if (ctx && ctx.closing) {
       setSyncStatus({
-        message: result.uploaded
-          ? 'زومنت كوكيز ومكتبة «' + profile.name + '» (' + result.cookieCount + ' كوكي).'
-          : 'حالة «' + profile.name + '» محدّثة أصلًا.',
+        message: '«' + profile.name + '» جارٍ إغلاقه ومزامنة حالته؛ انتظر اكتمال الإغلاق.',
       });
     } else {
-      await runAccountSync('manual');
-      setSyncStatus({
-        message: 'زومنت إعدادات «' + profile.name + '»؛ ستُستعاد كوكيز سطح المكتب عند فتحه إن وُجدت نسخة أحدث.',
-      });
+      const result = await runAccountSync('manual');
+      if (!result) {
+        setSyncStatus({
+          message: 'المزامنة جارية أصلًا؛ لم تُزامن إعدادات «' + profile.name + '» بعد.',
+        });
+      } else if (result.errors && result.errors.length) {
+        setSyncStatus({
+          message: 'اكتملت مزامنة «' + profile.name + '» مع ملاحظات: ' + result.errors.join(' '),
+        });
+      } else {
+        setSyncStatus({
+          message: 'زومنت إعدادات «' + profile.name + '»؛ ستُستعاد كوكيز سطح المكتب عند فتحه إن وُجدت نسخة أحدث.',
+        });
+      }
     }
     pushPortalState();
     return portalState();
@@ -481,7 +573,13 @@ function registerIpc() {
     const ses = sessionPolicy.getProfileSession(id, false);
     await ses.clearStorageData();
     await ses.clearCache();
-    store.setLibrary(currentEmail(), id, normalizeLibrary(null));
+    try { if (ses.clearAuthCache) await ses.clearAuthCache(); } catch (_) {}
+    // Saved site permissions go too; the library (bookmarks, history,
+    // restored tabs, downloads, settings) is explicitly KEPT — clearing
+    // site data must never silently wipe it.
+    const permissions = store.getPermissions(currentEmail(), id);
+    for (const origin of Object.keys(permissions)) delete permissions[origin];
+    store.saveData();
     store.saveSyncMeta(currentEmail(), id, { windowsPlainChecksum: '' });
     pushPortalState();
     return portalState();
@@ -515,13 +613,19 @@ function registerIpc() {
 }
 
 async function init() {
+  // No default Electron menu: Alt must not reveal File/Edit/View… in the
+  // portal or profile windows. All intended shortcuts are handled by the
+  // renderers / before-input-event, not by menu accelerators.
+  Menu.setApplicationMenu(null);
   store = new Store(app.getPath('userData'), safeStorage).load();
   applyTheme(store.settings.theme || 'system');
   api = new ApiClient({
     getAuth: () => store.secrets || null,
     setAuth: (patch) => store.setSecrets(patch),
     onAuthExpired: () => {
-      setSyncStatus({ message: 'انتهت الجلسة. سجّل الدخول من جديد لمتابعة المزامنة.' });
+      if (authExpired) return;
+      authExpired = true;
+      setSyncStatus({ busy: false, message: SESSION_EXPIRED_MESSAGE });
       pushPortalState();
     },
   });
@@ -584,10 +688,16 @@ if (singleInstance) {
     if (!quitting) app.quit();
   });
   app.on('before-quit', (event) => {
-    if (quitting || !browserManager || browserManager.windows.size === 0) return;
+    if (quitting || !browserManager) return;
+    if (browserManager.windows.size === 0 && openingProfiles.size === 0) return;
     event.preventDefault();
     quitting = true;
+    // An opening profile is gated first (openOneProfile rejects new opens
+    // once quitting, and in-flight opens are awaited/cancelled) so no
+    // window can appear after quit has already been decided.
     browserManager.closeAll()
+      .then(() => waitForAllOpensToSettle())
+      .then(() => browserManager.closeAll())
       .catch(() => {})
       .finally(() => app.quit());
   });

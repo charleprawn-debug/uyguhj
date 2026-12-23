@@ -17,10 +17,14 @@
  *   socks5 -> `socks5://host:port`
  *
  * `protocol` alone decides direct vs. proxied. `proxyId` only records where
- * the proxy came from ('direct' | 'manual' | account proxy id) and must
- * never downgrade a proxied profile to a direct connection, nor upgrade a
- * direct profile. Anything unusable is a thrown error, never a silent
- * fallback: fail-closed.
+ * the proxy came from ('direct' | 'manual' | account proxy id). The two must
+ * agree: proxyId 'direct' with a proxied protocol, or a manual/account
+ * proxyId with protocol 'direct', is contradictory stored state (half of
+ * the app would read it as direct, half as proxied, and the environment —
+ * language/timezone/location/WebRTC — would be built for the wrong exit).
+ * Such a profile is rejected with a clear error at load/normalization and
+ * at every launch gate, never silently reinterpreted either way. Anything
+ * unusable is a thrown error, never a silent fallback: fail-closed.
  *
  * Credentials are deliberately NOT embedded in the rules (Chromium has no
  * safe credential form there); the main process answers the 'login' event
@@ -70,6 +74,34 @@ function parsePort(value) {
  * error. A missing/unknown protocol is invalid — never guessed as direct
  * (that guess is a leak) and never guessed as socks5.
  */
+/**
+ * Throws when proxyId and protocol disagree about direct vs. proxied.
+ * A missing/empty proxyId carries no claim and is accepted (transport-only
+ * objects like the SOCKS forwarder's effective profile); a present one must
+ * match the protocol exactly.
+ */
+function assertProxyIdProtocolConsistent(profile) {
+  if (!profile || typeof profile !== 'object' || Array.isArray(profile)) return;
+  const proxyId = str(profile.proxyId).trim();
+  if (proxyId === '') return;
+  const protocol = str(profile.protocol).trim().toLowerCase();
+  if (!PROTOCOLS.includes(protocol)) return; // protocol validation reports it
+  const idSaysDirect = proxyId === 'direct';
+  const protocolSaysDirect = protocol === 'direct';
+  if (idSaysDirect !== protocolSaysDirect) {
+    const error = invalidProxyError(
+      'بيانات بروكسي هذا الملف متناقضة (proxyId لا يطابق البروتوكول)؛ ' +
+      'أعد اختيار البروكسي أو الاتصال المباشر صراحةً ثم احفظ الملف. لن يُفتح الملف حتى يُصلَح التناقض.');
+    error.code = 'PROXY_ID_PROTOCOL_MISMATCH';
+    throw error;
+  }
+}
+
+/** True only for an explicitly direct, self-consistent profile. */
+function isDirectProfile(profile) {
+  return normalizeProxyProfile(profile).protocol === 'direct';
+}
+
 function normalizeProxyProfile(profile) {
   if (!profile || typeof profile !== 'object' || Array.isArray(profile)) {
     throw invalidProxyError('بيانات بروكسي الملف غير صالحة؛ لن يتم الاتصال مباشرة بدلًا من البروكسي.');
@@ -78,6 +110,7 @@ function normalizeProxyProfile(profile) {
   if (!PROTOCOLS.includes(protocol)) {
     throw invalidProxyError('بروتوكول البروكسي غير صالح؛ اختر HTTP أو SOCKS5 أو الاتصال المباشر صراحةً.');
   }
+  assertProxyIdProtocolConsistent(profile);
   const host = str(profile.host).trim();
   const port = parsePort(profile.port);
   if (protocol === 'direct') {
@@ -240,6 +273,8 @@ module.exports = {
   isValidProxyHost,
   normalizeProxyProfile,
   requireProxyProfile,
+  assertProxyIdProtocolConsistent,
+  isDirectProfile,
   proxyRulesForSession,
   electronProxyConfig,
   parseResolvedProxy,

@@ -9,6 +9,29 @@ const { isObject, str, toBuffer, arabicError, hostPlatformLabel } = require('./u
 // Wire format name kept for protocol compatibility: the desktop state slot
 // is shared by Windows and Linux (see platform: 'windows' below).
 const WINDOWS_STATE_FORMAT = 'windows-state-v2-e2e';
+// Size limits shared with the backend (backend/src/routes/browserProfiles.ts)
+// and the Express body limits (backend/src/index.ts: 1 MB profile PUT,
+// 24 MB state PUT). The client fits/trims or fails with a clear Arabic error
+// BEFORE sending a request the server is guaranteed to reject, so an
+// oversized library/state can never become a permanent silent sync failure.
+const MAX_LIBRARY_ENVELOPE_BYTES = 700 * 1024; // backend cap: 768 KB
+const MAX_PROFILE_BODY_BYTES = 950 * 1024; // Express profile PUT limit: 1 MB
+const MAX_COMPRESSED_STATE_BYTES = 15 * 1024 * 1024; // backend state cap
+const MAX_STATE_BODY_BYTES = 23 * 1024 * 1024; // Express state PUT limit: 24 MB
+
+function proxyIdentity(profile) {
+  if (!isObject(profile)) return '';
+  return [profile.proxyId || 'manual', profile.protocol || '', profile.host || '',
+    Number(profile.port) || 0, profile.username || ''].join('|');
+}
+
+function isEmptyLibrary(library) {
+  if (!isObject(library)) return true;
+  return !(Array.isArray(library.bookmarks) && library.bookmarks.length) &&
+    !(Array.isArray(library.history) && library.history.length) &&
+    !(Array.isArray(library.tabs) && library.tabs.length) &&
+    !(Array.isArray(library.downloads) && library.downloads.length);
+}
 
 /** Sync device label with the real host OS, e.g. "zorin-pc (Linux)". */
 function deviceName(platform = process.platform, hostname = os.hostname()) {
@@ -123,8 +146,42 @@ function decodeLibraryValue(profileId, value) {
   return null;
 }
 
-function encodeLibraryValue(profileId, library) {
+/**
+ * Trims a library copy until its E2E envelope fits the backend cap.
+ * Oldest history goes first, then downloads, then oldest bookmarks; tabs and
+ * settings are kept. The local library in the store is untouched — only the
+ * wire copy is trimmed, deterministically, so upload never fails forever
+ * with 413. (Adopting the trimmed cloud copy on another device loses the
+ * trimmed oldest entries there; that is the price of the server cap.)
+ */
+function fitLibraryForWire(profileId, library, encryptEnvelope) {
   const lib = normalizeLibrary(library);
+  const fits = (candidate) => {
+    const envelope = encryptEnvelope
+      ? encryptEnvelope(candidate)
+      : { e2e: 'v2', data: 'x'.repeat(Math.ceil(Buffer.byteLength(encodeLibraryValueRaw(profileId, candidate), 'utf8') * 4 / 3) + 64) };
+    return Buffer.byteLength(JSON.stringify(envelope), 'utf8') <= MAX_LIBRARY_ENVELOPE_BYTES;
+  };
+  if (fits(lib)) return lib;
+  const byOldest = (items) => items.slice().sort((a, b) => (a.time || 0) - (b.time || 0));
+  for (const field of ['history', 'downloads', 'bookmarks']) {
+    while (lib[field].length && !fits(lib)) {
+      const drop = Math.max(1, Math.ceil(lib[field].length / 4));
+      const keep = new Set(byOldest(lib[field]).slice(drop));
+      lib[field] = lib[field].filter((item) => keep.has(item));
+    }
+    if (fits(lib)) return lib;
+  }
+  // Last resort: cap over-long URLs/titles in the wire copy.
+  for (const field of ['bookmarks', 'history', 'tabs']) {
+    lib[field] = lib[field].map((item) => ({
+      ...item, url: str(item.url, 2048), title: str(item.title, 120),
+    }));
+  }
+  return lib;
+}
+
+function encodeLibraryValueRaw(profileId, lib) {
   return libraryLib.encodeLibrary(profileId, {
     bookmarks: lib.bookmarks,
     history: lib.history,
@@ -144,6 +201,10 @@ function encodeLibraryValue(profileId, library) {
       time: Number(record.finishedAt || record.startedAt || record.time) || 0,
     })).filter((record) => record.uri),
   });
+}
+
+function encodeLibraryValue(profileId, library) {
+  return encodeLibraryValueRaw(profileId, fitLibraryForWire(profileId, library, null));
 }
 
 /**
@@ -186,9 +247,35 @@ class SyncService {
   }
 
   libraryEnvelope(profileId, library) {
-    const json = encodeLibraryValue(profileId, normalizeLibrary(library));
+    const fitted = fitLibraryForWire(profileId, library, (candidate) =>
+      cryptoLib.encryptLibraryJson(
+        profileId, encodeLibraryValueRaw(profileId, candidate), this.syncKey()));
+    const json = encodeLibraryValueRaw(profileId, fitted);
     // lib/crypto: encryptLibraryJson(profileId, jsonString, key)
-    return cryptoLib.encryptLibraryJson(profileId, json, this.syncKey());
+    const envelope = cryptoLib.encryptLibraryJson(profileId, json, this.syncKey());
+    if (Buffer.byteLength(JSON.stringify(envelope), 'utf8') > MAX_LIBRARY_ENVELOPE_BYTES) {
+      throw new Error('مكتبة هذا الملف أكبر من حد المزامنة السحابية حتى بعد تقليص أقدم عناصر السجل؛ لم تُرفع نسخة ناقصة بصمت.');
+    }
+    return envelope;
+  }
+
+  assertNotPendingDelete(email, profileId) {
+    if (this.store.isPendingDelete && this.store.isPendingDelete(email, profileId)) {
+      const error = new Error('هذا الملف محذوف محليًا وبانتظار تأكيد الحذف السحابي؛ لن يُرفع أو يُحيا من جديد.');
+      error.code = 'PROFILE_PENDING_DELETE';
+      throw error;
+    }
+  }
+
+  assertLibraryUploadAllowed(email, profileId, options) {
+    const meta = this.store.syncMeta(email, profileId);
+    if (meta.libraryDecryptBlocked && !(options && options.forceLibraryOverwrite)) {
+      const error = new Error(
+        'تعذّر فك تشفير مكتبة هذا الملف السحابية سابقًا، فأوقفنا أي رفع فوقها حتى لا تضيع. ' +
+        'لن تُستأنف مزامنة المكتبة إلا بعد حل صريح (تسجيل دخول بكلمة المرور الصحيحة ثم مزامنة ناجحة، أو تأكيد استبدالها صراحةً).');
+      error.code = 'LIBRARY_DECRYPT_BLOCKED';
+      throw error;
+    }
   }
 
   decodeLibraryEnvelope(profileId, envelope) {
@@ -202,7 +289,7 @@ class SyncService {
     return normalizeLibrary(decodeLibraryValue(profileId, envelope));
   }
 
-  profileToWire(profile, library) {
+  profileToWire(profile, library, options) {
     const body = {
       name: profile.name,
       groupName: profile.groupName || '',
@@ -222,14 +309,21 @@ class SyncService {
       latitude: profile.latitude || '',
       longitude: profile.longitude || '',
       detectedCountry: profile.detectedCountry || '',
+      detectedCity: profile.detectedCity || '',
       detectedCountryCode: profile.detectedCountryCode || '',
       detectedLocale: profile.detectedLocale || '',
       detectedTimeZone: profile.detectedTimeZone || '',
       detectedLatitude: profile.detectedLatitude || '',
       detectedLongitude: profile.detectedLongitude || '',
-      fingerprint: profile.fingerprint || null,
+      detectedIp: profile.detectedIp || '',
       deviceName: deviceName(),
     };
+    // Omit fingerprint when absent: the backend preserves the stored one
+    // instead of a null/empty value silently clearing the locked fingerprint.
+    if (isObject(profile.fingerprint)) body.fingerprint = profile.fingerprint;
+    // Explicit resurrection of a tombstoned profile is opt-in only; a stale
+    // device uploading normally must never revive a deleted profile.
+    if (options && options.resurrect) body.resurrect = true;
     if (library) body.library = this.libraryEnvelope(profile.id, library);
     return body;
   }
@@ -268,6 +362,7 @@ class SyncService {
       latitude: str(row.latitude, 40),
       longitude: str(row.longitude, 40),
       detectedCountry: str(row.detectedCountry, 120),
+      detectedCity: str(row.detectedCity, 120),
       detectedCountryCode: str(row.detectedCountryCode, 8),
       detectedLocale: str(row.detectedLocale, 40),
       detectedTimeZone: str(row.detectedTimeZone, 64),
@@ -286,52 +381,148 @@ class SyncService {
     };
   }
 
-  /** Uploads one profile record (+ library envelope when given). Returns saved profile. */
-  async uploadProfile(inputProfile, library) {
+  /**
+   * Uploads one profile record (+ library envelope when given).
+   * Concurrency/deletion rules:
+   * - A pending-delete tombstone (or a profile no longer in the store)
+   *   blocks the upload: a deferred library upload must never resurrect a
+   *   deleted profile.
+   * - A library whose cloud copy previously failed to decrypt blocks any
+   *   library upload over it until explicit resolution
+   *   (options.forceLibraryOverwrite, or a later successful decrypt).
+   * - Edits/library changes made while the request is in flight win over
+   *   the server echo and stay queued (pendingProfileUpload).
+   */
+  async uploadProfile(inputProfile, library, options) {
+    const opts = options || {};
     const email = this.email();
+    this.assertNotPendingDelete(email, inputProfile.id);
+    if (library) this.assertLibraryUploadAllowed(email, inputProfile.id, opts);
     // Prefer the freshest stored copy so a debounced library upload from an
     // open window cannot overwrite newer profile edits with stale fields.
-    const stored = this.store.getProfiles(email).find((p) => p.id === inputProfile.id);
-    const profile = stored && (stored.updatedAt || 0) > (inputProfile.updatedAt || 0)
-      ? stored
+    const storedBefore = this.store.getProfiles(email).find((p) => p.id === inputProfile.id);
+    if (!storedBefore && !opts.allowCreate) {
+      const error = new Error('هذا الملف لم يعد موجودًا محليًا (حُذف؟)؛ أوقفنا رفعه حتى لا يُحيا من جديد.');
+      error.code = 'PROFILE_NOT_LOCAL';
+      throw error;
+    }
+    const profile = storedBefore && (storedBefore.updatedAt || 0) > (inputProfile.updatedAt || 0)
+      ? storedBefore
       : inputProfile;
-    const savedRow = await this.api.upsertBrowserProfile(profile.id, this.profileToWire(profile, library));
+    const libraryBefore = this.store.getLibrary(email, profile.id);
+    const libraryStampBefore = Math.max(
+      Number(library && library.updatedAt) || 0,
+      Number(libraryBefore && libraryBefore.updatedAt) || 0,
+    );
+    const body = this.profileToWire(profile, library, opts);
+    if (Buffer.byteLength(JSON.stringify(body), 'utf8') > MAX_PROFILE_BODY_BYTES) {
+      throw new Error('بيانات هذا الملف أكبر من حد الخادم للرفع الواحد؛ لم تُرسل نسخة مقصوصة بصمت. قلّل الملاحظات/المكتبة ثم حاول مجددًا.');
+    }
+    const savedRow = await this.api.upsertBrowserProfile(profile.id, body);
     const saved = this.profileFromWire(Object.assign({}, savedRow, { id: profile.id }));
+    // Deleted (or delete-queued) while the request was in flight: the local
+    // deletion wins; do not write the echo back into the store.
+    const current = this.store.getProfiles(email).find((p) => p.id === profile.id);
+    if (!current || (this.store.isPendingDelete && this.store.isPendingDelete(email, profile.id))) {
+      return Object.assign({}, profile, { deletedDuringUpload: true });
+    }
+    if ((current.updatedAt || 0) > (profile.updatedAt || 0)) {
+      // Edited during the upload: keep the newer local edit queued.
+      this.store.saveSyncMeta(email, profile.id, { pendingProfileUpload: true });
+      return current;
+    }
     // Server echoes may omit fields; never let an echo erase local data.
+    // Detected geo only carries over for the same proxy identity.
+    const sameProxy = proxyIdentity(saved) === proxyIdentity(profile) ||
+      (!saved.host && profile.proxyId !== 'direct');
     const merged = Object.assign({}, profile, saved, {
       username: profile.username || '',
       password: profile.password || '',
       fingerprint: saved.fingerprint || profile.fingerprint,
-      detectedIp: saved.detectedIp || profile.detectedIp || '',
+      detectedCity: saved.detectedCity || (sameProxy ? profile.detectedCity || '' : ''),
+      detectedIp: saved.detectedIp || (sameProxy ? profile.detectedIp || '' : ''),
       updatedAt: Math.max(saved.updatedAt || 0, profile.updatedAt || 0),
     });
     const profiles = this.store.getProfiles(email);
     const index = profiles.findIndex((p) => p.id === profile.id);
     if (index >= 0) profiles[index] = merged; else profiles.unshift(merged);
     this.store.setProfiles(email, profiles);
-    this.store.saveSyncMeta(email, profile.id, { pendingProfileUpload: false, lastError: '' });
+    const libraryNow = this.store.getLibrary(email, profile.id);
+    const libraryChangedDuring = Math.max(
+      Number(library && library.updatedAt) || 0,
+      Number(libraryNow && libraryNow.updatedAt) || 0,
+    ) > libraryStampBefore;
+    const metaPatch = {
+      pendingProfileUpload: libraryChangedDuring,
+      lastError: '',
+    };
+    if (library && !libraryChangedDuring) {
+      // A successful library upload propagates the current (possibly
+      // explicitly cleared) library, so the pending-clear is resolved.
+      metaPatch.pendingDataClear = false;
+      if (opts.forceLibraryOverwrite) metaPatch.libraryDecryptBlocked = false;
+    }
+    this.store.saveSyncMeta(email, profile.id, metaPatch);
     return merged;
+  }
+
+  /** Retries queued local deletes against the cloud. Returns deleted ids. */
+  async retryPendingDeletes(email, errors, alreadyAttempted) {
+    const done = new Set();
+    for (const id of this.store.pendingDeleteIds(email)) {
+      if (alreadyAttempted && alreadyAttempted.has(id)) continue;
+      if (alreadyAttempted) alreadyAttempted.add(id);
+      try {
+        await this.api.deleteBrowserProfile(id);
+        this.store.clearPendingDelete(email, id);
+        this.store.deleteProfileData(email, id);
+        done.add(id);
+      } catch (error) {
+        errors.push('حذف ملف محلي ما زال بانتظار تأكيد السحابة؛ لن يُحيا ولن يُرفع حتى ينجح الحذف. (' +
+          arabicError(error, 'تعذّر الاتصال') + ')');
+      }
+    }
+    return done;
   }
 
   /**
    * Full account sync: fetch cloud profiles, honour tombstones, merge by
    * updatedAt (newer wins), upload local-only / locally-newer profiles and
    * adopt cloud libraries when they are newer than the local copy.
+   *
+   * Anything created/edited/deleted locally WHILE the sync runs wins over
+   * the sync snapshot: the final write merges by id/updatedAt against the
+   * current store, pending-delete tombstones exclude profiles, and local
+   * changes made during the sync stay queued for the next upload instead
+   * of being overwritten by the snapshot result.
    */
   async syncAccount() {
     const email = this.email();
     if (!email) throw new Error('سجّل الدخول أولًا.');
+    const startedAt = Date.now();
     const bucket = this.store.account(email);
-    const cloud = await this.api.listBrowserProfiles();
-    const local = this.store.getProfiles(email);
-    const localById = new Map(local.map((p) => [p.id, p]));
-    const deleted = new Set(cloud.deletedIds);
+    const errors = [];
     let uploaded = 0;
     let downloaded = 0;
-    const errors = [];
+    let deferred = 0;
+
+    const attemptedDeletes = new Set();
+    const deleted = await this.retryPendingDeletes(email, errors, attemptedDeletes);
+    const cloud = await this.api.listBrowserProfiles();
+    for (const id of cloud.deletedIds) deleted.add(id);
+    const local = this.store.getProfiles(email);
+    const localById = new Map(local.map((p) => [p.id, p]));
     const result = [];
+    const resultIds = new Set();
+    const pushResult = (profile) => {
+      if (!profile || resultIds.has(profile.id)) return;
+      resultIds.add(profile.id);
+      result.push(profile);
+    };
 
     for (const id of deleted) {
+      this.store.clearPendingDelete(email, id);
+      this.store.clearRecentDelete(email, id);
       if (localById.has(id)) {
         this.onProfileDeletedRemotely(id);
         this.store.deleteProfileData(email, id);
@@ -340,57 +531,129 @@ class SyncService {
     }
 
     const cloudIds = new Set();
+    const uploadedEchoAt = new Map();
     for (const row of cloud.profiles) {
       const id = str(row.id, 128);
       if (!id || deleted.has(id)) continue;
       cloudIds.add(id);
+      if (this.store.isPendingDelete(email, id)) continue; // delete queued, cloud retry failed
+      const recentDeleteAt = this.store.recentDeleteAt(email, id);
+      if (recentDeleteAt && Date.now() - recentDeleteAt < 7 * 24 * 3600 * 1000) {
+        continue; // deleted locally after this cloud snapshot was taken
+      }
+      if (recentDeleteAt) this.store.clearRecentDelete(email, id);
       let cloudProfile;
       try {
         cloudProfile = this.profileFromWire(row);
+        this.store.saveSyncMeta(email, id, { cloudDecryptBlocked: false });
       } catch (error) {
-        errors.push('تعذّر فك تشفير ملف سحابي؛ لم يُستبدل محليًا.');
-        const keep = localById.get(id);
-        if (keep) result.push(keep);
+        // Undecryptable cloud credentials: keep local, and never upload over
+        // the cloud copy until a successful decrypt resolves it.
+        this.store.saveSyncMeta(email, id, { cloudDecryptBlocked: true });
+        errors.push('تعذّر فك تشفير ملف سحابي؛ لم يُستبدل محليًا ولن يُرفع فوقه حتى يُحلّ صراحةً.');
+        const keep = this.store.getProfiles(email).find((p) => p.id === id) || localById.get(id);
+        if (keep) pushResult(keep);
         continue;
       }
-      const localProfile = localById.get(id);
-      // Library: the encoded form carries no timestamp, so the profile
-      // record's updatedAt is the freshness signal for the envelope.
-      try {
-        const cloudLibrary = row.library ? this.decodeLibraryEnvelope(id, row.library) : null;
-        const localLibrary = this.store.getLibrary(email, id);
-        if (cloudLibrary && (!localLibrary ||
-            (cloudProfile.updatedAt || 0) >= (localLibrary.updatedAt || 0))) {
-          cloudLibrary.homePage = (localLibrary && localLibrary.homePage) || '';
-          cloudLibrary.updatedAt = Math.max(cloudProfile.updatedAt || 0, (localLibrary && localLibrary.updatedAt) || 0);
-          this.store.setLibrary(email, id, cloudLibrary);
+      const localProfile = this.store.getProfiles(email).find((p) => p.id === id) || localById.get(id);
+      const meta = this.store.syncMeta(email, id);
+      const localLibrary = this.store.getLibrary(email, id);
+      const libraryChangedDuringSync = Boolean(localLibrary &&
+        (Number(localLibrary.updatedAt) || 0) > startedAt);
+      let libraryBlocked = Boolean(meta.libraryDecryptBlocked);
+      let cloudLibrary = null;
+      if (row.library && isObject(row.library) && !Object.keys(row.library).length) {
+        // Explicitly cleared cloud library: nothing undecryptable remains
+        // to protect, so the upload block is resolved.
+        libraryBlocked = false;
+        if (meta.libraryDecryptBlocked) {
+          this.store.saveSyncMeta(email, id, { libraryDecryptBlocked: false });
         }
-      } catch (error) {
-        errors.push('تعذّر فك تشفير مكتبة «' + cloudProfile.name + '»؛ أبقينا النسخة المحلية ولم نرفع فوقها.');
       }
+      if (row.library && isObject(row.library) && Object.keys(row.library).length) {
+        try {
+          cloudLibrary = this.decodeLibraryEnvelope(id, row.library);
+          if (cloudLibrary) {
+            libraryBlocked = false;
+            if (meta.libraryDecryptBlocked) {
+              this.store.saveSyncMeta(email, id, { libraryDecryptBlocked: false });
+            }
+          }
+        } catch (error) {
+          libraryBlocked = true;
+          this.store.saveSyncMeta(email, id, { libraryDecryptBlocked: true });
+          errors.push('تعذّر فك تشفير مكتبة «' + cloudProfile.name +
+            '»؛ أبقينا النسخة المحلية وأوقفنا أي رفع فوق السحابية حتى حل صريح.');
+        }
+      }
+      const pendingClear = Boolean(meta.pendingDataClear);
+      const libraryLocalNewer = Boolean(localLibrary) && (
+        pendingClear || libraryChangedDuringSync ||
+        (Number(localLibrary.updatedAt) || 0) > (cloudProfile.updatedAt || 0));
+      if (cloudLibrary && !libraryLocalNewer &&
+          (!localLibrary || (cloudProfile.updatedAt || 0) >= (localLibrary.updatedAt || 0))) {
+        cloudLibrary.homePage = (localLibrary && localLibrary.homePage) || '';
+        cloudLibrary.updatedAt = Math.max(cloudProfile.updatedAt || 0, (localLibrary && localLibrary.updatedAt) || 0);
+        this.store.setLibrary(email, id, cloudLibrary);
+      }
+
       if (!localProfile) {
-        result.push(cloudProfile);
+        if (this.store.isPendingDelete(email, id)) continue;
+        pushResult(cloudProfile);
         downloaded += 1;
         continue;
       }
       const localMeta = this.store.syncMeta(email, id);
       const localNewer = (localProfile.updatedAt || 0) > (cloudProfile.updatedAt || 0) ||
+        (localProfile.updatedAt || 0) > startedAt ||
         Boolean(localMeta.pendingProfileUpload);
-      if (localNewer) {
+      if (localNewer || libraryLocalNewer) {
         // Never let a local copy that lost its credentials (e.g. memory-only
         // secrets mode) overwrite the cloud credentials with blanks.
-        if (!localProfile.username && cloudProfile.username) localProfile.username = cloudProfile.username;
-        if (!localProfile.password && cloudProfile.password) localProfile.password = cloudProfile.password;
-        result.push(localProfile);
+        const toUpload = Object.assign({}, localNewer ? localProfile : cloudProfile);
+        if (!toUpload.username && cloudProfile.username) toUpload.username = cloudProfile.username;
+        if (!toUpload.password && cloudProfile.password) toUpload.password = cloudProfile.password;
+        if (!localNewer) {
+          // Cloud metadata wins, local library is newer: adopt metadata,
+          // then upload it back with the local library attached.
+          const sameProxy = proxyIdentity(cloudProfile) === proxyIdentity(localProfile);
+          toUpload.detectedCity = cloudProfile.detectedCity || (sameProxy ? localProfile.detectedCity || '' : '');
+          toUpload.detectedIp = cloudProfile.detectedIp || (sameProxy ? localProfile.detectedIp || '' : '');
+          const cloudFp = isObject(cloudProfile.fingerprint) ? cloudProfile.fingerprint : {};
+          const localFp = isObject(localProfile.fingerprint) ? localProfile.fingerprint : {};
+          if (!cloudFp.windows && localFp.windows) {
+            toUpload.fingerprint = Object.assign({}, cloudFp, { windows: localFp.windows });
+          }
+          pushResult(toUpload);
+          // Write adopted metadata first so uploadProfile's freshest-copy
+          // rule does not resurrect the stale local metadata.
+          const currentProfiles = this.store.getProfiles(email);
+          const idx = currentProfiles.findIndex((p) => p.id === id);
+          if (idx >= 0 && (currentProfiles[idx].updatedAt || 0) <= startedAt) {
+            currentProfiles[idx] = toUpload;
+            this.store.setProfiles(email, currentProfiles);
+          }
+        } else {
+          pushResult(localProfile);
+        }
+        if (this.store.isPendingDelete(email, id)) continue;
         try {
-          await this.uploadProfile(localProfile, this.store.getLibrary(email, id));
+          const echo = await this.uploadProfile(
+            toUpload,
+            libraryBlocked ? null : this.store.getLibrary(email, id),
+          );
+          uploadedEchoAt.set(id, Number(echo && echo.updatedAt) || 0);
           uploaded += 1;
         } catch (error) {
-          errors.push(arabicError(error, 'تعذّر رفع ملف «' + localProfile.name + '».'));
+          if (error && error.code === 'PROFILE_PENDING_DELETE') continue;
+          errors.push(arabicError(error, 'تعذّر رفع ملف «' + toUpload.name + '».'));
+          this.store.saveSyncMeta(email, id, { pendingProfileUpload: true });
         }
       } else {
+        const sameProxy = proxyIdentity(cloudProfile) === proxyIdentity(localProfile);
         const merged = Object.assign({}, cloudProfile, {
-          detectedIp: cloudProfile.detectedIp || localProfile.detectedIp || '',
+          detectedCity: cloudProfile.detectedCity || (sameProxy ? localProfile.detectedCity || '' : ''),
+          detectedIp: cloudProfile.detectedIp || (sameProxy ? localProfile.detectedIp || '' : ''),
         });
         // Cloud fingerprint without a Windows part must not erase the local one.
         const cloudFp = isObject(cloudProfile.fingerprint) ? cloudProfile.fingerprint : {};
@@ -399,28 +662,80 @@ class SyncService {
           merged.fingerprint = Object.assign({}, cloudFp, { windows: localFp.windows });
           this.store.saveSyncMeta(email, id, { pendingProfileUpload: true });
         }
-        result.push(merged);
+        pushResult(merged);
         if ((cloudProfile.updatedAt || 0) > (localProfile.updatedAt || 0)) downloaded += 1;
       }
     }
 
-    for (const profile of local) {
-      if (cloudIds.has(profile.id) || deleted.has(profile.id)) continue;
-      result.push(profile);
+    for (const snapshotProfile of local) {
+      if (cloudIds.has(snapshotProfile.id) || deleted.has(snapshotProfile.id)) continue;
+      if (this.store.isPendingDelete(email, snapshotProfile.id)) continue;
+      // Re-read: the profile may have been edited/deleted during the sync.
+      const profile = this.store.getProfiles(email).find((p) => p.id === snapshotProfile.id);
+      if (!profile) continue;
+      pushResult(profile);
+      const meta = this.store.syncMeta(email, profile.id);
+      if (meta.cloudDecryptBlocked) continue;
       try {
-        await this.uploadProfile(profile, this.store.getLibrary(email, profile.id));
+        const echo = await this.uploadProfile(
+          profile,
+          meta.libraryDecryptBlocked ? null : this.store.getLibrary(email, profile.id),
+        );
+        uploadedEchoAt.set(profile.id, Number(echo && echo.updatedAt) || 0);
         uploaded += 1;
       } catch (error) {
+        if (error && error.code === 'PROFILE_PENDING_DELETE') continue;
         errors.push(arabicError(error, 'تعذّر رفع ملف «' + profile.name + '».'));
         this.store.saveSyncMeta(email, profile.id, { pendingProfileUpload: true });
       }
     }
 
-    this.store.setProfiles(email, result);
+    // Deletes queued during the sync get one immediate retry; failures stay
+    // tombstoned for the next sync and are excluded below either way.
+    const lateDeleted = await this.retryPendingDeletes(email, errors, attemptedDeletes);
+    for (const id of lateDeleted) deleted.add(id);
+
+    // Final merge against the CURRENT store: profiles created during the
+    // sync are kept, edits during the sync (newer updatedAt) win over the
+    // snapshot result, and deleted/pending-delete profiles are excluded.
+    const finalById = new Map();
+    for (const profile of result) {
+      if (deleted.has(profile.id) || this.store.isPendingDelete(email, profile.id)) continue;
+      const recentDeleteAt = this.store.recentDeleteAt(email, profile.id);
+      if (recentDeleteAt && !this.store.getProfiles(email).some((p) => p.id === profile.id)) continue;
+      finalById.set(profile.id, profile);
+    }
+    for (const current of this.store.getProfiles(email)) {
+      if (deleted.has(current.id) || this.store.isPendingDelete(email, current.id)) continue;
+      const inResult = finalById.get(current.id);
+      if (!inResult) {
+        finalById.set(current.id, current);
+        deferred += 1;
+        this.store.saveSyncMeta(email, current.id, { pendingProfileUpload: true });
+      } else if ((current.updatedAt || 0) > (inResult.updatedAt || 0)) {
+        finalById.set(current.id, current);
+        if ((current.updatedAt || 0) !== (uploadedEchoAt.get(current.id) || 0)) {
+          deferred += 1;
+          this.store.saveSyncMeta(email, current.id, { pendingProfileUpload: true });
+        }
+      }
+      const library = this.store.getLibrary(email, current.id);
+      if (library && (Number(library.updatedAt) || 0) > startedAt &&
+          finalById.has(current.id)) {
+        // Library edited during the sync: queue it rather than letting a
+        // cloud adoption in this pass be the last word.
+        this.store.saveSyncMeta(email, current.id, { pendingProfileUpload: true });
+      }
+    }
+    if (deferred) {
+      errors.push('أُنشئت أو عُدّلت ملفات أثناء المزامنة؛ حُفظت محليًا وستُرفع في المزامنة التالية دون أن تُمسح.');
+    }
+
+    this.store.setProfiles(email, Array.from(finalById.values()));
     bucket.lastSyncAt = new Date().toISOString();
     bucket.lastSyncError = errors.join(' ');
     this.store.saveData();
-    return { profiles: this.store.getProfiles(email), uploaded, downloaded, errors };
+    return { profiles: this.store.getProfiles(email), uploaded, downloaded, deferred, errors };
   }
 
   /**
@@ -431,7 +746,17 @@ class SyncService {
   async downloadStateIfNewer(profile, ses, options) {
     const deadlineAt = options && Number(options.deadlineAt) || 0;
     const email = this.email();
+    this.assertNotPendingDelete(email, profile.id);
     const meta = this.store.syncMeta(email, profile.id);
+    if (meta.pendingDataClear || meta.pendingStateClear) {
+      // Explicit local clear not yet propagated: upload the empty state
+      // instead of importing the cloud copy back over the clear. Fail
+      // closed if the upload fails — never rebound cleared cookies/library.
+      const empty = normalizeLibrary(null);
+      empty.updatedAt = Date.now();
+      await this.uploadState(profile, ses, empty, { force: true, clearData: true, forceLibraryOverwrite: true });
+      return { downloaded: false, reason: 'cleared' };
+    }
     const knownRevision = Number(meta.windowsRevision) || 0;
     const data = await this.api.getProfileState(profile.id, knownRevision);
     // The caller races us against a deadline and may already have opened
@@ -465,6 +790,28 @@ class SyncService {
     const unpacked = stateLib.unpackState(packed);
     if (!isObject(unpacked)) throw new Error('حالة سطح المكتب المنزّلة غير صالحة.');
     const cookies = Array.isArray(unpacked.cookies) ? unpacked.cookies : [];
+    if (deadlineAt && Date.now() > deadlineAt) {
+      const error = new Error('انتهت مهلة تنزيل حالة الملف من السحابة.');
+      error.code = 'TIMEOUT';
+      throw error;
+    }
+    this.assertNotPendingDelete(email, profile.id);
+    // Replace, never merge: cookies deleted/logged-out on the source device
+    // must disappear here too. Remove every existing cookie first, then
+    // import the authoritative incoming set (possibly empty).
+    let existingCookies = [];
+    try { existingCookies = await ses.cookies.get({}); } catch (_) { existingCookies = []; }
+    for (const existing of existingCookies || []) {
+      try {
+        const domain = str(existing.domain, 255).replace(/^\./, '');
+        if (!domain || !existing.name) continue;
+        const pathValue = str(existing.path, 512) || '/';
+        await ses.cookies.remove(
+          (existing.secure ? 'https://' : 'http://') + domain + pathValue,
+          String(existing.name),
+        );
+      } catch (_) { /* already gone */ }
+    }
     let imported = 0;
     for (const cookie of cookies) {
       try {
@@ -497,8 +844,15 @@ class SyncService {
    */
   async uploadState(profile, ses, library, options) {
     const email = this.email();
+    this.assertNotPendingDelete(email, profile.id);
+    if (!this.store.getProfiles(email).some((p) => p.id === profile.id)) {
+      const error = new Error('هذا الملف لم يعد موجودًا محليًا (حُذف؟)؛ أوقفنا رفع حالته حتى لا تُحيا بياناته.');
+      error.code = 'PROFILE_NOT_LOCAL';
+      throw error;
+    }
+    this.assertLibraryUploadAllowed(email, profile.id, options || {});
     const force = Boolean(options && options.force);
-    const rawCookies = await ses.cookies.get({});
+    const rawCookies = options && options.clearData ? [] : await ses.cookies.get({});
     const cookies = rawCookies.map(cookieFromElectron).filter(Boolean);
     const normalizedLibrary = normalizeLibrary(library);
     // lib/state: packState({ cookies, libraryJson, storage? }) -> gzip Buffer.
@@ -514,12 +868,27 @@ class SyncService {
     const plainChecksum = cryptoLib.sha256Hex(packedBytes);
     const meta = this.store.syncMeta(email, profile.id);
     if (!force && meta.windowsPlainChecksum === plainChecksum && Number(meta.windowsRevision) > 0) {
+      if (meta.pendingDataClear || meta.pendingStateClear) {
+        // Cloud already holds exactly this (cleared) pack.
+        this.store.saveSyncMeta(email, profile.id, {
+          pendingDataClear: false, pendingStateClear: false,
+        });
+      }
       return { uploaded: false, reason: 'unchanged', cookieCount: cookies.length };
     }
     const ciphertext = toBuffer(cryptoLib.encryptBytes(
       this.syncKey(), packedBytes, 'profile-state:' + profile.id,
     ));
     const checksumSha256 = cryptoLib.sha256Hex(ciphertext);
+    if (ciphertext.length > MAX_COMPRESSED_STATE_BYTES) {
+      const error = new Error(
+        'حالة كوكيز هذا الملف أكبر من حد الخادم (15 MB مضغوطة؛ الحالية ' +
+        Math.ceil(ciphertext.length / (1024 * 1024)) +
+        ' MB)؛ لم تُرفع نسخة مقصوصة. امسح بيانات المواقع الثقيلة ثم أعد المزامنة.');
+      error.code = 'STATE_TOO_LARGE';
+      this.store.saveSyncMeta(email, profile.id, { lastError: error.message });
+      throw error;
+    }
     const body = {
       // Protocol: 'windows' is the shared desktop state slot for Windows
       // AND Linux (one cookies+library state per profile across desktop
@@ -533,6 +902,14 @@ class SyncService {
       deviceName: deviceName(),
       library: this.libraryEnvelope(profile.id, normalizedLibrary),
     };
+    if (Buffer.byteLength(JSON.stringify(body), 'utf8') > MAX_STATE_BODY_BYTES) {
+      const error = new Error('حالة هذا الملف مع مكتبته أكبر من حد طلب الخادم؛ لم تُرفع نسخة مقصوصة بصمت.');
+      error.code = 'STATE_TOO_LARGE';
+      this.store.saveSyncMeta(email, profile.id, { lastError: error.message });
+      throw error;
+    }
+    // Deleted while exporting cookies: do not upload state for it.
+    this.assertNotPendingDelete(email, profile.id);
     const receipt = await this.api.putProfileState(profile.id, body);
     this.store.saveSyncMeta(email, profile.id, {
       windowsRevision: Number(receipt.revision) || (Number(meta.windowsRevision) || 0) + 1,
@@ -540,6 +917,11 @@ class SyncService {
       windowsPlainChecksum: plainChecksum,
       lastStateSyncAt: new Date().toISOString(),
       lastError: '',
+      // Any successful state upload after an explicit clear propagates the
+      // current (cleared or since-rebuilt) cookies+library.
+      pendingDataClear: false,
+      pendingStateClear: false,
+      ...(options && options.forceLibraryOverwrite ? { libraryDecryptBlocked: false } : {}),
     });
     return { uploaded: true, revision: Number(receipt.revision) || 0, cookieCount: cookies.length };
   }
@@ -596,8 +978,13 @@ function cookieToElectron(cookie) {
 module.exports = {
   SyncService,
   WINDOWS_STATE_FORMAT,
+  MAX_LIBRARY_ENVELOPE_BYTES,
+  MAX_COMPRESSED_STATE_BYTES,
   deviceName,
   downloadPathFromUri,
   normalizeLibrary,
   defaultLibraryValue,
+  fitLibraryForWire,
+  isEmptyLibrary,
+  proxyIdentity,
 };

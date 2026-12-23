@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import crypto from 'crypto';
+import net from 'net';
 import { requireAuth } from '../middleware/auth';
 import { supabaseAdmin } from '../utils/supabase';
 import { encryptionService } from '../utils/encryption';
@@ -55,13 +56,14 @@ const STATE_FORMAT_WINDOWS_ZIP_E2E = 'windows-zip-v2-e2e';
  *    is required. Unknown platform, or a format that does not belong to the
  *    platform, is rejected with 400.
  *  - Revisions and knownRevision are per platform.
- *  - The aggregate columns on browser_profiles (state_revision/state_sha256/
- *    state_size_bytes/state_cookie_count/state_synced_at, plus library_json
- *    and last_device_name/updated_at) describe the ANDROID state only and are
- *    updated only by android uploads. A windows upload touches no
- *    browser_profiles column at all, so it can never corrupt Android's
- *    revision/checksum bookkeeping (Android decides downloads from them).
- *    Windows clients sync profile metadata/library via PUT /:profileId.
+ *  - The aggregate state columns on browser_profiles (state_revision/
+ *    state_sha256/state_size_bytes/state_cookie_count/state_synced_at, plus
+ *    last_device_name/updated_at) describe the ANDROID state only and are
+ *    updated only by android uploads, so a windows upload can never corrupt
+ *    Android's revision/checksum bookkeeping (Android decides downloads
+ *    from them). The one exception is library_json: the library is shared
+ *    profile data, so a library attached to a windows state upload is
+ *    applied to that column only (never silently dropped).
  * Requires database/12_browser_profile_state_platforms.sql to be applied
  * before this backend is deployed (platform column + per-platform unique key).
  */
@@ -83,6 +85,22 @@ const MIN_E2E_STATE_BYTES = 12 + 16;
 // value is base64(iv||ct||tag) of that plaintext, so allow room for the
 // prefix + base64 expansion instead of silently truncating ciphertext.
 const MAX_CREDENTIAL_INPUT_CHARS = 4096;
+// Library envelope cap. The desktop client fits its wire library to
+// 700 KB (windows/src/main/sync.ts MAX_LIBRARY_ENVELOPE_BYTES) and the
+// Express profile-PUT body limit is 1 MB, so 768 KB is reachable without
+// a guaranteed 413. Keep the two in step.
+const MAX_LIBRARY_BYTES = 768 * 1024;
+const MAX_FINGERPRINT_BYTES = 16 * 1024;
+
+class FieldError extends Error {
+  status: number;
+  code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
 
 function str(value: unknown, maxLength: number): string {
   if (typeof value !== 'string') return '';
@@ -141,9 +159,53 @@ function sanitizeJsonObject(value: unknown, maxBytes: number): Record<string, un
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   const serialized = JSON.stringify(value);
   if (Buffer.byteLength(serialized, 'utf8') > maxBytes) {
-    throw new Error('JSON payload exceeds allowed size');
+    throw new FieldError(413, 'PAYLOAD_TOO_LARGE', 'حجم بيانات الملف يتجاوز الحد المسموح.');
   }
   return value as Record<string, unknown>;
+}
+
+/**
+ * Reads an optional JSON-object field (fingerprint/library) strictly:
+ * absent means "preserve the stored value"; present but not a plain object
+ * (string/array/null/number) is a 400, never a silent clear to {}; an
+ * explicit {} is the only way to clear. Oversize is a 413, not a 400/500.
+ */
+function readJsonObjectField(
+  body: Record<string, any>,
+  field: string,
+  maxBytes: number,
+): Record<string, unknown> | undefined {
+  if (body[field] === undefined) return undefined;
+  const value = body[field];
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new FieldError(400, 'VALIDATION_ERROR', `حقل ${field} يجب أن يكون كائن JSON.`);
+  }
+  return sanitizeJsonObject(value, maxBytes);
+}
+
+/**
+ * Reads an optional credential field strictly: absent means "preserve the
+ * stored credential"; present must be a string within the cap — never
+ * silently truncated and never coerced/cleared from a non-string.
+ */
+function readCredentialField(body: Record<string, any>, field: string): string | undefined {
+  if (body[field] === undefined) return undefined;
+  const value = body[field];
+  if (typeof value !== 'string') {
+    throw new FieldError(400, 'VALIDATION_ERROR', `حقل ${field} يجب أن يكون نصًا.`);
+  }
+  if (value.length > MAX_CREDENTIAL_INPUT_CHARS) {
+    throw new FieldError(413, 'CREDENTIAL_TOO_LARGE', 'بيانات دخول البروكسي أطول من الحد المسموح؛ لم تُقصّ بصمت.');
+  }
+  return value;
+}
+
+function sendFieldError(res: any, error: unknown): boolean {
+  if (error instanceof FieldError) {
+    res.status(error.status).json({ error: { code: error.code, message: error.message } });
+    return true;
+  }
+  return false;
 }
 
 function mapProfileRow(row: Record<string, any>) {
@@ -167,11 +229,14 @@ function mapProfileRow(row: Record<string, any>) {
     latitude: row.latitude ?? '',
     longitude: row.longitude ?? '',
     detectedCountry: row.detected_country ?? '',
+    // Persisted since migration 13; older rows read as ''.
+    detectedCity: row.detected_city ?? '',
     detectedCountryCode: row.detected_country_code ?? '',
     detectedLocale: row.detected_locale ?? '',
     detectedTimeZone: row.detected_time_zone ?? '',
     detectedLatitude: row.detected_latitude ?? '',
     detectedLongitude: row.detected_longitude ?? '',
+    detectedIp: row.detected_ip ?? '',
     fingerprint: row.fingerprint && typeof row.fingerprint === 'object' ? row.fingerprint : {},
     library: row.library_json && typeof row.library_json === 'object' ? row.library_json : {},
     syncVersion: Number(row.sync_version ?? 1),
@@ -194,7 +259,7 @@ router.get('/', async (req, res) => {
     .select(
       'profile_id,name,group_name,notes,tags,proxy_id,protocol,host,port,username_encrypted,password_encrypted,' +
       'language_mode,language,time_zone_mode,time_zone,location_mode,latitude,longitude,' +
-      'detected_country,detected_country_code,detected_locale,detected_time_zone,detected_latitude,detected_longitude,' +
+      'detected_country,detected_city,detected_ip,detected_country_code,detected_locale,detected_time_zone,detected_latitude,detected_longitude,' +
       'fingerprint,library_json,sync_version,state_revision,state_sha256,state_size_bytes,state_cookie_count,' +
       'state_synced_at,last_opened_at,last_device_name,deleted_at,created_at,updated_at',
     )
@@ -223,6 +288,9 @@ router.put('/:profileId', async (req, res) => {
   }
 
   const body = req.body ?? {};
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'بيانات الملف غير صالحة.' } });
+  }
   const name = str(body.name, 255);
   if (!name) {
     return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'اسم الملف مطلوب.' } });
@@ -244,21 +312,52 @@ router.put('/:profileId', async (req, res) => {
   const languageMode = VALID_LANGUAGE_MODES.has(body.languageMode) ? body.languageMode : 'auto';
   const locationMode = VALID_LOCATION_MODES.has(body.locationMode) ? body.locationMode : 'auto';
 
-  let fingerprint: Record<string, unknown>;
+  let fingerprintInput: Record<string, unknown> | undefined;
   let libraryJson: Record<string, unknown> | undefined;
+  let usernameInput: string | undefined;
+  let passwordInput: string | undefined;
+  let detectedCity = '';
+  let detectedIp = '';
   try {
-    fingerprint = sanitizeJsonObject(body.fingerprint, 16 * 1024);
-    libraryJson = body.library !== undefined ? sanitizeJsonObject(body.library, 512 * 1024) : undefined;
-  } catch {
-    return res.status(400).json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'حجم بيانات الملف يتجاوز الحد المسموح.' } });
+    fingerprintInput = readJsonObjectField(body, 'fingerprint', MAX_FINGERPRINT_BYTES);
+    libraryJson = readJsonObjectField(body, 'library', MAX_LIBRARY_BYTES);
+    usernameInput = readCredentialField(body, 'username');
+    passwordInput = readCredentialField(body, 'password');
+    if (body.detectedCity !== undefined) {
+      if (typeof body.detectedCity !== 'string' || body.detectedCity.length > 128) {
+        throw new FieldError(400, 'VALIDATION_ERROR', 'مدينة الخروج المكتشفة غير صالحة.');
+      }
+      detectedCity = body.detectedCity.trim();
+    }
+    if (body.detectedIp !== undefined) {
+      if (typeof body.detectedIp !== 'string' ||
+          (body.detectedIp.trim() !== '' && !net.isIP(body.detectedIp.trim()))) {
+        throw new FieldError(400, 'VALIDATION_ERROR', 'عنوان IP الخروج المكتشف غير صالح.');
+      }
+      detectedIp = body.detectedIp.trim();
+    }
+  } catch (error) {
+    if (sendFieldError(res, error)) return;
+    throw error;
   }
 
-  const { data: existing } = await supabaseAdmin
+  const { data: existing, error: existingError } = await supabaseAdmin
     .from('browser_profiles')
-    .select('sync_version,library_json,state_revision,state_sha256,state_size_bytes,state_cookie_count,state_synced_at')
+    .select('sync_version,fingerprint,library_json,username_encrypted,password_encrypted,deleted_at,state_revision,state_sha256,state_size_bytes,state_cookie_count,state_synced_at')
     .eq('user_id', req.user!.id)
     .eq('profile_id', profileId)
     .maybeSingle();
+
+  if (existingError) {
+    return res.status(500).json({ error: { code: 'BROWSER_PROFILE_SAVE_FAILED', message: 'تعذر حفظ ملف المتصفح في السحابة.' } });
+  }
+  if (existing?.deleted_at && body.resurrect !== true) {
+    // A stale device must never revive a tombstoned profile by uploading;
+    // only an explicit resurrect:true (user re-created it) may.
+    return res.status(409).json({ error: { code: 'PROFILE_DELETED', message: 'هذا الملف محذوف من السحابة؛ لن يُحيا برفع عادي.' } });
+  }
+  const fingerprint = fingerprintInput ??
+    (existing?.fingerprint && typeof existing.fingerprint === 'object' ? existing.fingerprint : {});
 
   const nextSyncVersion = Number(existing?.sync_version ?? 0) + 1;
   const now = new Date().toISOString();
@@ -274,8 +373,10 @@ router.put('/:profileId', async (req, res) => {
     protocol,
     host,
     port,
-    username_encrypted: protocol === 'direct' ? '' : storeCredential(rawStr(body.username, MAX_CREDENTIAL_INPUT_CHARS)),
-    password_encrypted: protocol === 'direct' ? '' : storeCredential(rawStr(body.password, MAX_CREDENTIAL_INPUT_CHARS)),
+    username_encrypted: protocol === 'direct' ? ''
+      : (usernameInput === undefined ? (existing?.username_encrypted ?? '') : storeCredential(usernameInput)),
+    password_encrypted: protocol === 'direct' ? ''
+      : (passwordInput === undefined ? (existing?.password_encrypted ?? '') : storeCredential(passwordInput)),
     language_mode: languageMode,
     language: str(body.language, 255),
     time_zone_mode: str(body.timeZoneMode, 16) || 'auto',
@@ -284,6 +385,8 @@ router.put('/:profileId', async (req, res) => {
     latitude: str(body.latitude, 64),
     longitude: str(body.longitude, 64),
     detected_country: str(body.detectedCountry, 128),
+    detected_city: detectedCity,
+    detected_ip: detectedIp,
     detected_country_code: str(body.detectedCountryCode, 16),
     detected_locale: str(body.detectedLocale, 64),
     detected_time_zone: str(body.detectedTimeZone, 128),
@@ -303,7 +406,7 @@ router.put('/:profileId', async (req, res) => {
     .select(
       'profile_id,name,group_name,notes,tags,proxy_id,protocol,host,port,username_encrypted,password_encrypted,' +
       'language_mode,language,time_zone_mode,time_zone,location_mode,latitude,longitude,' +
-      'detected_country,detected_country_code,detected_locale,detected_time_zone,detected_latitude,detected_longitude,' +
+      'detected_country,detected_city,detected_ip,detected_country_code,detected_locale,detected_time_zone,detected_latitude,detected_longitude,' +
       'fingerprint,library_json,sync_version,state_revision,state_sha256,state_size_bytes,state_cookie_count,' +
       'state_synced_at,last_opened_at,last_device_name,created_at,updated_at',
     )
@@ -323,24 +426,79 @@ router.delete('/:profileId', async (req, res) => {
     return res.status(400).json({ error: { code: 'INVALID_PROFILE_ID', message: 'معرّف الملف غير صالح.' } });
   }
 
-  const now = new Date().toISOString();
-  await supabaseAdmin
+  const { data: existing, error: existingError } = await supabaseAdmin
+    .from('browser_profiles')
+    .select('sync_version,state_revision')
+    .eq('user_id', req.user!.id)
+    .eq('profile_id', profileId)
+    .maybeSingle();
+  if (existingError) {
+    return res.status(500).json({ error: { code: 'BROWSER_PROFILE_DELETE_FAILED', message: 'تعذر حذف الملف من السحابة.' } });
+  }
+
+  // Purge state archives first and CHECK the error: tombstoning while the
+  // encrypted cookies/library archive survives would leave the sensitive
+  // payload behind and let a later download rebound it.
+  const { error: stateDeleteError } = await supabaseAdmin
     .from('browser_profile_states')
     .delete()
     .eq('user_id', req.user!.id)
     .eq('profile_id', profileId);
+  if (stateDeleteError) {
+    return res.status(500).json({ error: { code: 'BROWSER_PROFILE_DELETE_FAILED', message: 'تعذر حذف بيانات حالة الملف من السحابة؛ لم يُحذف الملف بعد، أعد المحاولة.' } });
+  }
 
+  const now = new Date().toISOString();
+  // Tombstone with every sensitive field cleared (credentials, host, notes,
+  // fingerprint/seed, library, detected geo, device). Upsert so a delete of
+  // a never-uploaded profile still leaves a tombstone a stale device cannot
+  // resurrect with a normal PUT. state_revision stays monotonic.
   const { error } = await supabaseAdmin
     .from('browser_profiles')
-    .update({
-      deleted_at: now,
-      state_sha256: '',
-      state_size_bytes: 0,
-      state_cookie_count: 0,
-      updated_at: now,
-    })
-    .eq('user_id', req.user!.id)
-    .eq('profile_id', profileId);
+    .upsert(
+      {
+        user_id: req.user!.id,
+        profile_id: profileId,
+        name: '',
+        group_name: '',
+        notes: '',
+        tags: [],
+        proxy_id: 'manual',
+        protocol: 'direct',
+        host: '',
+        port: 0,
+        username_encrypted: '',
+        password_encrypted: '',
+        language_mode: 'auto',
+        language: '',
+        time_zone_mode: 'auto',
+        time_zone: '',
+        location_mode: 'auto',
+        latitude: '',
+        longitude: '',
+        detected_country: '',
+        detected_city: '',
+        detected_ip: '',
+        detected_country_code: '',
+        detected_locale: '',
+        detected_time_zone: '',
+        detected_latitude: '',
+        detected_longitude: '',
+        fingerprint: {},
+        library_json: {},
+        sync_version: Number(existing?.sync_version ?? 0) + 1,
+        state_revision: Number(existing?.state_revision ?? 0),
+        state_sha256: '',
+        state_size_bytes: 0,
+        state_cookie_count: 0,
+        state_synced_at: null,
+        last_opened_at: null,
+        last_device_name: '',
+        deleted_at: now,
+        updated_at: now,
+      },
+      { onConflict: 'user_id,profile_id' },
+    );
 
   if (error) {
     return res.status(500).json({ error: { code: 'BROWSER_PROFILE_DELETE_FAILED', message: 'تعذر حذف الملف من السحابة.' } });
@@ -397,7 +555,7 @@ router.put('/:profileId/state', async (req, res) => {
     return res.status(400).json({ error: { code: 'INVALID_STATE_FORMAT', message: 'صيغة بيانات الحالة غير مدعومة لهذه المنصة.' } });
   }
   if (!Number.isFinite(uncompressedSizeBytes) || uncompressedSizeBytes < 0 || uncompressedSizeBytes > MAX_UNCOMPRESSED_STATE_BYTES) {
-    return res.status(400).json({ error: { code: 'STATE_TOO_LARGE', message: 'حجم بيانات الملف يتجاوز الحد المسموح (64 MB).' } });
+    return res.status(413).json({ error: { code: 'STATE_TOO_LARGE', message: 'حجم بيانات الملف يتجاوز الحد المسموح (64 MB).' } });
   }
 
   const rawBytes = Buffer.from(payloadBase64, 'base64');
@@ -451,12 +609,14 @@ router.put('/:profileId/state', async (req, res) => {
   const payloadEncrypted = isE2eState ? E2E_PREFIX + payloadBase64 : encryptionService.encrypt(payloadBase64);
 
   let libraryJson: Record<string, unknown> | undefined;
-  if (body.library !== undefined) {
-    try {
-      libraryJson = sanitizeJsonObject(body.library, 512 * 1024);
-    } catch {
-      return res.status(400).json({ error: { code: 'LIBRARY_TOO_LARGE', message: 'حجم المحفوظات والسجل يتجاوز الحد المسموح.' } });
+  try {
+    libraryJson = readJsonObjectField(body, 'library', MAX_LIBRARY_BYTES);
+  } catch (error) {
+    if (error instanceof FieldError && error.status === 413) {
+      return res.status(413).json({ error: { code: 'LIBRARY_TOO_LARGE', message: 'حجم المحفوظات والسجل يتجاوز الحد المسموح.' } });
     }
+    if (sendFieldError(res, error)) return;
+    throw error;
   }
 
   const { error: stateError } = await supabaseAdmin
@@ -483,12 +643,23 @@ router.put('/:profileId/state', async (req, res) => {
     return res.status(500).json({ error: { code: 'STATE_SAVE_FAILED', message: 'تعذر حفظ بيانات الكوكيز والملف في السحابة.' } });
   }
 
-  // Aggregate browser_profiles columns describe the Android state only (see
-  // platform API note): a windows upload must not touch them, library_json,
-  // or updated_at, otherwise Android clients would see a foreign
-  // revision/checksum and skip or mis-restore their own archive. A library
-  // sent with a windows upload is size-validated above but not applied;
-  // Windows syncs library/metadata via PUT /:profileId.
+  // Aggregate browser_profiles state columns describe the Android state only
+  // (see platform API note): a windows upload must not touch them or
+  // updated_at, otherwise Android clients would see a foreign
+  // revision/checksum and skip or mis-restore their own archive. The
+  // library, however, is shared profile data: a library attached to a
+  // windows state upload IS applied to library_json (only that column), so
+  // it is never silently dropped.
+  if (platform === 'windows' && libraryJson !== undefined) {
+    const { error: libraryError } = await supabaseAdmin
+      .from('browser_profiles')
+      .update({ library_json: libraryJson })
+      .eq('user_id', req.user!.id)
+      .eq('profile_id', profileId);
+    if (libraryError) {
+      return res.status(500).json({ error: { code: 'STATE_METADATA_FAILED', message: 'تعذر تحديث مكتبة الملف في السحابة.' } });
+    }
+  }
   if (platform === 'android') {
     const profileUpdate: Record<string, unknown> = {
       state_revision: nextRevision,
@@ -549,6 +720,19 @@ router.get('/:profileId/state', async (req, res) => {
   }
   const platform: StatePlatform = queryPlatform ?? 'android';
   const knownRevision = Number(req.query.knownRevision ?? 0);
+
+  const { data: profileRow, error: profileRowError } = await supabaseAdmin
+    .from('browser_profiles')
+    .select('profile_id,deleted_at')
+    .eq('user_id', req.user!.id)
+    .eq('profile_id', profileId)
+    .maybeSingle();
+  if (profileRowError) {
+    return res.status(500).json({ error: { code: 'STATE_LOAD_FAILED', message: 'تعذر تحميل بيانات الملف من السحابة.' } });
+  }
+  if (!profileRow || profileRow.deleted_at) {
+    return res.status(404).json({ error: { code: 'STATE_NOT_FOUND', message: 'لا توجد نسخة محفوظة لبيانات هذا الملف بعد.' } });
+  }
 
   const { data: state, error } = await supabaseAdmin
     .from('browser_profile_states')

@@ -9,7 +9,7 @@ const proxyLib = require('../lib/proxy');
 const sessionPolicy = require('./sessionPolicy');
 const { normalizeLibrary } = require('./sync');
 const {
-  isObject, str, newId, isSafeWebUrl, webAddress, searchUrl, hostOf,
+  isObject, str, newId, isSafeWebUrl, searchUrl, hostOf,
   formatBytes, androidUserAgent, arabicError, withTimeout,
 } = require('./util');
 
@@ -22,6 +22,129 @@ const CREATE_TAB_TIMEOUT_MS = 30000;
 
 const MAX_TABS = 24;
 const CHROME_DEFAULT_HEIGHT = 104;
+// URLs are never silently truncated: inputs up to this length navigate
+// intact, longer ones fail with an explicit Arabic error instead of
+// loading a mangled prefix.
+const MAX_URL_LENGTH = 16384;
+const STATE_DOWNLOAD_FAILED_MESSAGE =
+  'لم تُرفع الحالة إلى السحابة لأن استعادة حالتها تعذّرت عند فتح هذا الملف؛ ' +
+  'إعادة فتحه بعد عودة الاتصال هي الطريق الآمن حتى لا تُكتب فوق نسخة أحدث من جهاز آخر.';
+
+/**
+ * Removes userinfo (user:password@) from an http(s) URL so credentials can
+ * never reach the address bar, history, bookmarks, restored tabs, download
+ * records or the clipboard. Non-URL / credential-free input is returned
+ * unchanged (trimmed only by callers).
+ */
+function stripUrlCredentials(value) {
+  const text = String(value === null || value === undefined ? '' : value);
+  try {
+    const url = new URL(text);
+    if ((url.protocol === 'http:' || url.protocol === 'https:') &&
+        (url.username || url.password)) {
+      url.username = '';
+      url.password = '';
+      return url.href;
+    }
+    return text;
+  } catch (_) {
+    return text;
+  }
+}
+
+function hasUrlCredentials(value) {
+  const text = String(value === null || value === undefined ? '' : value).trim();
+  try {
+    const url = new URL(text);
+    if ((url.protocol === 'http:' || url.protocol === 'https:') &&
+        (url.username || url.password)) return true;
+  } catch (_) { /* bare form below */ }
+  // Bare user:secret@host (or user@host.tld) typed in the address bar.
+  // "user:" formally looks like a scheme, so only known non-web schemes
+  // are excluded; anything else with an @ before any / is userinfo.
+  if (/^(?:javascript|file|mailto|tel|data|about|chrome|view-source|intent|blob|ftp|ws|wss):/i.test(text)) {
+    return false;
+  }
+  return /^[^/\s@]+@[^/\s]+(?:\/.*)?$/.test(text) && !text.includes('://');
+}
+
+/**
+ * Address-bar input -> a decision, never a silent search/truncation:
+ *   { kind: 'blank' }                       empty / about:blank / home
+ *   { kind: 'url', url, strippedCredentials }
+ *   { kind: 'error', message }              invalid scheme/host, too long
+ * Credential-bearing input navigates to the credential-free host only;
+ * user:secret@host is never turned into a credential URL.
+ */
+function resolveAddressInput(input, searchEngine) {
+  const raw = String(input === null || input === undefined ? '' : input);
+  if (raw.length > MAX_URL_LENGTH) {
+    return {
+      kind: 'error',
+      message: 'الرابط أطول من الحد المدعوم (' + MAX_URL_LENGTH +
+        ' حرفًا)؛ لم يُقتطع ولم يُفتح حتى لا يتحول إلى عنوان مختلف.',
+    };
+  }
+  let text = raw.trim();
+  if (!text || text.toLowerCase() === 'about:blank') return { kind: 'blank' };
+  let strippedCredentials = false;
+  if (hasUrlCredentials(text)) {
+    strippedCredentials = true;
+    if (/^https?:\/\//i.test(text)) {
+      text = stripUrlCredentials(text);
+    } else {
+      // user[:secret]@host[:port][/path] -> host[:port][/path]
+      text = text.slice(text.indexOf('@') + 1);
+    }
+    if (!text) {
+      return { kind: 'error', message: 'العنوان ناقص بعد إزالة بيانات الدخول منه.' };
+    }
+  }
+  if (isSafeWebUrl(text)) {
+    return { kind: 'url', url: stripUrlCredentials(text), strippedCredentials };
+  }
+  // libraryLib.webAddress is the strict Android-mirrored policy: bare hosts
+  // get https, plain words search, and javascript:/file:/credential or
+  // malformed authorities return null instead of being searched silently.
+  const addressed = libraryLib.webAddress(text, searchEngine || 'google');
+  if (addressed && isSafeWebUrl(addressed)) {
+    return { kind: 'url', url: stripUrlCredentials(addressed), strippedCredentials };
+  }
+  return {
+    kind: 'error',
+    // Never echo credentials back into the error page.
+    message: '«' + str(text.replace(/\/\/[^/\s@]+@/, '//').replace(/^[^/\s@]+@/, ''), 120) +
+      '» ليس عنوان ويب صالحًا ولا كلمة بحث؛ ' +
+      'لم يُفتح شيء. اكتب عنوانًا مثل example.com أو كلمات للبحث.',
+  };
+}
+
+/**
+ * Permissions object for the private session that discards every write:
+ * sessionPolicy remembers decisions by mutating the object it was given,
+ * so a private tab's decision must land nowhere — not on the profile's
+ * saved permissions and not even in private-session memory.
+ */
+function discardPermissions() {
+  return new Proxy({}, {
+    get: () => undefined,
+    set: () => true,
+    has: () => false,
+    ownKeys: () => [],
+    getOwnPropertyDescriptor: () => undefined,
+  });
+}
+
+/** Which restored tab to select/load first, honouring library.selectedTab. */
+function planTabRestore(urls, selectedTab) {
+  const list = Array.isArray(urls) ? urls : [];
+  const raw = Number.isInteger(selectedTab) ? selectedTab : 0;
+  const selectedIndex = list.length
+    ? Math.min(Math.max(raw, 0), list.length - 1)
+    : -1;
+  return { selectedIndex };
+}
+
 
 function sanitizeDownloadName(name) {
   let clean = '';
@@ -69,6 +192,34 @@ class BrowserManager {
     return this.windows.has(profileId);
   }
 
+  isClosing(profileId) {
+    const ctx = this.windows.get(profileId);
+    return Boolean(ctx && ctx.closing);
+  }
+
+  /**
+   * Waits out a previous window for this profile that is still opening or
+   * closing, so a reopen can never create a second window beside it (or
+   * resurrect the closing one). Returns true when a live window remains.
+   */
+  async waitForExistingWindow(profileId) {
+    for (;;) {
+      const ctx = this.windows.get(profileId);
+      if (!ctx) return false;
+      if (ctx.closing) {
+        // closeContextOnce removes the ctx from the map when it finishes.
+        if (ctx.closePromise) await ctx.closePromise.catch(() => {});
+        else if (this.windows.get(profileId) === ctx) this.windows.delete(profileId);
+        continue;
+      }
+      if (ctx.opening) {
+        await ctx.openSettled;
+        continue;
+      }
+      return true;
+    }
+  }
+
   openIds() {
     return Array.from(this.windows.keys());
   }
@@ -98,7 +249,11 @@ class BrowserManager {
   }
 
   async open(profile, env) {
-    if (this.focus(profile.id)) return { alreadyOpen: true };
+    // A window for this profile may still be closing (state upload in
+    // flight) or opening: wait for it instead of creating a second one.
+    if (await this.waitForExistingWindow(profile.id)) {
+      if (this.focus(profile.id)) return { alreadyOpen: true };
+    }
     const email = this.getEmail();
     const ses = sessionPolicy.getProfileSession(profile.id, false);
     const privateSes = sessionPolicy.getProfileSession(profile.id, true, newId().slice(0, 8));
@@ -128,6 +283,8 @@ class BrowserManager {
       _settleOpen: null,
       libraryTimer: null,
       cloudLibraryTimer: null,
+      preserveRestoreTabs: false,
+      privateResetPromise: null,
       toast: '',
     };
     ctx.openSettled = new Promise((resolve) => { ctx._settleOpen = resolve; });
@@ -143,6 +300,18 @@ class BrowserManager {
       getParentWindow: () => (ctx.win && !ctx.win.isDestroyed() ? ctx.win : null),
       onDownload: (event, item, webContents) => this.handleDownload(ctx, item, webContents),
     };
+    // Private tabs never read or write the profile's saved permissions:
+    // decisions are discarded outright, not remembered anywhere.
+    const privatePermissionState = Object.assign({}, permissionState, {
+      permissions: discardPermissions(),
+      savePermission: () => {},
+    });
+    // Register before any await: logout/quit/delete/close-all must see (and
+    // be able to cancel) this open even while the session is being
+    // configured or cloud state is downloading — otherwise a window could
+    // appear after logout/quit already finished.
+    this.windows.set(profile.id, ctx);
+    this.notifyWindowsChanged();
     try {
       await withTimeout(sessionPolicy.configureSession(Object.assign({
         session: ses, profile, env,
@@ -151,14 +320,23 @@ class BrowserManager {
       ctx.sessionForwarder = sessionPolicy.getSessionForwarder(ses);
       await withTimeout(sessionPolicy.configureSession(Object.assign({
         session: privateSes, profile, env,
-      }, permissionState)), CONFIGURE_SESSION_TIMEOUT_MS,
+      }, privatePermissionState)), CONFIGURE_SESSION_TIMEOUT_MS,
       'انتهت مهلة تجهيز جلسة الملف الخاصة؛ لم يُفتح الملف. حاول مجددًا.');
       ctx.privateForwarder = sessionPolicy.getSessionForwarder(privateSes);
     } catch (error) {
       // No window will open: neither session may keep a live forwarder.
       await this.releaseForwarders(ctx);
+      if (this.windows.get(profile.id) === ctx) this.windows.delete(profile.id);
+      this.notifyWindowsChanged();
       settleOpening();
       throw error;
+    }
+    if (ctx.cancelled) {
+      await this.releaseForwarders(ctx);
+      if (this.windows.get(profile.id) === ctx) this.windows.delete(profile.id);
+      this.notifyWindowsChanged();
+      settleOpening();
+      throw new Error('أُلغي فتح الملف.');
     }
 
     // Import newer cloud state BEFORE any tab loads, with a hard deadline.
@@ -182,6 +360,13 @@ class BrowserManager {
       ctx.stateDownloadFailed = true;
       ctx.toast = 'تعذّرت استعادة حالة السحابة الآن؛ فُتح الملف ببياناته المحلية ولن يُرفع فوق نسخة السحابة عند الإغلاق.';
     }
+    if (ctx.cancelled) {
+      await this.releaseForwarders(ctx);
+      if (this.windows.get(profile.id) === ctx) this.windows.delete(profile.id);
+      this.notifyWindowsChanged();
+      settleOpening();
+      throw new Error('أُلغي فتح الملف.');
+    }
 
     const win = new BrowserWindow({
       width: 1280,
@@ -201,7 +386,6 @@ class BrowserManager {
       },
     });
     ctx.win = win;
-    this.windows.set(profile.id, ctx);
     win.setMenuBarVisibility(false);
     win.on('resize', () => this.layout(ctx));
     win.on('close', (event) => {
@@ -225,13 +409,18 @@ class BrowserManager {
       if (ctx.cancelled) throw new Error('أُلغي فتح الملف.');
 
       const restored = (ctx.library.restoreTabs === false ? [] : (ctx.library.tabs || []))
-        .map((tab) => (isObject(tab) ? str(tab.url, 4096) : str(tab, 4096)))
+        .map((tab) => stripUrlCredentials(
+          String((isObject(tab) ? tab.url : tab) || '').slice(0, MAX_URL_LENGTH)))
         .filter((url) => isSafeWebUrl(url))
         .slice(0, MAX_TABS);
       if (restored.length) {
+        const { selectedIndex } = planTabRestore(restored, ctx.library.selectedTab);
         for (let i = 0; i < restored.length; i += 1) {
-          await withTimeout(this.createTab(ctx, { url: restored[i], lazy: i !== 0, select: i === 0 }),
-            CREATE_TAB_TIMEOUT_MS, 'انتهت مهلة إنشاء تبويب الملف؛ لم يُفتح الملف. حاول مجددًا.');
+          await withTimeout(this.createTab(ctx, {
+            url: restored[i],
+            lazy: i !== selectedIndex,
+            select: i === selectedIndex,
+          }), CREATE_TAB_TIMEOUT_MS, 'انتهت مهلة إنشاء تبويب الملف؛ لم يُفتح الملف. حاول مجددًا.');
         }
       } else {
         await withTimeout(this.createTab(ctx, { url: '', select: true }),
@@ -300,6 +489,13 @@ class BrowserManager {
   async closeContextOnce(ctx) {
     ctx.closing = true;
     this.notifyWindowsChanged();
+    // Freeze instantly: hide the window and tell the chrome it is closing
+    // so no click/keystroke can race the state upload and silently vanish.
+    // action() also rejects everything while ctx.closing.
+    if (ctx.win && !ctx.win.isDestroyed()) {
+      try { ctx.win.hide(); } catch (_) {}
+      this.pushState(ctx);
+    }
     if (ctx.opening) {
       // Closed while still opening (window X / bulk close / logout): cancel
       // the open, wait for it to settle (its own cleanup removes the
@@ -319,8 +515,18 @@ class BrowserManager {
     }
     if (ctx.libraryTimer) clearTimeout(ctx.libraryTimer);
     if (ctx.cloudLibraryTimer) clearTimeout(ctx.cloudLibraryTimer);
-    this.saveOpenTabs(ctx);
+    // Closing via the last tab keeps the restore list (same as the window
+    // X); only a close with tabs still open re-saves the open set.
+    if (!ctx.preserveRestoreTabs) this.saveOpenTabs(ctx);
     this.persistLibrary(ctx, true);
+    let cancelledDownloads = 0;
+    for (const record of ctx.downloads.values()) {
+      if (record.state === 'progressing' && record._item) {
+        cancelledDownloads += 1;
+        record.deleted = true;
+        try { record._item.cancel(); } catch (_) {}
+      }
+    }
     let message = '';
     if (ctx.stateDownloadFailed) {
       // Cloud state could not be restored at open; uploading this stale
@@ -357,6 +563,10 @@ class BrowserManager {
     // Always refresh the portal list, even when there is no sync message —
     // otherwise a window closed via its X button stays "مفتوح" in the list.
     this.notifyWindowsChanged();
+    if (cancelledDownloads) {
+      message = (message ? message + ' ' : '') +
+        'أُلغي ' + cancelledDownloads + ' تنزيل كان جاريًا عند الإغلاق.';
+    }
     if (message) this.onSyncStatus(message);
   }
 
@@ -389,6 +599,14 @@ class BrowserManager {
 
   async createTab(ctx, options) {
     const opts = options || {};
+    if (ctx.cancelled || (ctx.closing && !ctx.opening)) {
+      throw new Error('جارٍ إغلاق نافذة هذا الملف؛ لم يُفتح تبويب جديد.');
+    }
+    if (opts.privateMode && ctx.privateResetPromise) {
+      // A previous private session is still being wiped after its last
+      // tab closed; the new private tab must start from the clean state.
+      await ctx.privateResetPromise.catch(() => {});
+    }
     if (ctx.tabs.size >= MAX_TABS) {
       ctx.toast = 'وصلت إلى الحد الأقصى للتبويبات (' + MAX_TABS + ').';
       this.pushState(ctx);
@@ -426,7 +644,7 @@ class BrowserManager {
     ctx.win.contentView.addChildView(view);
     this.wireTab(ctx, tab);
 
-    const url = str(opts.url, 4096);
+    const url = stripUrlCredentials(String(opts.url || '').slice(0, MAX_URL_LENGTH));
     try {
       await sessionPolicy.attachInjection(view.webContents, ctx.env, {
         desktopMode: tab.desktopMode,
@@ -461,6 +679,13 @@ class BrowserManager {
     this.layout(ctx);
     this.pushState(ctx);
     this.saveOpenTabs(ctx);
+    if (opts.select !== false && tab.newTabPage && ctx.win && !ctx.win.isDestroyed()) {
+      // A fresh blank tab is ready to type in: focus the address bar.
+      const win = ctx.win;
+      setTimeout(() => {
+        if (!win.isDestroyed()) win.webContents.send('browser:shortcut', 'focus-address');
+      }, 60);
+    }
     return tab;
   }
 
@@ -468,7 +693,9 @@ class BrowserManager {
     const wc = tab.view.webContents;
     wc.setWindowOpenHandler(({ url }) => {
       if (isSafeWebUrl(url)) {
-        this.createTab(ctx, { url, privateMode: tab.privateMode }).catch(() => {});
+        this.createTab(ctx, {
+          url: stripUrlCredentials(url), privateMode: tab.privateMode,
+        }).catch(() => {});
       } else if (/^(mailto|tel):/i.test(url)) {
         this.confirmExternal(ctx, url);
       }
@@ -481,7 +708,8 @@ class BrowserManager {
       else {
         tab.error = {
           title: 'لم يُفتح الرابط',
-          message: 'نوع الرابط غير مدعوم أو غير آمن (' + str(url, 80) + ').',
+          message: 'نوع الرابط غير مدعوم أو غير آمن (' +
+            str(stripUrlCredentials(url).replace(/\/\/[^/\s@]+@/, '//'), 80) + ').',
           url: tab.url,
         };
         this.layout(ctx);
@@ -531,9 +759,10 @@ class BrowserManager {
       tab.loading = false;
       tab.error = {
         title: 'شهادة أمان غير صالحة',
-        message: 'أوقفنا فتح «' + (hostOf(url) || url) + '» لأن شهادته غير موثوقة (' + str(error, 80) +
+        message: 'أوقفنا فتح «' + (hostOf(url) || stripUrlCredentials(url)) +
+          '» لأن شهادته غير موثوقة (' + str(error, 80) +
           '). لا يوجد تجاوز لهذا التحذير في ملفات الحماية.',
-        url,
+        url: stripUrlCredentials(url),
       };
       this.layout(ctx);
       this.pushState(ctx);
@@ -549,10 +778,17 @@ class BrowserManager {
       this.pushState(ctx);
     });
     const onNavigate = (event, url) => {
-      if (url && url !== 'about:blank') {
-        tab.url = url;
+      if (url === 'about:blank') {
+        // Home / new-tab: the address bar must not keep showing the
+        // previous page's URL.
+        tab.url = '';
+        tab.pendingUrl = '';
+      } else if (url) {
+        tab.url = stripUrlCredentials(url);
         tab.newTabPage = false;
-        if (!tab.privateMode && isSafeWebUrl(url)) this.recordHistory(ctx, url, tab.title);
+        if (!tab.privateMode && isSafeWebUrl(tab.url)) {
+          this.recordHistory(ctx, tab.url, tab.title);
+        }
       }
       this.updateNavState(ctx, tab);
       this.layout(ctx);
@@ -572,13 +808,20 @@ class BrowserManager {
       tab.error = {
         title: 'تعذّر فتح الصفحة',
         message: this.loadErrorMessage(errorCode, errorDescription, validatedURL),
-        url: validatedURL || tab.url,
+        // Retry must reload the URL that actually failed, not whatever
+        // page the tab was on before.
+        url: stripUrlCredentials(validatedURL || tab.url || ''),
         code: errorCode,
       };
       this.layout(ctx);
       this.pushState(ctx);
     });
     wc.on('found-in-page', (event, result) => {
+      // A background tab's result must never paint the active tab's counter.
+      if (tab.id !== ctx.activeTabId) {
+        tab.findResult = null;
+        return;
+      }
       tab.findResult = { active: result.activeMatchOrdinal, total: result.matches };
       this.pushState(ctx);
     });
@@ -632,29 +875,51 @@ class BrowserManager {
   }
 
   navigateTab(ctx, tab, input) {
-    const engine = ctx.library.searchEngine || 'google';
-    let url = str(input, 4096).trim();
-    if (!url) {
+    if (ctx.closing && !ctx.opening) return;
+    const decision = resolveAddressInput(input, ctx.library.searchEngine || 'google');
+    this.clearFind(ctx, tab);
+    if (decision.kind === 'blank') {
       tab.newTabPage = true;
       tab.error = null;
+      tab.url = '';
+      tab.pendingUrl = '';
+      tab.title = tab.privateMode ? 'تبويب خاص' : 'تبويب جديد';
+      try { tab.view.webContents.loadURL('about:blank').catch(() => {}); } catch (_) {}
+      this.layout(ctx);
+      this.pushState(ctx);
+      this.saveOpenTabs(ctx);
+      return;
+    }
+    if (decision.kind === 'error') {
+      // Invalid addresses surface as an error page, never a silent search
+      // or a no-op. The previous page stays loaded behind the overlay.
+      tab.error = {
+        title: 'عنوان غير صالح',
+        message: decision.message,
+        url: '',
+      };
       this.layout(ctx);
       this.pushState(ctx);
       return;
     }
-    if (!isSafeWebUrl(url) && url !== 'about:blank') {
-      let addressed = '';
-      try { addressed = libraryLib.webAddress(url, engine); } catch (_) { addressed = ''; }
-      url = addressed && (isSafeWebUrl(addressed) || addressed === 'about:blank')
-        ? addressed
-        : webAddress(url, engine);
+    if (decision.strippedCredentials) {
+      ctx.toast = 'أزلنا بيانات الدخول من الرابط قبل فتحه؛ لن تُحفظ في السجل أو العنوان.';
     }
     tab.error = null;
-    tab.newTabPage = url === 'about:blank';
-    tab.url = url === 'about:blank' ? '' : url;
+    tab.newTabPage = false;
+    tab.url = decision.url;
     tab.pendingUrl = '';
-    tab.view.webContents.loadURL(url).catch(() => {});
+    tab.view.webContents.loadURL(decision.url).catch(() => {});
     this.layout(ctx);
     this.pushState(ctx);
+  }
+
+  /** Clears find highlight/counter for a tab (switch, navigate, close). */
+  clearFind(ctx, tab) {
+    if (!tab) return;
+    tab.findResult = null;
+    tab.findText = '';
+    try { tab.view.webContents.stopFindInPage('clearSelection'); } catch (_) {}
   }
 
   async confirmExternal(ctx, url) {
@@ -684,15 +949,18 @@ class BrowserManager {
       name: fileName,
       path: savePath,
       uri: savePath,
-      url: str(item.getURL(), 4096),
+      url: stripUrlCredentials(String(item.getURL() || '').slice(0, MAX_URL_LENGTH)),
       totalBytes: item.getTotalBytes(),
       receivedBytes: 0,
       state: 'progressing',
       privateMode,
       startedAt: Date.now(),
+      deleted: false,
+      _item: item,
     };
     ctx.downloads.set(record.id, record);
     item.on('updated', (event, state) => {
+      if (record.deleted) return;
       record.receivedBytes = item.getReceivedBytes();
       record.totalBytes = item.getTotalBytes();
       record.state = state === 'interrupted' ? 'interrupted' : 'progressing';
@@ -702,14 +970,24 @@ class BrowserManager {
       record.receivedBytes = item.getReceivedBytes();
       record.state = state; // completed | cancelled | interrupted
       record.finishedAt = Date.now();
+      record._item = null;
+      // Deleted (or window closing) while in flight: the record must not
+      // resurrect itself into the list/library when the item settles.
+      if (record.deleted) return;
       if (!privateMode) {
-        ctx.library.downloads = [Object.assign({}, record, { privateMode: undefined })]
+        const saved = Object.assign({}, record);
+        delete saved._item;
+        delete saved.deleted;
+        delete saved.privateMode;
+        ctx.library.downloads = [saved]
           .concat(ctx.library.downloads || []).slice(0, 200);
         this.persistLibrary(ctx);
       }
       ctx.toast = state === 'completed'
         ? 'اكتمل تنزيل «' + fileName + '».'
-        : 'لم يكتمل تنزيل «' + fileName + '».';
+        : state === 'cancelled'
+          ? 'أُلغي تنزيل «' + fileName + '».'
+          : 'لم يكتمل تنزيل «' + fileName + '».';
       this.pushState(ctx);
     });
     ctx.toast = 'بدأ تنزيل «' + fileName + '» إلى مجلد تنزيلات الملف.';
@@ -718,15 +996,15 @@ class BrowserManager {
 
   showContextMenu(ctx, tab, params) {
     const items = [];
-    const link = str(params.linkURL, 4096);
-    const src = str(params.srcURL, 4096);
+    const link = stripUrlCredentials(String(params.linkURL || '').slice(0, MAX_URL_LENGTH));
+    const src = stripUrlCredentials(String(params.srcURL || '').slice(0, MAX_URL_LENGTH));
     const selection = str(params.selectionText, 2000).trim();
     if (link && isSafeWebUrl(link)) {
       items.push(
         { label: 'فتح الرابط في تبويب جديد', click: () => this.createTab(ctx, { url: link, privateMode: tab.privateMode }).catch(() => {}) },
         { label: 'فتح الرابط في تبويب خاص', click: () => this.createTab(ctx, { url: link, privateMode: true }).catch(() => {}) },
         { label: 'نسخ عنوان الرابط', click: () => clipboard.writeText(link) },
-        { label: 'حفظ الرابط باسم…', click: () => this.saveUrlAs(ctx, tab, link) },
+        { label: 'تنزيل الرابط إلى مجلد تنزيلات الملف', click: () => this.downloadUrlToProfileFolder(ctx, tab, link) },
         { type: 'separator' },
       );
     }
@@ -734,7 +1012,7 @@ class BrowserManager {
       items.push(
         { label: 'فتح الصورة في تبويب جديد', click: () => this.createTab(ctx, { url: src, privateMode: tab.privateMode }).catch(() => {}) },
         { label: 'نسخ عنوان الصورة', click: () => clipboard.writeText(src) },
-        { label: 'حفظ الصورة باسم…', click: () => this.saveUrlAs(ctx, tab, src) },
+        { label: 'تنزيل الصورة إلى مجلد تنزيلات الملف', click: () => this.downloadUrlToProfileFolder(ctx, tab, src) },
         { type: 'separator' },
       );
     }
@@ -767,9 +1045,14 @@ class BrowserManager {
     Menu.buildFromTemplate(items).popup({ window: ctx.win });
   }
 
-  async saveUrlAs(ctx, tab, url) {
+  /**
+   * Downloads into the profile's downloads folder under the server's file
+   * name. (Not a save-as dialog — the menu label says exactly this.)
+   */
+  async downloadUrlToProfileFolder(ctx, tab, url) {
+    if (ctx.closing) return;
     const ses = tab.privateMode ? ctx.privateSession : ctx.session;
-    ses.downloadURL(url);
+    ses.downloadURL(stripUrlCredentials(url));
   }
 
   goBack(ctx, tab) {
@@ -784,6 +1067,7 @@ class BrowserManager {
 
   handleShortcut(ctx, tab, input) {
     if (input.type !== 'keyDown') return false;
+    if (ctx.closing) return true; // frozen while closing: swallow, don't act
     const key = String(input.key || '').toLowerCase();
     const ctrl = input.control || input.meta;
     const send = (action) => {
@@ -825,7 +1109,12 @@ class BrowserManager {
 
   selectTab(ctx, tabId) {
     const tab = ctx.tabs.get(tabId);
-    if (!tab) return;
+    if (!tab || ctx.closing) return;
+    // Find highlight/counter belong to one tab only: leaving a tab clears
+    // both, so nothing stale paints the next tab.
+    const previous = ctx.tabs.get(ctx.activeTabId);
+    if (previous && previous.id !== tabId) this.clearFind(ctx, previous);
+    this.clearFind(ctx, tab);
     ctx.activeTabId = tabId;
     if (tab.pendingUrl) this.navigateTab(ctx, tab, tab.pendingUrl);
     this.layout(ctx);
@@ -835,13 +1124,23 @@ class BrowserManager {
 
   closeTab(ctx, tabId) {
     const tab = ctx.tabs.get(tabId);
-    if (!tab) return;
+    if (!tab || ctx.closing) return;
+    this.clearFind(ctx, tab);
     ctx.tabs.delete(tabId);
     const index = ctx.tabOrder.indexOf(tabId);
     ctx.tabOrder = ctx.tabOrder.filter((id) => id !== tabId);
     try { ctx.win.contentView.removeChildView(tab.view); } catch (_) {}
     try { tab.view.webContents.close(); } catch (_) {}
+    if (tab.privateMode &&
+        !Array.from(ctx.tabs.values()).some((other) => other.privateMode)) {
+      // Last private tab gone: wipe the private session now, not only at
+      // window close, so a later private tab starts truly clean.
+      this.resetPrivateSession(ctx);
+    }
     if (!ctx.tabOrder.length) {
+      // Same restore behaviour as the window X: closing the last tab
+      // closes the window but keeps the restore list for next open.
+      ctx.preserveRestoreTabs = true;
       this.closeContext(ctx).catch(() => {});
       return;
     }
@@ -854,10 +1153,44 @@ class BrowserManager {
     this.saveOpenTabs(ctx);
   }
 
+  resetPrivateSession(ctx) {
+    for (const [id, record] of Array.from(ctx.downloads.entries())) {
+      if (record.privateMode) ctx.downloads.delete(id);
+    }
+    const ses = ctx.privateSession;
+    const wipe = (async () => {
+      if (!ses) return;
+      try { await ses.clearStorageData(); } catch (_) {}
+      try { await ses.clearCache(); } catch (_) {}
+      try { if (ses.clearAuthCache) await ses.clearAuthCache(); } catch (_) {}
+    })();
+    // Kept (even once settled) so the next private tab awaits the wipe
+    // instead of racing it; awaiting a settled promise is free.
+    ctx.privateResetPromise = wipe;
+    return wipe;
+  }
+
+  /** Revokes every remembered site permission for this profile. */
+  clearSavedPermissions(ctx) {
+    let count = 0;
+    try {
+      const permissions = this.store.getPermissions(ctx.email, ctx.profile.id);
+      count = Object.keys(permissions).length;
+      // Same object reference the live session handler reads, so revocation
+      // takes effect immediately, not only on reopen.
+      for (const origin of Object.keys(permissions)) delete permissions[origin];
+      if (this.store.saveData) this.store.saveData();
+    } catch (_) {}
+    return count;
+  }
+
   recordHistory(ctx, url, title) {
     if (ctx.library.rememberHistory === false) return;
-    const history = (ctx.library.history || []).filter((entry) => entry.url !== url);
-    history.unshift({ url, title: str(title, 300) || hostOf(url), time: Date.now() });
+    const clean = stripUrlCredentials(String(url || ''));
+    if (!isSafeWebUrl(clean) || clean.length > MAX_URL_LENGTH) return;
+    const history = (ctx.library.history || [])
+      .filter((entry) => stripUrlCredentials(entry.url) !== clean);
+    history.unshift({ url: clean, title: str(title, 300) || hostOf(clean), time: Date.now() });
     ctx.library.history = history.slice(0, 500);
     this.persistLibrary(ctx);
   }
@@ -868,7 +1201,9 @@ class BrowserManager {
       this.pushState(ctx);
       return;
     }
-    const bookmarks = ctx.library.bookmarks || [];
+    tab.url = stripUrlCredentials(tab.url);
+    const bookmarks = (ctx.library.bookmarks || [])
+      .map((entry) => Object.assign({}, entry, { url: stripUrlCredentials(entry.url) }));
     const index = bookmarks.findIndex((entry) => entry.url === tab.url);
     if (index >= 0) {
       bookmarks.splice(index, 1);
@@ -885,8 +1220,12 @@ class BrowserManager {
   saveOpenTabs(ctx) {
     const open = ctx.tabOrder
       .map((id) => ctx.tabs.get(id))
-      .filter((tab) => tab && !tab.privateMode && isSafeWebUrl(tab.pendingUrl || tab.url));
-    ctx.library.tabs = open.map((tab) => ({ url: tab.pendingUrl || tab.url, title: tab.title }));
+      .filter((tab) => tab && !tab.privateMode &&
+        isSafeWebUrl(stripUrlCredentials(tab.pendingUrl || tab.url)));
+    ctx.library.tabs = open.map((tab) => ({
+      url: stripUrlCredentials(tab.pendingUrl || tab.url),
+      title: tab.title,
+    }));
     const activeIndex = open.findIndex((tab) => tab.id === ctx.activeTabId);
     ctx.library.selectedTab = activeIndex >= 0 ? activeIndex : 0;
     this.persistLibrary(ctx);
@@ -909,6 +1248,18 @@ class BrowserManager {
     // close-time upload owns syncing — a late timer must not re-upload (or
     // resurrect a deleted profile's library) after the window is gone.
     if (ctx.closing) return;
+    if (ctx.stateDownloadFailed) {
+      // Same guard as close/sync-now: a stale local library must not be
+      // uploaded over a possibly-newer cloud copy.
+      try {
+        // No pendingProfileUpload flag: that would make a later account
+        // sync upload this stale library anyway.
+        this.store.saveSyncMeta(ctx.email, ctx.profile.id, {
+          lastError: STATE_DOWNLOAD_FAILED_MESSAGE,
+        });
+      } catch (_) {}
+      return;
+    }
     if (ctx.cloudLibraryTimer) clearTimeout(ctx.cloudLibraryTimer);
     ctx.cloudLibraryTimer = setTimeout(() => {
       this.sync.uploadProfile(ctx.profile, ctx.library).catch((error) => {
@@ -924,23 +1275,35 @@ class BrowserManager {
     const tabs = ctx.tabOrder.map((id) => ctx.tabs.get(id)).filter(Boolean).map((tab) => ({
       id: tab.id,
       title: tab.title,
-      url: tab.url,
+      url: stripUrlCredentials(tab.url),
       privateMode: tab.privateMode,
       loading: tab.loading,
       canGoBack: tab.canGoBack,
       canGoForward: tab.canGoForward,
-      error: tab.error,
+      error: tab.error
+        ? Object.assign({}, tab.error, { url: stripUrlCredentials(tab.error.url || '') })
+        : null,
       newTabPage: tab.newTabPage,
       desktopMode: tab.desktopMode,
       findResult: tab.findResult || null,
-      bookmarked: (ctx.library.bookmarks || []).some((entry) => entry.url === tab.url),
+      bookmarked: (ctx.library.bookmarks || [])
+        .some((entry) => stripUrlCredentials(entry.url) === stripUrlCredentials(tab.url)),
     }));
     const downloads = Array.from(ctx.downloads.values())
       .concat((ctx.library.downloads || []).filter(
         (saved) => !ctx.downloads.has(saved.id),
       ))
+      .filter((record) => !record.deleted)
       .slice(0, 100)
-      .map((record) => Object.assign({}, record, {
+      .map((record) => ({
+        id: record.id,
+        name: record.name,
+        path: record.path || '',
+        url: stripUrlCredentials(record.url || record.sourceUrl || ''),
+        totalBytes: record.totalBytes || 0,
+        receivedBytes: record.receivedBytes || 0,
+        state: record.state,
+        privateMode: Boolean(record.privateMode),
         receivedLabel: formatBytes(record.receivedBytes),
         totalLabel: record.totalBytes > 0 ? formatBytes(record.totalBytes) : '',
         percent: record.totalBytes > 0
@@ -951,8 +1314,8 @@ class BrowserManager {
       profile: {
         id: ctx.profile.id,
         name: ctx.profile.name,
-        direct: ctx.profile.proxyId === 'direct',
-        proxyLabel: ctx.profile.proxyId === 'direct'
+        direct: ctx.profile.protocol === 'direct',
+        proxyLabel: ctx.profile.protocol === 'direct'
           ? 'اتصال مباشر · بدون بروكسي'
           : ctx.profile.protocol.toUpperCase() + ' · ' + ctx.profile.host + ':' + ctx.profile.port,
         language: ctx.env.language,
@@ -967,14 +1330,25 @@ class BrowserManager {
       },
       tabs,
       activeTabId: ctx.activeTabId,
-      bookmarks: ctx.library.bookmarks || [],
-      history: ctx.library.history || [],
+      closing: Boolean(ctx.closing),
+      stateDownloadFailed: Boolean(ctx.stateDownloadFailed),
+      bookmarks: (ctx.library.bookmarks || []).map((entry) => Object.assign({}, entry, {
+        url: stripUrlCredentials(entry.url),
+      })),
+      history: (ctx.library.history || []).map((entry) => Object.assign({}, entry, {
+        url: stripUrlCredentials(entry.url),
+      })),
       downloads,
       settings: {
         searchEngine: ctx.library.searchEngine || 'google',
         theme: ctx.library.theme || 'system',
         desktopMode: ctx.library.desktopMode !== false,
-        homePage: ctx.library.homePage || '',
+        homePage: stripUrlCredentials(ctx.library.homePage || ''),
+        permissionsCount: (() => {
+          try {
+            return Object.keys(this.store.getPermissions(ctx.email, ctx.profile.id)).length;
+          } catch (_) { return 0; }
+        })(),
         restoreTabs: ctx.library.restoreTabs !== false,
         rememberHistory: ctx.library.rememberHistory !== false,
       },
@@ -997,10 +1371,16 @@ class BrowserManager {
   /** IPC actions from the chrome renderer. Input is validated by caller. */
   async action(ctx, action, payload) {
     const data = isObject(payload) ? payload : {};
+    if (ctx.closing && action !== 'layout') {
+      throw new Error('جارٍ إغلاق نافذة هذا الملف ومزامنة حالته؛ لم يُنفّذ الإجراء.');
+    }
     const tab = ctx.tabs.get(str(data.tabId, 128)) || ctx.tabs.get(ctx.activeTabId);
     switch (action) {
       case 'new-tab':
-        await this.createTab(ctx, { privateMode: Boolean(data.privateMode), url: str(data.url, 4096) });
+        await this.createTab(ctx, {
+          privateMode: Boolean(data.privateMode),
+          url: String(data.url || '').slice(0, MAX_URL_LENGTH),
+        });
         break;
       case 'close-tab':
         this.closeTab(ctx, str(data.tabId, 128));
@@ -1009,7 +1389,7 @@ class BrowserManager {
         this.selectTab(ctx, str(data.tabId, 128));
         break;
       case 'navigate':
-        if (tab) this.navigateTab(ctx, tab, str(data.input, 4096));
+        if (tab) this.navigateTab(ctx, tab, String(data.input || ''));
         break;
       case 'back':
         if (tab) this.goBack(ctx, tab);
@@ -1019,9 +1399,18 @@ class BrowserManager {
         break;
       case 'reload':
         if (tab) {
+          // Error-page retry reloads the failed URL first; an invalid-
+          // address error (no failed URL) just dismisses back to the page.
+          const failedUrl = tab.error && isSafeWebUrl(tab.error.url)
+            ? stripUrlCredentials(tab.error.url) : '';
           tab.error = null;
-          if (tab.url) this.navigateTab(ctx, tab, tab.url);
-          else tab.view.webContents.reload();
+          if (failedUrl) this.navigateTab(ctx, tab, failedUrl);
+          else if (tab.url) this.navigateTab(ctx, tab, stripUrlCredentials(tab.url));
+          else {
+            tab.newTabPage = true;
+            this.layout(ctx);
+            this.pushState(ctx);
+          }
         }
         break;
       case 'stop':
@@ -1029,7 +1418,7 @@ class BrowserManager {
         break;
       case 'home':
         if (tab) {
-          const home = str(ctx.library.homePage, 4096);
+          const home = stripUrlCredentials(String(ctx.library.homePage || ''));
           this.navigateTab(ctx, tab, home || '');
         }
         break;
@@ -1040,12 +1429,14 @@ class BrowserManager {
             forward: data.forward !== false,
             findNext: Boolean(data.findNext),
           });
+        } else if (tab) {
+          this.clearFind(ctx, tab);
+          this.pushState(ctx);
         }
         break;
       case 'stop-find':
         if (tab) {
-          tab.findResult = null;
-          tab.view.webContents.stopFindInPage('clearSelection');
+          this.clearFind(ctx, tab);
           this.pushState(ctx);
         }
         break;
@@ -1053,7 +1444,8 @@ class BrowserManager {
         this.toggleBookmark(ctx, tab);
         break;
       case 'remove-bookmark':
-        ctx.library.bookmarks = (ctx.library.bookmarks || []).filter((entry) => entry.url !== str(data.url, 4096));
+        ctx.library.bookmarks = (ctx.library.bookmarks || [])
+          .filter((entry) => stripUrlCredentials(entry.url) !== stripUrlCredentials(String(data.url || '')));
         this.persistLibrary(ctx);
         this.pushState(ctx);
         break;
@@ -1063,7 +1455,8 @@ class BrowserManager {
         this.pushState(ctx);
         break;
       case 'remove-history':
-        ctx.library.history = (ctx.library.history || []).filter((entry) => entry.url !== str(data.url, 4096));
+        ctx.library.history = (ctx.library.history || [])
+          .filter((entry) => stripUrlCredentials(entry.url) !== stripUrlCredentials(String(data.url || '')));
         this.persistLibrary(ctx);
         this.pushState(ctx);
         break;
@@ -1090,9 +1483,27 @@ class BrowserManager {
         }
         break;
       }
+      case 'cancel-download': {
+        const record = this.findDownload(ctx, data.id);
+        if (record && record.state === 'progressing' && record._item) {
+          try { record._item.cancel(); } catch (_) {}
+          record.state = 'cancelled';
+          ctx.toast = 'جارٍ إلغاء تنزيل «' + record.name + '»…';
+        } else {
+          ctx.toast = 'لا يوجد تنزيل جارٍ بهذا الاسم لإلغائه.';
+        }
+        this.pushState(ctx);
+        break;
+      }
       case 'delete-download': {
         const record = this.findDownload(ctx, data.id);
         if (record) {
+          // Deleting an in-flight download cancels it first and marks the
+          // record so its late 'done' cannot resurrect it.
+          record.deleted = true;
+          if (record.state === 'progressing' && record._item) {
+            try { record._item.cancel(); } catch (_) {}
+          }
           ctx.downloads.delete(record.id);
           ctx.library.downloads = (ctx.library.downloads || []).filter((entry) => entry.id !== record.id);
           if (data.deleteFile && record.path) {
@@ -1122,16 +1533,26 @@ class BrowserManager {
       }
       case 'copy-link':
         if (tab && tab.url) {
-          clipboard.writeText(tab.url);
+          clipboard.writeText(stripUrlCredentials(tab.url));
           ctx.toast = 'نُسخ الرابط.';
-          this.pushState(ctx);
+        } else {
+          ctx.toast = 'لا يوجد رابط لنسخه في هذا التبويب بعد.';
         }
+        this.pushState(ctx);
         break;
       case 'share-email':
         if (tab && tab.url) {
           const subject = encodeURIComponent(tab.title || 'رابط');
-          const body = encodeURIComponent(tab.url);
-          await shell.openExternal('mailto:?subject=' + subject + '&body=' + body);
+          const body = encodeURIComponent(stripUrlCredentials(tab.url));
+          try {
+            await shell.openExternal('mailto:?subject=' + subject + '&body=' + body);
+          } catch (_) {
+            ctx.toast = 'تعذّر فتح تطبيق البريد للمشاركة.';
+            this.pushState(ctx);
+          }
+        } else {
+          ctx.toast = 'لا يوجد رابط لمشاركته في هذا التبويب بعد.';
+          this.pushState(ctx);
         }
         break;
       case 'set-desktop-mode': {
@@ -1158,11 +1579,17 @@ class BrowserManager {
           ctx.library.theme = settings.theme;
         }
         if (settings.homePage !== undefined) {
-          const home = str(settings.homePage, 4096).trim();
-          if (home && !isSafeWebUrl(home)) {
+          const rawHome = String(settings.homePage || '').trim();
+          const home = stripUrlCredentials(rawHome);
+          if (rawHome.length > MAX_URL_LENGTH) {
+            ctx.toast = 'الصفحة الرئيسية أطول من الحد المدعوم؛ لم تُحفظ ولم تُقتطع.';
+          } else if (home && !isSafeWebUrl(home)) {
             ctx.toast = 'الصفحة الرئيسية يجب أن تكون عنوان http أو https كاملًا؛ لم تُحفظ.';
           } else {
             ctx.library.homePage = home;
+            if (home !== rawHome) {
+              ctx.toast = 'حُفظت الصفحة الرئيسية بعد إزالة بيانات الدخول من رابطها.';
+            }
           }
         }
         if (settings.restoreTabs !== undefined) ctx.library.restoreTabs = Boolean(settings.restoreTabs);
@@ -1182,6 +1609,11 @@ class BrowserManager {
         break;
       }
       case 'sync-now': {
+        if (ctx.stateDownloadFailed) {
+          ctx.toast = STATE_DOWNLOAD_FAILED_MESSAGE;
+          this.pushState(ctx);
+          break;
+        }
         const result = await this.sync.uploadState(ctx.profile, ctx.session, ctx.library, { force: true });
         ctx.toast = result.uploaded
           ? 'زومنت الكوكيز والمكتبة إلى السحابة (' + result.cookieCount + ' كوكي).'
@@ -1192,7 +1624,19 @@ class BrowserManager {
       case 'clear-site-data': {
         await ctx.session.clearStorageData();
         await ctx.session.clearCache();
-        ctx.toast = 'مُسحت كوكيز وبيانات مواقع هذا الملف محليًا. لن تُرفع الحالة الفارغة إلا عند المزامنة/الإغلاق.';
+        try { if (ctx.session.clearAuthCache) await ctx.session.clearAuthCache(); } catch (_) {}
+        this.clearSavedPermissions(ctx);
+        // Library (bookmarks/history/tabs/downloads/settings) is kept.
+        ctx.toast = 'مُسحت كوكيز وبيانات مواقع وأذونات هذا الملف محليًا؛ بقيت مكتبته ' +
+          '(الإشارات والسجل والتبويبات والتنزيلات). لن تُرفع الحالة الفارغة إلا عند المزامنة/الإغلاق.';
+        this.pushState(ctx);
+        break;
+      }
+      case 'clear-permissions': {
+        const count = this.clearSavedPermissions(ctx);
+        ctx.toast = count
+          ? 'أُلغيت أذونات المواقع المحفوظة لهذا الملف (' + count + ' موقع)؛ ستُطلب من جديد عند الحاجة.'
+          : 'لا توجد أذونات مواقع محفوظة لهذا الملف.';
         this.pushState(ctx);
         break;
       }
@@ -1209,4 +1653,14 @@ class BrowserManager {
   }
 }
 
-module.exports = { BrowserManager, sanitizeDownloadName };
+module.exports = {
+  BrowserManager,
+  sanitizeDownloadName,
+  stripUrlCredentials,
+  hasUrlCredentials,
+  resolveAddressInput,
+  discardPermissions,
+  planTabRestore,
+  MAX_URL_LENGTH,
+  STATE_DOWNLOAD_FAILED_MESSAGE,
+};

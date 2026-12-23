@@ -182,8 +182,11 @@ const WINDOWS_PRESETS = Object.freeze([
     INTEL, angle('Intel', 'Intel(R) UHD Graphics 630'), 1920, 1080, 1, 6, 4, 0),
   windowsPreset('win10-uhd620-laptop', 'Windows 10 · Intel UHD 620 · 1366×768', 'Windows 10',
     INTEL, angle('Intel', 'Intel(R) UHD Graphics 620'), 1366, 768, 1, 4, 4, 0),
+  // 2560x1440 panel at 150% scaling: CSS size is 2560/1.5 x 1440/1.5 =
+  // 1707x960 (what screen.width/height report). Storing 2560x1440 @1.5
+  // would claim a 3840x2160 panel while labelling it 1440p.
   windowsPreset('win11-rtx4060-1440p-scaled', 'Windows 11 · RTX 4060 · 2560×1440 @150%', 'Windows 11',
-    NVIDIA, angle('NVIDIA', 'NVIDIA GeForce RTX 4060'), 2560, 1440, 1.5, 12, 8, 0),
+    NVIDIA, angle('NVIDIA', 'NVIDIA GeForce RTX 4060'), 1707, 960, 1.5, 12, 8, 0),
 ]);
 
 function requireChromeVersion(chromeVersion) {
@@ -351,6 +354,306 @@ function noiseSeeds(seed) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// UA Client Hints: ONE source for the Sec-CH-UA* headers (CDP
+// Network.setUserAgentOverride userAgentMetadata) and the JS
+// navigator.userAgentData object (lib/inject). Both callers must use this
+// exact object shape so GREASE brand, brand order, and platformVersion can
+// never disagree between header and JS again.
+// ---------------------------------------------------------------------------
+
+// Chromium's GREASE brand derivation (user_agent_utils.cc): the two
+// punctuation chars rotate with the major version, e.g. Chrome 124 ->
+// "Not-A.Brand", Chrome 130 -> "Not?A_Brand". Version is always "99".
+const GREASE_CHARS = [' ', '(', ':', '-', '.', '/', ')', ';', '=', '?', '_'];
+
+function greasedBrand(major) {
+  const seed = Number.parseInt(major, 10) || 0;
+  return 'Not' + GREASE_CHARS[seed % GREASE_CHARS.length] + 'A' +
+    GREASE_CHARS[(seed + 1) % GREASE_CHARS.length] + 'Brand';
+}
+
+// Brand order also rotates with the major version in Chromium. The table is
+// indexed by major % 6; index 4 (e.g. Chrome 130) is the observed
+// GREASE, Chromium, Google Chrome order.
+const BRAND_ORDERS = [
+  ['chromium', 'grease', 'chrome'],
+  ['chrome', 'chromium', 'grease'],
+  ['grease', 'chrome', 'chromium'],
+  ['chromium', 'chrome', 'grease'],
+  ['grease', 'chromium', 'chrome'],
+  ['chrome', 'grease', 'chromium'],
+];
+
+/** UA-CH platformVersion derived from the claimed OS, never from storage. */
+function platformVersionForOs(os) {
+  if (os === 'Windows 11') return '15.0.0';
+  if (os === 'Windows 10') return '10.0.0';
+  const android = /^Android (\d+)$/.exec(String(os || ''));
+  if (android) return android[1] + '.0.0';
+  return '15.0.0';
+}
+
+/**
+ * Full UA-CH metadata for one identity. `platform` is the UA-CH platform
+ * ("Windows" / "Android"), `os` the cohort OS used to derive
+ * platformVersion ("Windows 11" / "Android 14").
+ */
+function userAgentClientHints({
+  chromeVersion, os, platform, architecture, bitness, model, mobile,
+} = {}) {
+  const version = requireChromeVersion(chromeVersion);
+  const major = version.split('.')[0];
+  const grease = greasedBrand(major);
+  const byKey = {
+    grease: { brand: grease, version: '99', fullVersion: '99.0.0.0' },
+    chromium: { brand: 'Chromium', version: major, fullVersion: version },
+    chrome: { brand: 'Google Chrome', version: major, fullVersion: version },
+  };
+  const ordered = BRAND_ORDERS[(Number.parseInt(major, 10) || 0) % BRAND_ORDERS.length]
+    .map((key) => byKey[key]);
+  return {
+    brands: ordered.map((entry) => ({ brand: entry.brand, version: entry.version })),
+    fullVersionList: ordered.map((entry) => ({ brand: entry.brand, version: entry.fullVersion })),
+    fullVersion: version,
+    platform: platform || 'Windows',
+    platformVersion: platformVersionForOs(os),
+    architecture: architecture || 'x86',
+    bitness: bitness || '64',
+    model: model || '',
+    mobile: mobile === true,
+    wow64: false,
+    formFactors: [mobile === true ? 'Mobile' : 'Desktop'],
+  };
+}
+
+/** Chrome version embedded in a UA string, or ''. */
+function chromeVersionFromUserAgent(userAgent) {
+  const match = /Chrome\/(\d+(?:\.\d+){1,3})/.exec(String(userAgent || ''));
+  return match ? match[1] : '';
+}
+
+/**
+ * Rebuilds a stored Windows fingerprint canonically from its preset (or the
+ * preset its cohort matches) at the *running* Chromium version. A stored
+ * fingerprint from an older app build therefore never advertises a stale
+ * Chrome version, and preset corrections (e.g. the 1440p@150% CSS size)
+ * heal at open instead of failing cohort validation forever. Throws when
+ * the stored object matches no preset at all — the caller must fail closed
+ * rather than browse with a half-invented identity.
+ */
+function refreshWindowsFingerprint(fp, chromeVersion) {
+  if (!fp || typeof fp !== 'object' || Array.isArray(fp)) {
+    throw new TypeError('windows fingerprint is missing');
+  }
+  const version = requireChromeVersion(
+    chromeVersion || chromeVersionFromUserAgent(fp.userAgent));
+  let presetId = typeof fp.presetId === 'string' ? fp.presetId : '';
+  if (!WINDOWS_PRESETS.some((p) => p.id === presetId)) {
+    const cohort = WINDOWS_PRESETS.find((p) =>
+      p.os === fp.os && p.vendor === fp.vendor && p.renderer === fp.renderer &&
+      p.width === fp.width && p.height === fp.height &&
+      p.pixelRatio === fp.pixelRatio &&
+      p.hardwareConcurrency === fp.hardwareConcurrency &&
+      p.deviceMemory === fp.deviceMemory &&
+      p.maxTouchPoints === fp.maxTouchPoints);
+    if (!cohort) {
+      throw new TypeError('windows fingerprint matches no known preset cohort');
+    }
+    presetId = cohort.id;
+  }
+  const refreshed = generateWindowsFingerprint({
+    seed: fp.seed,
+    presetId,
+    chromeVersion: version,
+    networkType: NETWORK_TYPES.includes(String(fp.networkType).toLowerCase())
+      ? String(fp.networkType).toLowerCase() : 'cellular',
+    webrtcMode: WEBRTC_MODES.includes(String(fp.webrtcMode).toLowerCase())
+      ? String(fp.webrtcMode).toLowerCase() : 'proxy',
+    highProtectionNoIsolation: fp.highProtectionNoIsolation === true,
+  });
+  const issues = validateWindowsFingerprint(refreshed, version);
+  if (issues.length) {
+    throw new TypeError('refreshed windows fingerprint is incoherent: ' + issues.join(','));
+  }
+  return refreshed;
+}
+
+// ---------------------------------------------------------------------------
+// Mobile (Chrome on Android) identity for desktopMode=false. Derived from
+// the same Android preset the profile carries for the Android app, so UA,
+// navigator.platform, screen, cores, WebGL and UA-CH all describe one phone
+// — never a Windows identity squeezed into a mobile viewport.
+// ---------------------------------------------------------------------------
+
+function androidPresetForFingerprint(androidFp, seed) {
+  const fp = androidFp && typeof androidFp === 'object' ? androidFp : {};
+  if (typeof fp.devicePresetId === 'string' && fp.devicePresetId !== 'auto') {
+    const byId = ANDROID_PRESETS.find((p) => p.id === fp.devicePresetId);
+    if (byId) return byId;
+  }
+  const byCohort = ANDROID_PRESETS.find((p) =>
+    p.vendor === fp.vendor && p.renderer === fp.renderer &&
+    p.width === fp.width && p.height === fp.height &&
+    p.pixelRatio === fp.pixelRatio &&
+    p.hardwareConcurrency === fp.hardwareConcurrency);
+  if (byCohort) return byCohort;
+  const resolvedSeed = resolveSeed({ seed: seed || fp.seed });
+  return ANDROID_PRESETS[parseInt(resolvedSeed.slice(0, 8), 16) % ANDROID_PRESETS.length];
+}
+
+// WebGPU adapter vendor/architecture strings Chrome reports per GPU family.
+// device/description stay empty, as Chrome ships them without extra
+// permission. Architecture is best-effort per family; '' when unknown.
+function webGpuInfoForRenderer(renderer, vendor) {
+  const text = String(renderer || '');
+  const vendorText = String(vendor || '');
+  let gpuVendor = '';
+  if (/NVIDIA/i.test(text) || /NVIDIA/i.test(vendorText)) gpuVendor = 'nvidia';
+  else if (/AMD|Radeon/i.test(text) || /AMD/i.test(vendorText)) gpuVendor = 'amd';
+  else if (/Intel/i.test(text) || /Intel/i.test(vendorText)) gpuVendor = 'intel';
+  else if (/Adreno|Qualcomm/i.test(text) || /Qualcomm/i.test(vendorText)) gpuVendor = 'qualcomm';
+  else if (/Mali|ARM/i.test(text) || /ARM/i.test(vendorText)) gpuVendor = 'arm';
+  else if (/Xclipse|Samsung/i.test(text) || /Samsung/i.test(vendorText)) gpuVendor = 'samsung';
+  let architecture = '';
+  if (/RTX 40\d0/.test(text)) architecture = 'ada';
+  else if (/RTX 30\d0/.test(text)) architecture = 'ampere';
+  else if (/GTX 16\d0|RTX 20\d0/.test(text)) architecture = 'turing';
+  else if (/RX 6\d00/.test(text)) architecture = 'rdna-2';
+  else if (/Radeon 780M|Radeon 760M/.test(text)) architecture = 'rdna-3';
+  else if (/Vega/.test(text)) architecture = 'gcn-5';
+  else if (/UHD Graphics 7|Iris.*Xe/.test(text)) architecture = 'gen-12lp';
+  else if (/UHD Graphics 6/.test(text)) architecture = 'gen-9';
+  return { vendor: gpuVendor, architecture, device: '', description: '' };
+}
+
+/**
+ * Consistent Chrome-on-Android identity for a profile. `androidFp` is the
+ * stored Android fingerprint (may be null when only the seed is known);
+ * `chromeVersion` must be the running Chromium version.
+ */
+function mobileIdentityFromAndroid(androidFp, { seed, chromeVersion } = {}) {
+  const version = requireChromeVersion(chromeVersion);
+  const preset = androidPresetForFingerprint(androidFp, seed);
+  const os = 'Android ' + preset.android;
+  const userAgent = 'Mozilla/5.0 (Linux; Android ' + preset.android + '; ' + preset.model +
+    ') AppleWebKit/537.36 (KHTML, like Gecko) Chrome/' + version + ' Mobile Safari/537.36';
+  return {
+    kind: 'mobile',
+    presetId: preset.id,
+    label: preset.label,
+    os,
+    androidVersion: preset.android,
+    model: preset.model,
+    platform: 'Linux armv8l',
+    userAgent,
+    chromeVersion: version,
+    // Chrome on Android exposes ANGLE/OpenGL ES forms, not the raw
+    // GeckoView vendor/renderer strings the Android app stores.
+    vendor: 'Google Inc. (' + preset.vendor + ')',
+    renderer: 'ANGLE (' + preset.vendor + ', ' + preset.renderer + ', OpenGL ES 3.2)',
+    width: preset.width,
+    height: preset.height,
+    pixelRatio: preset.pixelRatio,
+    hardwareConcurrency: preset.hardwareConcurrency,
+    // Every preset is a flagship with >=8GB RAM; Chrome caps at 8.
+    deviceMemory: 8,
+    maxTouchPoints: 5,
+    webgpu: webGpuInfoForRenderer(preset.renderer, preset.vendor),
+    uaCh: userAgentClientHints({
+      chromeVersion: version, os, platform: 'Android',
+      architecture: 'arm', bitness: '64', model: preset.model, mobile: true,
+    }),
+  };
+}
+
+/** Desktop identity object (same shape as the mobile one) from a Windows fp. */
+function desktopIdentityFromWindows(windowsFp, chromeVersion) {
+  const fp = refreshWindowsFingerprint(windowsFp, chromeVersion);
+  const version = chromeVersionFromUserAgent(fp.userAgent);
+  return {
+    kind: 'desktop',
+    presetId: fp.presetId,
+    label: fp.label,
+    os: fp.os,
+    model: '',
+    platform: 'Win32',
+    userAgent: fp.userAgent,
+    chromeVersion: version,
+    vendor: fp.vendor,
+    renderer: fp.renderer,
+    width: fp.width,
+    height: fp.height,
+    pixelRatio: fp.pixelRatio,
+    hardwareConcurrency: fp.hardwareConcurrency,
+    deviceMemory: fp.deviceMemory,
+    maxTouchPoints: fp.maxTouchPoints,
+    webgpu: webGpuInfoForRenderer(fp.renderer, fp.vendor),
+    uaCh: userAgentClientHints({
+      chromeVersion: version, os: fp.os, platform: 'Windows',
+      architecture: 'x86', bitness: '64', model: '', mobile: false,
+    }),
+    windowsFingerprint: fp,
+  };
+}
+
+/**
+ * Plausible window geometry for an identity. A maximized desktop Chrome
+ * window has innerWidth == availWidth and innerHeight == availHeight minus
+ * the browser UI (tab strip + toolbar); innerHeight can never equal
+ * screen.height while availHeight is smaller. Mobile Chrome's viewport is
+ * the screen minus the browser toolbar; availHeight stays the full height
+ * (Android has no taskbar). All values are CSS pixels.
+ */
+function screenGeometry(identity) {
+  const width = Number(identity && identity.width);
+  const height = Number(identity && identity.height);
+  const pixelRatio = Number(identity && identity.pixelRatio) || 1;
+  if (!(width > 0) || !(height > 0)) throw new TypeError('identity screen size is invalid');
+  if (identity.kind === 'mobile') {
+    const toolbar = 56; // Chrome Android toolbar, CSS px
+    return {
+      availWidth: width,
+      availHeight: height,
+      availLeft: 0,
+      availTop: 0,
+      viewportWidth: width,
+      viewportHeight: Math.max(320, height - toolbar),
+      outerWidth: width,
+      outerHeight: height,
+      screenX: 0,
+      screenY: 0,
+      chromeUiHeight: toolbar,
+    };
+  }
+  // Windows taskbar: 48 physical px on Windows 11, 40 on Windows 10.
+  const taskbarPhysical = identity.os === 'Windows 10' ? 40 : 48;
+  const availHeight = height - Math.round(taskbarPhysical / pixelRatio);
+  // Tab strip + toolbar + bookmarks bar area, ~88 physical px.
+  const chromeUiHeight = Math.round(88 / pixelRatio);
+  return {
+    availWidth: width,
+    availHeight,
+    availLeft: 0,
+    availTop: 0,
+    viewportWidth: width,
+    viewportHeight: Math.max(320, availHeight - chromeUiHeight),
+    outerWidth: width,
+    outerHeight: availHeight,
+    screenX: 0,
+    screenY: 0,
+    chromeUiHeight,
+  };
+}
+
+/** Physical panel size implied by a preset (CSS size x pixelRatio). */
+function presetPhysicalSize(preset) {
+  return {
+    width: Math.round(preset.width * preset.pixelRatio),
+    height: Math.round(preset.height * preset.pixelRatio),
+  };
+}
+
 module.exports = {
   ANDROID_PRESETS,
   WINDOWS_PRESETS,
@@ -361,4 +664,14 @@ module.exports = {
   buildFingerprintPayload,
   parseFingerprint,
   noiseSeeds,
+  greasedBrand,
+  platformVersionForOs,
+  userAgentClientHints,
+  chromeVersionFromUserAgent,
+  refreshWindowsFingerprint,
+  mobileIdentityFromAndroid,
+  desktopIdentityFromWindows,
+  screenGeometry,
+  presetPhysicalSize,
+  webGpuInfoForRenderer,
 };

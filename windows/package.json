@@ -21,16 +21,19 @@
     },
     "files": [
       "src/**",
-      "package.json"
+      "package.json",
+      "build/icon.png"
     ],
     "linux": {
       "category": "Network;WebBrowser",
       "description": "Isolated per-profile browsing with proxy, fingerprint and E2E cloud sync",
       "desktop": {
-        "Categories": "Network;WebBrowser;",
-        "Comment": "Isolated per-profile browsing with proxy, fingerprint and E2E cloud sync",
-        "Name": "privA",
-        "StartupWMClass": "privA"
+        "entry": {
+          "Categories": "Network;WebBrowser;",
+          "Comment": "Isolated per-profile browsing with proxy, fingerprint and E2E cloud sync",
+          "Name": "privA",
+          "StartupWMClass": "privA"
+        }
       },
       "executableName": "privA",
       "icon": "build/icon.png",
@@ -49,7 +52,8 @@
           ],
           "target": "deb"
         }
-      ]
+      ],
+      "syncDesktopName": true
     },
     "nsis": {
       "allowElevation": true,
@@ -84,10 +88,10 @@
       ]
     }
   },
-  "description": "privA for Windows — isolated per-profile browsing with proxy, fingerprint and E2E cloud sync",
+  "description": "privA — isolated per-profile browsing with proxy, fingerprint and E2E cloud sync",
   "devDependencies": {
-    "electron": "33.2.1",
-    "electron-builder": "25.1.8"
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
   },
   "engines": {
     "node": ">=20"
@@ -111,5 +115,7 @@
     "predist:portable": "node scripts/prepare-icon.js",
     "prepack": "node scripts/prepare-icon.js"
   },
-  "version": "0.4.0"
+  "version": "0.4.0",
+  "author": "uyguhj maintainers",
+  "desktopName": "privA.desktop"
 }

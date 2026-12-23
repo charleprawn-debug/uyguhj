@@ -1,4 +1,5 @@
 'use strict';
+const net = require('node:net');
 const { app, session } = require('electron');
 const proxyLib = require('../lib/proxy');
 const { needsSocksForwarder, startSocksForwarder } = require('../lib/socksForwarder');
@@ -58,6 +59,31 @@ const GEO_SERVICES = [
 
 let probeCounter = 0;
 
+// Neutral probe identity: the geo service must learn nothing about the
+// real host (OS, exact Chromium build, UI language) from the check that
+// runs before the profile environment even exists. A reduced-version
+// generic Chrome UA (the form real Chrome sends) + en-US, always — never
+// the session/profile UA or language, which would also pre-link the exit
+// IP to the profile identity before browsing starts.
+function neutralProbeUserAgent(chromeVersion) {
+  const version = /^\d+(?:\.\d+){1,3}$/.test(String(chromeVersion || ''))
+    ? String(chromeVersion)
+    : (process.versions && process.versions.chrome) || '130.0.0.0';
+  const major = version.split('.')[0];
+  return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
+    '(KHTML, like Gecko) Chrome/' + major + '.0.0.0 Safari/537.36';
+}
+
+const GEO_PROBE_ACCEPT_LANGUAGE = 'en-US,en;q=0.9';
+
+function geoProbeHeaders(chromeVersion) {
+  return {
+    Accept: 'application/json',
+    'User-Agent': neutralProbeUserAgent(chromeVersion),
+    'Accept-Language': GEO_PROBE_ACCEPT_LANGUAGE,
+  };
+}
+
 /**
  * Electron proxy config for a profile (lib/proxy). Only protocol 'direct'
  * yields mode 'direct'; an invalid proxied profile throws a clear Arabic
@@ -71,7 +97,7 @@ async function fetchJsonThroughSession(ses, url, timeoutMs) {
   try {
     const response = await ses.fetch(url, {
       signal: controller.signal,
-      headers: { Accept: 'application/json' },
+      headers: geoProbeHeaders(),
       cache: 'no-store',
     });
     if (!response.ok) throw new Error('geo-http-' + response.status);
@@ -101,7 +127,9 @@ async function prepareEffectiveProxy(profile) {
     password: profile.password,
   }), FORWARDER_START_TIMEOUT_MS,
   'انتهت مهلة تجهيز اتصال البروكسي؛ لن يُفتح الملف دون بروكسي.');
-  const effectiveProfile = { protocol: 'socks5', host: forwarder.host, port: forwarder.port };
+  const effectiveProfile = {
+    proxyId: 'manual', protocol: 'socks5', host: forwarder.host, port: forwarder.port,
+  };
   return { forwarder, effectiveProfile, config: electronProxyConfig(effectiveProfile) };
 }
 
@@ -128,9 +156,34 @@ async function assertSessionProxyApplied(ses, profile, effectiveProfile) {
   return resolved;
 }
 
+function isValidTimeZone(value) {
+  if (typeof value !== 'string' || value === '' || value.length > 64 || /\s/.test(value)) {
+    return false;
+  }
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value });
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * A geo result is only trusted when every field the environment will be
+ * built from is structurally valid: real IP, ISO country code, real IANA
+ * zone, and coordinates inside their legal ranges (and not the 0,0
+ * "unknown" placeholder in the Gulf of Guinea). Anything else is treated
+ * as a failed probe, never as an environment to browse with.
+ */
 function isCompleteGeo(geo) {
-  return Boolean(geo && geo.ip && geo.country && geo.countryCode && geo.timeZone &&
-    Number.isFinite(geo.latitude) && Number.isFinite(geo.longitude));
+  return Boolean(geo &&
+    typeof geo.ip === 'string' && net.isIP(geo.ip) &&
+    geo.country &&
+    /^[A-Z]{2}$/.test(String(geo.countryCode || '')) &&
+    isValidTimeZone(geo.timeZone) &&
+    Number.isFinite(geo.latitude) && geo.latitude >= -90 && geo.latitude <= 90 &&
+    Number.isFinite(geo.longitude) && geo.longitude >= -180 && geo.longitude <= 180 &&
+    !(geo.latitude === 0 && geo.longitude === 0));
 }
 
 /**
@@ -171,6 +224,9 @@ async function probeProxy(profile) {
   };
   app.on('login', onLogin);
   try {
+    // Neutral identity on the probe session itself (headers also carry it):
+    // the real host UA/language must never reach the geo service.
+    ses.setUserAgent(neutralProbeUserAgent(), GEO_PROBE_ACCEPT_LANGUAGE);
     await withTimeout(ses.setProxy(config), SET_PROXY_TIMEOUT_MS,
       'انتهت مهلة تطبيق البروكسي على جلسة الفحص؛ لم يُجرَ أي اتصال.');
     let lastError = null;
@@ -217,4 +273,16 @@ async function probeProxy(profile) {
   }
 }
 
-module.exports = { probeProxy, electronProxyConfig, prepareEffectiveProxy, assertSessionProxyApplied, GEO_SERVICES };
+module.exports = {
+  probeProxy,
+  electronProxyConfig,
+  prepareEffectiveProxy,
+  assertSessionProxyApplied,
+  GEO_SERVICES,
+  // Exported for tests: neutral probe identity + geo validation.
+  neutralProbeUserAgent,
+  geoProbeHeaders,
+  GEO_PROBE_ACCEPT_LANGUAGE,
+  isCompleteGeo,
+  isValidTimeZone,
+};

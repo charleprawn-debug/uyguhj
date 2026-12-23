@@ -56,6 +56,9 @@ jest.mock('../utils/supabase', () => {
       }
 
       if (table === 'browser_profiles') {
+        if ((globalThis as any).__failProfileSelect && mode === 'select') {
+          return { data: null, error: { message: 'injected select failure' } };
+        }
         if (mode === 'upsert') {
           const k = keyOf(payload.user_id, payload.profile_id);
           const existing = profileRows.get(k);
@@ -101,6 +104,9 @@ jest.mock('../utils/supabase', () => {
           return { data: payload, error: null };
         }
         if (mode === 'delete') {
+          if ((globalThis as any).__failStateDelete) {
+            return { data: null, error: { message: 'injected state delete failure' } };
+          }
           // Profile delete purges every platform's archive.
           for (const k of Array.from(stateRows.keys())) {
             if (k.startsWith(`${keyOf(filters.user_id, filters.profile_id)}::`)) stateRows.delete(k);
@@ -454,7 +460,7 @@ describe('Browser Profiles Cloud Sync API', () => {
     // Windows upload (platform in body): its own revision sequence starts at 1.
     const windowsUp = await upload(windowsBytes, {
       platform: 'windows', format: 'windows-state-v2-e2e', cookieCount: 9, deviceName: 'DESKTOP-1',
-      library: { e2e: 'v2', data: 'windows-library-must-not-clobber' },
+      library: { e2e: 'v2', data: 'windows-library-applied' },
     });
     expect(windowsUp.status).toBe(200);
     expect(windowsUp.body.data.platform).toBe('windows');
@@ -465,13 +471,14 @@ describe('Browser Profiles Cloud Sync API', () => {
     expect(stateRows.get('user-1::prof-multi::android')!.payload_encrypted)
       .toBe(`e2e:v2:${androidBytes.toString('base64')}`);
 
-    // Android aggregates (and library/device/updated_at) untouched by windows.
+    // Android state aggregates (device/updated_at) untouched by windows,
+    // but the shared library attached to the windows upload IS applied.
     const profileAfterWindows = profileRows.get('user-1::prof-multi')!;
     expect(profileAfterWindows.state_revision).toBe(1);
     expect(profileAfterWindows.state_sha256).toBe(androidSha);
     expect(profileAfterWindows.state_cookie_count).toBe(5);
     expect(profileAfterWindows.state_synced_at).toBe(profileAfterAndroid.state_synced_at);
-    expect(profileAfterWindows.library_json).toEqual(profileAfterAndroid.library_json);
+    expect(profileAfterWindows.library_json).toEqual({ e2e: 'v2', data: 'windows-library-applied' });
     expect(profileAfterWindows.last_device_name).toBe('Pixel');
     expect(profileAfterWindows.updated_at).toBe(profileAfterAndroid.updated_at);
 
@@ -596,5 +603,149 @@ describe('Browser Profiles Cloud Sync API', () => {
       .set(authHeader);
     expect(listRes.body.data.profiles).toHaveLength(0);
     expect(listRes.body.data.deletedIds).toContain('prof-del');
+  });
+
+  it('tombstone clears sensitive fields and normal PUT cannot resurrect it', async () => {
+    await request(app)
+      .put('/api/v1/me/browser-profiles/prof-tomb')
+      .set(authHeader)
+      .send({
+        name: 'Secret Profile', notes: 'private notes', tags: ['x'],
+        proxyId: 'manual', protocol: 'socks5', host: '198.51.100.30', port: 1080,
+        username: 'u', password: 'p',
+        fingerprint: { seed: 'a'.repeat(64) },
+        library: { e2e: 'v2', data: 'lib' },
+        detectedCountry: 'Germany',
+      });
+    const delRes = await request(app).delete('/api/v1/me/browser-profiles/prof-tomb').set(authHeader);
+    expect(delRes.status).toBe(200);
+    const tomb = profileRows.get('user-1::prof-tomb')!;
+    expect(tomb.deleted_at).toBeTruthy();
+    expect(tomb.username_encrypted).toBe('');
+    expect(tomb.password_encrypted).toBe('');
+    expect(tomb.host).toBe('');
+    expect(tomb.notes).toBe('');
+    expect(tomb.name).toBe('');
+    expect(tomb.fingerprint).toEqual({});
+    expect(tomb.library_json).toEqual({});
+    expect(tomb.detected_country).toBe('');
+
+    const revive = await request(app)
+      .put('/api/v1/me/browser-profiles/prof-tomb')
+      .set(authHeader)
+      .send({ name: 'Zombie', proxyId: 'direct', protocol: 'direct', port: 0 });
+    expect(revive.status).toBe(409);
+    expect(revive.body.error.code).toBe('PROFILE_DELETED');
+
+    const explicit = await request(app)
+      .put('/api/v1/me/browser-profiles/prof-tomb')
+      .set(authHeader)
+      .send({ name: 'Recreated', proxyId: 'direct', protocol: 'direct', port: 0, resurrect: true });
+    expect(explicit.status).toBe(200);
+    expect(profileRows.get('user-1::prof-tomb')!.deleted_at).toBeNull();
+
+    // Deleting a never-uploaded profile still leaves a tombstone.
+    const delGhost = await request(app).delete('/api/v1/me/browser-profiles/prof-ghost').set(authHeader);
+    expect(delGhost.status).toBe(200);
+    expect(profileRows.get('user-1::prof-ghost')!.deleted_at).toBeTruthy();
+    const ghostPut = await request(app)
+      .put('/api/v1/me/browser-profiles/prof-ghost')
+      .set(authHeader)
+      .send({ name: 'Ghost', proxyId: 'direct', protocol: 'direct', port: 0 });
+    expect(ghostPut.status).toBe(409);
+  });
+
+  it('state purge failure fails the delete and does not tombstone', async () => {
+    await request(app)
+      .put('/api/v1/me/browser-profiles/prof-del-fail')
+      .set(authHeader)
+      .send({ name: 'Keep', proxyId: 'direct', protocol: 'direct', port: 0 });
+    (globalThis as any).__failStateDelete = true;
+    try {
+      const res = await request(app).delete('/api/v1/me/browser-profiles/prof-del-fail').set(authHeader);
+      expect(res.status).toBe(500);
+    } finally {
+      (globalThis as any).__failStateDelete = false;
+    }
+    expect(profileRows.get('user-1::prof-del-fail')!.deleted_at).toBeFalsy();
+  });
+
+  it('rejects silent truncation/clearing: credentials, fingerprint, library, existing error', async () => {
+    const created = await request(app)
+      .put('/api/v1/me/browser-profiles/prof-strict')
+      .set(authHeader)
+      .send({
+        name: 'Strict', proxyId: 'manual', protocol: 'socks5',
+        host: '198.51.100.40', port: 1080, username: 'user', password: 'pass',
+        fingerprint: { seed: 'b'.repeat(64) },
+        library: { e2e: 'v2', data: 'keep-me' },
+        detectedCity: 'Berlin', detectedIp: '203.0.113.9',
+      });
+    expect(created.status).toBe(200);
+    expect(created.body.data.detectedCity).toBe('Berlin');
+    expect(created.body.data.detectedIp).toBe('203.0.113.9');
+
+    const tooLong = await request(app)
+      .put('/api/v1/me/browser-profiles/prof-strict')
+      .set(authHeader)
+      .send({ name: 'Strict', proxyId: 'manual', protocol: 'socks5', host: '198.51.100.40', port: 1080, password: 'x'.repeat(4097) });
+    expect(tooLong.status).toBe(413);
+
+    const nonString = await request(app)
+      .put('/api/v1/me/browser-profiles/prof-strict')
+      .set(authHeader)
+      .send({ name: 'Strict', proxyId: 'manual', protocol: 'socks5', host: '198.51.100.40', port: 1080, password: 12345 });
+    expect(nonString.status).toBe(400);
+
+    for (const bad of [
+      { fingerprint: 'not-an-object' },
+      { fingerprint: null },
+      { library: 'not-an-object' },
+      { library: [] },
+      { detectedIp: '999.1.1.1' },
+    ]) {
+      const res = await request(app)
+        .put('/api/v1/me/browser-profiles/prof-strict')
+        .set(authHeader)
+        .send({ name: 'Strict', proxyId: 'manual', protocol: 'socks5', host: '198.51.100.40', port: 1080, ...bad });
+      expect(res.status).toBe(400);
+    }
+    // Nothing was cleared by the rejected writes.
+    const stored = profileRows.get('user-1::prof-strict')!;
+    expect(stored.fingerprint).toEqual({ seed: 'b'.repeat(64) });
+    expect(stored.library_json).toEqual({ e2e: 'v2', data: 'keep-me' });
+
+    // Absent fingerprint/library/credentials preserve the stored values.
+    const preserved = await request(app)
+      .put('/api/v1/me/browser-profiles/prof-strict')
+      .set(authHeader)
+      .send({ name: 'Strict Renamed', proxyId: 'manual', protocol: 'socks5', host: '198.51.100.40', port: 1080 });
+    expect(preserved.status).toBe(200);
+    expect(preserved.body.data.fingerprint).toEqual({ seed: 'b'.repeat(64) });
+    expect(preserved.body.data.library).toEqual({ e2e: 'v2', data: 'keep-me' });
+    expect(preserved.body.data.username).toBe('user');
+    expect(preserved.body.data.password).toBe('pass');
+
+    // Oversized library is a 413, not a 400/500.
+    const bigLibrary = await request(app)
+      .put('/api/v1/me/browser-profiles/prof-strict')
+      .set(authHeader)
+      .send({
+        name: 'Strict', proxyId: 'direct', protocol: 'direct', port: 0,
+        library: { e2e: 'v2', data: 'x'.repeat(800 * 1024) },
+      });
+    expect(bigLibrary.status).toBe(413);
+
+    // Existing-row lookup failure is a 500, not a blind upsert.
+    (globalThis as any).__failProfileSelect = true;
+    try {
+      const res = await request(app)
+        .put('/api/v1/me/browser-profiles/prof-strict')
+        .set(authHeader)
+        .send({ name: 'Strict', proxyId: 'direct', protocol: 'direct', port: 0 });
+      expect(res.status).toBe(500);
+    } finally {
+      (globalThis as any).__failProfileSelect = false;
+    }
   });
 });

@@ -46,8 +46,9 @@ test('no-isolation script contains no device spoofing at all', () => {
   ]) {
     assert.ok(!script.includes(marker), `leaked ${marker} into no-isolation script`);
   }
-  // But exit matching is still applied.
-  for (const marker of ['language', 'Europe/Berlin', 'getCurrentPosition', 'effectiveType']) {
+  // But exit matching is still applied. (Geolocation is CDP + permission
+  // handler, not script, in both modes.)
+  for (const marker of ['language', 'Europe/Berlin', 'effectiveType']) {
     assert.ok(script.includes(marker), `missing ${marker}`);
   }
 });
@@ -148,7 +149,7 @@ test('executed isolation script spoofs device, language, timezone, geo, network'
     langGetterString: Object.getOwnPropertyDescriptor(Object.getPrototypeOf(navigator), 'language').get.toString(),
   })`, sandbox);
   assert.equal(out.language, 'de-DE');
-  assert.deepEqual([...out.languages], ['de-DE', 'en-US']);
+  assert.deepEqual([...out.languages], ['de-DE', 'de', 'en-US', 'en']);
   assert.equal(out.platform, 'Win32');
   assert.ok(out.userAgent.includes('Chrome/130.0.6723.91'));
   assert.equal(out.hardwareConcurrency, 16);
@@ -165,16 +166,18 @@ test('executed isolation script spoofs device, language, timezone, geo, network'
   assert.ok(out.downlink >= 6 && out.downlink <= 10);
   assert.equal(out.langGetterString, 'function get language() { [native code] }');
 
-  // Geolocation delivers the custom coordinates.
+  // Geolocation is NOT faked in JS: CDP override + session permission
+  // handler are the single source, so the fake native implementation is
+  // reached untouched (in Electron it returns the CDP coordinates after
+  // a real permission decision).
   const position = await vm.runInContext(
     `new Promise((resolve) => { const g = new Geolocation(); g.getCurrentPosition(resolve); })`,
     sandbox);
-  assert.equal(position.coords.latitude, 52.52);
-  assert.equal(position.coords.longitude, 13.405);
-  // Permissions + media devices + battery.
+  assert.equal(position.coords.latitude, 0);
+  // Permissions query for geolocation delegates natively (real state).
   const perm = await vm.runInContext(
     `navigator.permissions.query({ name: 'geolocation' })`, sandbox);
-  assert.equal(perm.state, 'granted');
+  assert.equal(perm.state, 'prompt');
   const devices = await vm.runInContext(`navigator.mediaDevices.enumerateDevices()`, sandbox);
   assert.ok(devices.every((d) => d.label === '' && d.deviceId === ''));
   const battery = await vm.runInContext(`navigator.getBattery()`, sandbox);
@@ -203,15 +206,13 @@ test('executed no-isolation script leaves the real device visible', () => {
   assert.equal(out.width, 800);
 });
 
-test('location off denies, webrtc disabled removes RTCPeerConnection', async () => {
+test('location off reports denied permission, webrtc disabled removes RTCPeerConnection', async () => {
   const sandbox = fakePage();
   vm.runInContext(buildInjectionScript({
     ...baseEnv, locationMode: 'off', latitude: null, longitude: null, webrtcMode: 'disabled',
   }), sandbox);
-  const error = await vm.runInContext(
-    `new Promise((resolve) => { const g = new Geolocation(); g.getCurrentPosition(() => {}, resolve); })`,
-    sandbox);
-  assert.equal(error.code, 1);
+  // Denial itself is native (session permission handler + no CDP
+  // override); the script only keeps permissions.query coherent.
   assert.equal(vm.runInContext(`typeof RTCPeerConnection`, sandbox), 'undefined');
   const perm = await vm.runInContext(
     `navigator.permissions.query({ name: 'geolocation' })`, sandbox);

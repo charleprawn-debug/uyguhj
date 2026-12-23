@@ -80,8 +80,12 @@ test('resolveEnvironment merges auto from geo and custom overrides', () => {
     countryCode: 'DE', timeZone: 'Europe/Berlin', latitude: 52.52, longitude: 13.405,
   };
   const auto = resolveEnvironment(validProxyProfile(), geo);
-  assert.equal(auto.language, 'de-DE,en-US');
-  assert.deepEqual(auto.languages, ['de-DE', 'en-US']);
+  // Expanded Chrome list: regional, base, en-US, en — with q-valued header.
+  assert.equal(auto.language, 'de-DE,de,en-US,en');
+  assert.deepEqual(auto.languages, ['de-DE', 'de', 'en-US', 'en']);
+  assert.equal(auto.acceptLanguage, 'de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7');
+  assert.equal(auto.protocol, 'socks5');
+  assert.equal(auto.direct, false);
   assert.equal(auto.timeZone, 'Europe/Berlin');
   assert.equal(auto.locationMode, 'resolved');
   assert.equal(auto.latitude, 52.52);
@@ -96,6 +100,7 @@ test('resolveEnvironment merges auto from geo and custom overrides', () => {
     fingerprint: { networkType: 'wifi', webrtcMode: 'disabled', highProtectionNoIsolation: true },
   }), geo);
   assert.equal(custom.language, 'ar-SY,ar');
+  assert.equal(custom.acceptLanguage, 'ar-SY,ar;q=0.9');
   assert.equal(custom.timeZone, 'Asia/Damascus');
   assert.equal(custom.locationMode, 'off');
   assert.equal(custom.latitude, null);
@@ -108,7 +113,7 @@ test('resolveEnvironment merges auto from geo and custom overrides', () => {
     detectedCountryCode: 'TR', detectedTimeZone: 'Europe/Istanbul',
     detectedLatitude: '41.0', detectedLongitude: '28.97',
   }));
-  assert.equal(detected.language, 'tr-TR,en-US');
+  assert.equal(detected.language, 'tr-TR,tr,en-US,en');
   assert.equal(detected.timeZone, 'Europe/Istanbul');
   assert.equal(detected.locationMode, 'resolved');
 

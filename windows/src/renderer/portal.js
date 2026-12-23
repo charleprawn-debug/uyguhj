@@ -8,7 +8,13 @@ let editingId = null;
 let proxySource = 'manual'; // direct | manual | account
 let regeneratePending = false;
 let detected = null;
+let clearPasswordPending = false;
+let clearUsernamePending = false;
+let usernameDirty = false;
+let editingPresetOriginal = 'auto';
 let globalBusy = false;
+let authInFlight = false;
+let wasAuthExpired = false;
 let bulkBusy = false;
 const busyIds = new Set(); // profile ids with a row action in flight
 const selectedIds = new Set(); // bulk selection, survives re-renders
@@ -85,15 +91,25 @@ function rowBusy(id) {
 function render(nextState) {
   state = nextState;
   applyTheme(state.theme);
-  if (!state.signedIn) {
-    selectedIds.clear();
+  if (state.authExpired && !wasAuthExpired) {
+    showToast(state.sessionExpiredMessage || 'انتهت جلستك. سجّل الدخول من جديد.');
+  }
+  wasAuthExpired = Boolean(state.authExpired);
+  if (!state.signedIn || state.authExpired) {
+    // Expired session is a clear re-login state, not a half-working home
+    // screen: show the auth form with the reason, email prefilled.
+    if (!state.signedIn) selectedIds.clear();
     $('editor-view').classList.add('hidden');
     $('home-view').classList.add('hidden');
     $('auth-view').classList.remove('hidden');
-    if (state.lastEmail && !$('auth-email').value) $('auth-email').value = state.lastEmail;
+    const emailValue = state.email || state.lastEmail;
+    if (emailValue && !$('auth-email').value) $('auth-email').value = emailValue;
     const warning = $('auth-secrets-warning');
-    warning.textContent = state.secretsWarning || '';
-    warning.classList.toggle('hidden', !state.secretsWarning);
+    const warningText = [state.sessionExpiredMessage, state.secretsWarning]
+      .filter(Boolean).join(' ');
+    warning.textContent = warningText;
+    warning.classList.toggle('hidden', !warningText);
+    if (state.authExpired && !authInFlight) $('auth-password').focus();
     return;
   }
   $('auth-view').classList.add('hidden');
@@ -202,8 +218,13 @@ function renderHome() {
   selectAll.disabled = bulkBusy || filtered.length === 0;
 
   const rows = $('profile-rows');
+  const wrapScrollTop = wrap.scrollTop;
+  const pageScrollTop = window.scrollY;
   rows.replaceChildren();
   filtered.forEach((profile) => rows.append(profileRow(profile)));
+  // Background state pushes must not yank the list scroll position.
+  wrap.scrollTop = wrapScrollTop;
+  if (window.scrollY !== pageScrollTop) window.scrollTo(0, pageScrollTop);
 }
 
 function clearFilters() {
@@ -470,7 +491,9 @@ async function syncProfile(profile) {
   busyIds.add(profile.id);
   renderHome();
   try {
-    render(await window.kun.portal.syncProfile(profile.id));
+    const next = await window.kun.portal.syncProfile(profile.id);
+    render(next);
+    if (next.sync && next.sync.message) showToast(next.sync.message);
   } catch (error) {
     showToast(error.message);
   } finally {
@@ -593,7 +616,6 @@ function showDetails(profile) {
     detailCard('بصمة سطح المكتب', [
       profile.highProtectionNoIsolation ? 'حماية عالية بدون عزل: قيم جهازك الحقيقية.' : (profile.windowsLabel || 'بصمة سطح مكتب مقفلة'),
       profile.windowsUserAgent,
-      profile.seedPreview ? 'بذرة البصمة: ' + profile.seedPreview : '',
       profile.hasWindowsFingerprint ? '' : 'لا توجد بصمة سطح مكتب بعد؛ ستُولّد من بذرة البروفايل عند أول فتح.',
     ]),
     detailCard('حالة المزامنة', [
@@ -620,7 +642,10 @@ function showDetails(profile) {
 function confirmClearData(profile) {
   showModal('مسح بيانات التصفح المحلية؟', [
     (isOpen(profile.id) ? 'نافذة «' + profile.name + '» مفتوحة وستُغلق أولًا. ' : '') +
-      'ستُمسح كوكيز وبيانات مواقع «' + profile.name + '» من هذا الجهاز فقط؛ نسخة السحابة تبقى كما هي حتى المزامنة التالية.',
+      'ستُمسح كوكيز وبيانات مواقع «' + profile.name + '» وأذونات المواقع المحفوظة ' +
+      'من هذا الجهاز فقط؛ نسخة السحابة تبقى كما هي حتى المزامنة التالية.',
+    'ستبقى المكتبة كما هي دون مسح: الإشارات والسجل والتبويبات المستعادة ' +
+      'وسجل التنزيلات وإعدادات المتصفح.',
   ], [
     { label: 'إلغاء' },
     {
@@ -631,7 +656,8 @@ function confirmClearData(profile) {
         renderHome();
         try {
           render(await window.kun.portal.clearProfileData(profile.id));
-          showToast('مُسحت كوكيز وبيانات «' + profile.name + '» المحلية.');
+          showToast('مُسحت كوكيز وبيانات وأذونات «' + profile.name +
+            '» المحلية؛ بقيت مكتبته (إشارات/سجل/تبويبات/تنزيلات).');
         } catch (error) {
           showToast(error.message);
         } finally {
@@ -760,6 +786,9 @@ function openEditor(profile) {
   editingId = profile ? profile.id : '';
   regeneratePending = false;
   detected = null;
+  clearPasswordPending = false;
+  clearUsernamePending = false;
+  usernameDirty = false;
   $('regenerate-pending').classList.add('hidden');
   renderProbeResult(null);
   $('probe-error').classList.add('hidden');
@@ -790,10 +819,11 @@ function openEditor(profile) {
   if (!Array.from(presetSelect.options).some((option) => option.value === presetSelect.value)) {
     presetSelect.value = 'auto';
   }
+  editingPresetOriginal = presetSelect.value;
   $('fingerprint-summary').textContent = profile
     ? (profile.highProtectionNoIsolation
       ? 'وضع بدون عزل مفعّل: تظهر قيم جهازك الحقيقية.'
-      : (profile.windowsLabel || 'بصمة سطح المكتب') + (profile.seedPreview ? ' · بذرة ' + profile.seedPreview : ''))
+      : (profile.windowsLabel || 'بصمة سطح المكتب'))
     : 'ستُولّد بصمتا سطح المكتب وأندرويد من نفس البذرة عند الإنشاء وتُقفلان مع البروفايل.';
   $('btn-regenerate').textContent = profile ? 'توليد بصمة سطح مكتب جديدة' : 'اختيار preset يكفي عند الإنشاء';
   $('btn-regenerate').disabled = !profile;
@@ -803,25 +833,46 @@ function openEditor(profile) {
   accountSelect.replaceChildren();
   const activeProxies = (state.accountProxies || []).filter((proxy) => String(proxy.status).toLowerCase() === 'active');
   activeProxies.forEach((proxy) => accountSelect.append(new Option(proxy.label || proxy.host, proxy.id)));
-  $('account-proxy-empty').classList.toggle('hidden', activeProxies.length > 0);
+  // The profile's account proxy may be unavailable (deleted/expired/not yet
+  // refreshed): keep it selected with a warning instead of silently
+  // substituting the first available proxy.
+  const accountProxyUnavailable = Boolean(profile && profile.proxyId !== 'direct' &&
+    profile.proxyId !== 'manual' && !activeProxies.some((proxy) => proxy.id === profile.proxyId));
+  if (accountProxyUnavailable) {
+    accountSelect.append(new Option('البروكسي الحالي (غير متاح الآن)', profile.proxyId));
+  }
+  const accountWarning = $('account-proxy-warning');
+  if (accountWarning) {
+    accountWarning.textContent = accountProxyUnavailable
+      ? 'بروكسي حساب هذا البروفايل غير متاح الآن؛ لن يُستبدل بغيره بصمت. الحفظ يُبقي إعداداته المحفوظة، أو حدّث القائمة/اختر بديلًا صراحةً.'
+      : '';
+    accountWarning.classList.toggle('hidden', !accountProxyUnavailable);
+  }
+  $('account-proxy-empty').classList.toggle('hidden', activeProxies.length > 0 || accountProxyUnavailable);
 
   if (profile && profile.proxyId === 'direct') {
     setProxySource('direct');
   } else if (profile && profile.proxyId !== 'manual') {
     setProxySource('account');
     accountSelect.value = profile.proxyId;
-    if (!accountSelect.value && activeProxies.length) accountSelect.value = activeProxies[0].id;
   } else {
     setProxySource('manual');
   }
   $('f-protocol').value = profile && profile.protocol !== 'direct' ? profile.protocol : 'socks5';
   $('f-host').value = profile ? profile.host : '';
   $('f-port').value = profile && profile.port ? profile.port : '';
-  $('f-username').value = profile ? profile.username : '';
+  // Username/password never reach the renderer; blank means "keep stored"
+  // for the same proxy identity. Typing replaces, clear buttons clear.
+  $('f-username').value = '';
+  $('f-username').placeholder = profile && profile.hasUsername ? 'محفوظ — اتركه فارغًا للإبقاء عليه' : '';
   $('f-password').value = '';
   $('password-hint').textContent = profile && profile.hasPassword
-    ? 'محفوظة مشفّرة؛ اترك الحقل فارغًا للإبقاء عليها.'
+    ? 'محفوظة مشفّرة؛ اترك الحقل فارغًا للإبقاء عليها لنفس البروكسي، أو امسحها صراحةً بالزر.'
     : 'اترك بيانات الدخول فارغة إذا كان البروكسي لا يتطلب مصادقة.';
+  const clearPasswordBtn = $('btn-clear-password');
+  if (clearPasswordBtn) clearPasswordBtn.classList.toggle('hidden', !(profile && profile.hasPassword));
+  const clearUsernameBtn = $('btn-clear-username');
+  if (clearUsernameBtn) clearUsernameBtn.classList.toggle('hidden', !(profile && profile.hasUsername));
 
   if (profile && profile.proxyId !== 'direct' &&
       (profile.detectedIp || profile.detectedCountry || profile.detectedTimeZone)) {
@@ -859,6 +910,7 @@ function editorDraft() {
     notes: $('f-notes').value.trim(),
     highProtectionNoIsolation: $('f-no-isolation').checked,
     windowsPresetId: $('f-windows-preset').value,
+    presetChanged: Boolean(editingId) && $('f-windows-preset').value !== editingPresetOriginal,
     regenerateWindows: regeneratePending,
     networkType: $('f-network').value,
     webrtcMode: $('f-webrtc').value,
@@ -880,8 +932,11 @@ function editorDraft() {
     draft.protocol = $('f-protocol').value;
     draft.host = $('f-host').value.trim();
     draft.port = Number($('f-port').value) || 0;
-    draft.username = $('f-username').value;
+    if (clearUsernamePending) draft.username = '';
+    else if (usernameDirty) draft.username = $('f-username').value;
+    // else: username omitted = keep the stored one (never sent to renderer)
     draft.password = $('f-password').value;
+    draft.clearPassword = clearPasswordPending;
   }
   return draft;
 }
@@ -973,6 +1028,8 @@ function setAuthMode(mode) {
 }
 
 async function submitAuth() {
+  // Repeated Enter / double clicks must not launch parallel auth requests.
+  if (authInFlight) return;
   const errorBox = $('auth-error');
   errorBox.classList.add('hidden');
   const email = $('auth-email').value.trim();
@@ -985,6 +1042,7 @@ async function submitAuth() {
     errorBox.classList.remove('hidden');
     return;
   }
+  authInFlight = true;
   setBusy(true);
   try {
     const next = authMode === 'register'
@@ -997,12 +1055,78 @@ async function submitAuth() {
     errorBox.textContent = error.message;
     errorBox.classList.remove('hidden');
   } finally {
+    authInFlight = false;
     setBusy(false);
   }
 }
 
 /* Wiring */
 function wire() {
+  // Dynamically added editor controls (portal.html is out of scope here):
+  // explicit clear-password / clear-username buttons and the unavailable
+  // account-proxy warning.
+  const passwordHint = $('password-hint');
+  if (passwordHint && !$('btn-clear-password')) {
+    const clearPasswordBtn = el('button', 'ghost-btn hidden', 'مسح كلمة المرور المحفوظة');
+    clearPasswordBtn.type = 'button';
+    clearPasswordBtn.id = 'btn-clear-password';
+    clearPasswordBtn.addEventListener('click', () => {
+      clearPasswordPending = true;
+      $('f-password').value = '';
+      $('password-hint').textContent = 'ستُمسح كلمة المرور المحفوظة عند الحفظ؛ اكتب كلمة جديدة للإلغاء.';
+      clearPasswordBtn.classList.add('hidden');
+      clearProbeResult();
+    });
+    passwordHint.after(clearPasswordBtn);
+    const clearUsernameBtn = el('button', 'ghost-btn hidden', 'مسح اسم المستخدم المحفوظ');
+    clearUsernameBtn.type = 'button';
+    clearUsernameBtn.id = 'btn-clear-username';
+    clearUsernameBtn.addEventListener('click', () => {
+      clearUsernamePending = true;
+      usernameDirty = false;
+      $('f-username').value = '';
+      $('f-username').placeholder = 'سيُمسح عند الحفظ';
+      clearUsernameBtn.classList.add('hidden');
+      clearProbeResult();
+    });
+    clearPasswordBtn.after(clearUsernameBtn);
+  }
+  const accountSelect = $('f-account-proxy');
+  if (accountSelect && !$('account-proxy-warning')) {
+    const warning = el('p', 'warning hidden', '');
+    warning.id = 'account-proxy-warning';
+    accountSelect.after(warning);
+  }
+  $('f-username').addEventListener('input', () => {
+    usernameDirty = true;
+    clearUsernamePending = false;
+  });
+  $('f-password').addEventListener('input', () => {
+    if ($('f-password').value) clearPasswordPending = false;
+  });
+  // Changing the preset on an existing profile is linked to fingerprint
+  // regeneration (with confirmation) instead of being a dead control.
+  $('f-windows-preset').addEventListener('change', () => {
+    if (!editingId) return;
+    const select = $('f-windows-preset');
+    if (select.value === editingPresetOriginal) return;
+    showModal('تطبيق preset جديد؟', [
+      'تغيير preset بصمة سطح المكتب على بروفايل موجود يتطلب توليد بصمة جديدة عند الحفظ، وقد تلاحظ المواقع تغيّر الجهاز.',
+    ], [
+      {
+        label: 'إلغاء وإعادة الاختيار السابق',
+        onClick: () => { select.value = editingPresetOriginal; },
+      },
+      {
+        label: 'نعم، ولّد بصمة جديدة بالـ preset المختار',
+        primary: true,
+        onClick: () => {
+          regeneratePending = true;
+          $('regenerate-pending').classList.remove('hidden');
+        },
+      },
+    ]);
+  });
   $('tab-login').addEventListener('click', () => setAuthMode('login'));
   $('tab-register').addEventListener('click', () => setAuthMode('register'));
   $('auth-submit').addEventListener('click', submitAuth);
@@ -1043,15 +1167,30 @@ function wire() {
   });
   $('btn-sync-all').addEventListener('click', async () => {
     setBusy(true);
-    try { render(await window.kun.portal.syncAll()); }
-    catch (error) { showToast(error.message); }
+    try {
+      const next = await window.kun.portal.syncAll();
+      render(next);
+      // Real outcome, including partial errors — never a blanket success.
+      if (next.syncResult && next.syncResult.errors && next.syncResult.errors.length) {
+        showToast('اكتملت المزامنة مع ملاحظات: ' + next.syncResult.errors.join(' '));
+      } else if (next.sync && next.sync.message) {
+        showToast(next.sync.message);
+      }
+      if (next.proxiesOk === false && next.proxiesError) showToast(next.proxiesError);
+    } catch (error) { showToast(error.message); }
     finally { setBusy(false); }
   });
   $('btn-refresh-proxies').addEventListener('click', async () => {
     setBusy(true);
     try {
-      render(await window.kun.portal.refreshProxies());
-      showToast('حُدّثت قائمة بروكسيات الحساب.');
+      const next = await window.kun.portal.refreshProxies();
+      render(next);
+      if (next.proxiesOk === false) {
+        showToast(next.proxiesError || next.accountProxiesError ||
+          'تعذر تحديث قائمة بروكسيات الحساب.');
+      } else {
+        showToast('حُدّثت قائمة بروكسيات الحساب.');
+      }
     } catch (error) { showToast(error.message); }
     finally { setBusy(false); }
   });
@@ -1065,8 +1204,13 @@ function wire() {
         primary: true,
         onClick: async () => {
           setBusy(true);
-          try { render(await window.kun.portal.logout()); }
-          catch (error) { showToast(error.message); }
+          try {
+            const next = await window.kun.portal.logout();
+            render(next);
+            if (next.signedIn && !next.authExpired) {
+              showToast('أُلغي تسجيل الخروج؛ نوافذك ما زالت مفتوحة.');
+            }
+          } catch (error) { showToast(error.message); }
           finally { setBusy(false); }
         },
       },

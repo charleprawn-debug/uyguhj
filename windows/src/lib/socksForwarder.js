@@ -13,6 +13,14 @@
  * Security properties:
  * - Listens on 127.0.0.1 with an ephemeral port (port 0), never on a
  *   routable interface, and additionally drops any non-loopback peer.
+ *   LOOPBACK EXPOSURE (accepted limit, stated plainly): while a profile is
+ *   open, ANY local process or local user who finds/guesses the ephemeral
+ *   port can connect without credentials and relay through the profile's
+ *   authenticated upstream — Chromium's SOCKS5 client cannot present a
+ *   per-process secret, so there is nothing to authenticate the local side
+ *   with. The port is ephemeral, loopback-only, and dies with the profile
+ *   window; on a shared/multi-user machine that residual exposure is real
+ *   and must not be described as authenticated.
  * - Accepts only the no-auth method from Chromium; credentials are only
  *   ever sent to the configured upstream, never logged, never put in
  *   error messages.
@@ -49,6 +57,11 @@ const ATYP_IPV6 = 0x04;
 
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15000;
 const MAX_CONNECTIONS = 512;
+const MAX_PENDING_HANDSHAKES = 128;
+// Handshake bytes are tiny (greeting + auth + CONNECT). A peer flooding
+// pipelined bytes during the handshake is buffered only up to this cap;
+// past it the connection is destroyed instead of growing memory/FDs.
+const MAX_HANDSHAKE_BUFFER_BYTES = 256 * 1024;
 
 function forwarderError(message, code) {
   const error = new Error(message);
@@ -96,6 +109,11 @@ class BufferedReader {
     this.waiters = [];
     this.failure = null;
     this.onData = (chunk) => {
+      if (this.buffer.length + chunk.length > MAX_HANDSHAKE_BUFFER_BYTES) {
+        this.fail(forwarderError('تجاوزت بيانات مصافحة SOCKS5 الحد المسموح.', 'SOCKS_HANDSHAKE_TOO_LARGE'));
+        this.socket.destroy();
+        return;
+      }
       this.buffer = this.buffer.length ? Buffer.concat([this.buffer, chunk]) : chunk;
       this.pump();
     };
@@ -183,22 +201,44 @@ async function readAddress(reader) {
   return { atyp, addressBytes, port: portBytes.readUInt16BE(0), portBytes };
 }
 
-function connectUpstream(host, port, timeoutMs) {
+function connectUpstream(host, port, timeoutMs, onSocket) {
   return new Promise((resolve, reject) => {
     const socket = net.connect({ host, port });
+    // Register the socket with the caller synchronously, before connect:
+    // a silent upstream must be destroyable by the handshake deadline and
+    // by forwarder.close() from the moment the FD exists, not only after
+    // a successful tunnel (that gap leaked FDs on silent upstreams).
+    if (typeof onSocket === 'function') onSocket(socket);
     const timer = setTimeout(() => {
+      cleanup();
       socket.destroy();
       reject(forwarderError('انتهت مهلة الاتصال ببروكسي SOCKS5 العلوي.', 'SOCKS_UPSTREAM_TIMEOUT'));
     }, timeoutMs);
-    socket.once('connect', () => {
-      clearTimeout(timer);
+    const onConnect = () => {
+      cleanup();
       resolve(socket);
-    });
-    socket.once('error', () => {
-      clearTimeout(timer);
+    };
+    const onError = () => {
+      cleanup();
       // No host/credential detail in the message: it can reach the UI/logs.
       reject(forwarderError('تعذّر الاتصال ببروكسي SOCKS5 العلوي.', 'SOCKS_UPSTREAM_UNREACHABLE'));
-    });
+    };
+    const onClose = () => {
+      // Destroyed before 'connect' was processed (handshake deadline or
+      // forwarder.close() racing the connect): without this, the promise
+      // never settles and the ref'd connect timer leaks for timeoutMs.
+      cleanup();
+      reject(forwarderError('أُغلق الاتصال ببروكسي SOCKS5 العلوي أثناء الاتصال.', 'SOCKS_UPSTREAM_CLOSED'));
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      socket.removeListener('connect', onConnect);
+      socket.removeListener('error', onError);
+      socket.removeListener('close', onClose);
+    };
+    socket.once('connect', onConnect);
+    socket.once('error', onError);
+    socket.once('close', onClose);
   });
 }
 
@@ -210,8 +250,8 @@ function connectUpstream(host, port, timeoutMs) {
  * (with error.rep set when the upstream refused CONNECT) on any failure.
  * The caller owns destroying the socket on rejection paths after connect.
  */
-async function openUpstreamTunnel(upstream, destination, timeoutMs) {
-  const socket = await connectUpstream(upstream.host, upstream.port, timeoutMs);
+async function openUpstreamTunnel(upstream, destination, timeoutMs, onSocket) {
+  const socket = await connectUpstream(upstream.host, upstream.port, timeoutMs, onSocket);
   socket.setNoDelay(true);
   const reader = new BufferedReader(socket);
   try {
@@ -292,13 +332,23 @@ async function startSocksForwarder(options) {
   const upstream = validateUpstream(options);
   const connections = new Set(); // { client, upstreamSocket|null }
   let closing = false;
+  let pendingHandshakes = 0;
 
   async function handleClient(client) {
     const entry = { client, upstreamSocket: null };
-    connections.add(entry);
+    connections.add(entry); // registered before any await: close() sees it
+    pendingHandshakes += 1;
     client.setNoDelay(true);
     const reader = new BufferedReader(client);
-    const handshakeTimer = setTimeout(() => client.destroy(), upstream.timeoutMs);
+    // ONE deadline for the whole handshake, both directions: client
+    // greeting, upstream connect, RFC 1929 auth, and CONNECT. On expiry
+    // BOTH sockets are destroyed — destroying only the client left a
+    // silent upstream socket (and its FD) alive forever, because nothing
+    // else ever timed out the pending reader.read() calls on it.
+    const handshakeTimer = setTimeout(() => {
+      client.destroy();
+      if (entry.upstreamSocket) entry.upstreamSocket.destroy();
+    }, upstream.timeoutMs);
     if (handshakeTimer.unref) handshakeTimer.unref();
     try {
       if (!isLoopbackAddress(client.remoteAddress)) {
@@ -339,7 +389,8 @@ async function startSocksForwarder(options) {
 
       let tunnel;
       try {
-        tunnel = await openUpstreamTunnel(upstream, destination, upstream.timeoutMs);
+        tunnel = await openUpstreamTunnel(upstream, destination, upstream.timeoutMs,
+          (socket) => { entry.upstreamSocket = socket; });
       } catch (error) {
         // Fail closed: report the upstream refusal (or general failure)
         // and close. Never retry directly, never retry unauthenticated.
@@ -372,6 +423,7 @@ async function startSocksForwarder(options) {
       client.destroy();
     } finally {
       clearTimeout(handshakeTimer);
+      pendingHandshakes -= 1;
       const forget = () => connections.delete(entry);
       client.once('close', forget);
       if (client.destroyed) forget();
@@ -379,6 +431,10 @@ async function startSocksForwarder(options) {
   }
 
   const server = net.createServer((client) => {
+    if (closing || pendingHandshakes >= MAX_PENDING_HANDSHAKES) {
+      client.destroy();
+      return;
+    }
     handleClient(client).catch(() => client.destroy());
   });
   server.maxConnections = MAX_CONNECTIONS;
@@ -498,4 +554,7 @@ module.exports = {
   needsSocksForwarder,
   isLoopbackAddress,
   startSocksForwarder,
+  // Exported for tests/limits documentation.
+  MAX_HANDSHAKE_BUFFER_BYTES,
+  MAX_PENDING_HANDSHAKES,
 };

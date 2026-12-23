@@ -145,12 +145,13 @@ function render(next) {
     ? 'وضع سطح المكتب مفعّل؛ اضغط لوضع الجوال'
     : 'وضع الجوال مفعّل؛ اضغط لوضع سطح المكتب';
 
-  // Find result
+  // Find result: always from the active tab; switching tabs can never
+  // leave a stale counter from the previous tab.
   if (tab && tab.findResult) {
     $('find-count').textContent = tab.findResult.total
       ? tab.findResult.active + ' / ' + tab.findResult.total
       : 'لا نتائج';
-  } else if (!$('find-input').value) {
+  } else {
     $('find-count').textContent = '';
   }
 
@@ -181,7 +182,13 @@ function render(next) {
     $('error-url').textContent = tab.error.url || '';
   }
 
-  if (panel) renderPanel();
+  if (panel) preservePanelState(renderPanel);
+  // Closing freeze: the window is hidden by main and actions are rejected
+  // there; mirror it here so nothing looks clickable during state upload.
+  const closing = Boolean(state.closing);
+  document.body.style.pointerEvents = closing ? 'none' : '';
+  document.body.style.opacity = closing ? '0.55' : '';
+  if (closing) showToast('جارٍ إغلاق النافذة ومزامنة حالة الملف…');
   if (state.toast) showToast(state.toast);
   requestAnimationFrame(reportLayout);
 }
@@ -207,6 +214,38 @@ function openPanel(name) {
   $('panel').classList.toggle('hidden', !panel);
   if (panel) renderPanel();
   requestAnimationFrame(reportLayout);
+}
+
+/**
+ * Rebuilding the panel on every state push must not lose what the user is
+ * doing in it: scroll position, focus, and in-progress typing (settings
+ * home-page field) all survive a background update.
+ */
+function preservePanelState(rebuild) {
+  const body = $('panel-body');
+  const scrollTop = body ? body.scrollTop : 0;
+  const active = document.activeElement;
+  let saved = null;
+  if (active && body && body.contains(active) && active.dataset.preserve) {
+    saved = {
+      key: active.dataset.preserve,
+      value: active.value,
+      selectionStart: active.selectionStart,
+      selectionEnd: active.selectionEnd,
+    };
+  }
+  rebuild();
+  if (body) body.scrollTop = scrollTop;
+  if (saved) {
+    const restored = body.querySelector('[data-preserve="' + saved.key + '"]');
+    if (restored) {
+      if (restored.value !== saved.value) restored.value = saved.value;
+      restored.focus();
+      try {
+        restored.setSelectionRange(saved.selectionStart, saved.selectionEnd);
+      } catch (_) { /* selects have no selection range */ }
+    }
+  }
 }
 
 function renderPanel() {
@@ -251,15 +290,25 @@ function renderPanel() {
       const subtitle = stateLabel + ' · ' + record.receivedLabel +
         (record.totalLabel ? ' / ' + record.totalLabel : '') +
         (record.privateMode ? ' · من تبويب خاص' : '');
-      const row = listRow(record.name, subtitle, null, [
-        { label: 'فتح', onClick: () => action('open-download', { id: record.id }) },
-        { label: 'إظهار في المجلد', onClick: () => action('show-download', { id: record.id }) },
-        {
-          label: 'حذف السجل والملف',
+      const rowActions = [];
+      if (record.state === 'progressing') {
+        rowActions.push({
+          label: 'إلغاء التنزيل',
           danger: true,
-          onClick: () => action('delete-download', { id: record.id, deleteFile: true }),
-        },
-      ]);
+          onClick: () => action('cancel-download', { id: record.id }),
+        });
+      } else {
+        rowActions.push(
+          { label: 'فتح', onClick: () => action('open-download', { id: record.id }) },
+          { label: 'إظهار في المجلد', onClick: () => action('show-download', { id: record.id }) },
+        );
+      }
+      rowActions.push({
+        label: record.state === 'progressing' ? 'إلغاء وحذف السجل' : 'حذف السجل والملف',
+        danger: true,
+        onClick: () => action('delete-download', { id: record.id, deleteFile: true }),
+      });
+      const row = listRow(record.name, subtitle, null, rowActions);
       if (record.state === 'progressing' && record.percent !== null) {
         const progress = el('div', 'progress');
         const bar = el('div');
@@ -278,6 +327,7 @@ function renderPanel() {
     [['google', 'Google'], ['duckduckgo', 'DuckDuckGo'], ['brave', 'Brave']].forEach(([value, label]) => {
       engine.append(new Option(label, value));
     });
+    engine.dataset.preserve = 'search-engine';
     engine.value = state.settings.searchEngine || 'google';
     engine.addEventListener('change', () => action('set-settings', { settings: { searchEngine: engine.value } }));
     engineLabel.append(engine);
@@ -288,6 +338,7 @@ function renderPanel() {
     [['system', 'حسب النظام'], ['light', 'فاتح'], ['dark', 'داكن']].forEach(([value, label]) => {
       theme.append(new Option(label, value));
     });
+    theme.dataset.preserve = 'theme';
     theme.value = state.settings.theme || 'system';
     theme.addEventListener('change', () => action('set-settings', { settings: { theme: theme.value } }));
     themeLabel.append(theme);
@@ -298,6 +349,7 @@ function renderPanel() {
     home.type = 'text';
     home.dir = 'ltr';
     home.placeholder = 'https://example.com';
+    home.dataset.preserve = 'home-page';
     home.value = state.settings.homePage || '';
     home.addEventListener('change', () => action('set-settings', { settings: { homePage: home.value.trim() } }));
     homeLabel.append(home);
@@ -316,11 +368,28 @@ function renderPanel() {
     const syncBtn = el('button', 'primary-btn', 'مزامنة الكوكيز والمكتبة الآن');
     syncBtn.type = 'button';
     syncBtn.addEventListener('click', () => action('sync-now'));
+    if (state.stateDownloadFailed) {
+      body.append(el('p', 'muted',
+        'تنبيه: تعذّرت استعادة حالة السحابة عند فتح هذا الملف، لذا لن تُرفع حالته ' +
+        'المحلية فوق نسخة السحابة عند المزامنة أو الإغلاق. أعد فتحه بعد عودة الاتصال.'));
+    }
     const clearBtn = el('button', 'ghost-btn danger', 'مسح كوكيز وبيانات مواقع هذا الملف');
     clearBtn.type = 'button';
     clearBtn.addEventListener('click', () => {
-      if (window.confirm('سيُمسح تخزين مواقع هذا الملف محليًا (كوكيز وlocalStorage وIndexedDB). متابعة؟')) {
+      if (window.confirm(
+        'سيُمسح تخزين مواقع هذا الملف محليًا (كوكيز وlocalStorage وIndexedDB) ' +
+        'وأذونات المواقع المحفوظة. ستبقى المكتبة كما هي: الإشارات والسجل ' +
+        'والتبويبات المستعادة وسجل التنزيلات والإعدادات. متابعة؟')) {
         action('clear-site-data');
+      }
+    });
+    const permissionsBtn = el('button', 'ghost-btn',
+      'إلغاء أذونات المواقع المحفوظة' +
+      (state.settings.permissionsCount ? ' (' + state.settings.permissionsCount + ' موقع)' : ''));
+    permissionsBtn.type = 'button';
+    permissionsBtn.addEventListener('click', () => {
+      if (window.confirm('ستُلغى كل أذونات المواقع المحفوظة لهذا الملف وستُطلب من جديد عند الحاجة. متابعة؟')) {
+        action('clear-permissions');
       }
     });
     const restoreBtn = el('button', 'ghost-btn',
@@ -335,22 +404,38 @@ function renderPanel() {
     historyBtn.addEventListener('click', () => action('set-settings', {
       settings: { rememberHistory: !state.settings.rememberHistory },
     }));
-    actions.append(syncBtn, restoreBtn, historyBtn, clearBtn);
+    actions.append(syncBtn, restoreBtn, historyBtn, permissionsBtn, clearBtn);
     body.append(actions);
   }
 }
 
 function wire() {
-  $('btn-new-tab').addEventListener('click', () => action('new-tab'));
-  $('btn-new-private').addEventListener('click', () => action('new-tab', { privateMode: true }));
+  const newTab = async (privateMode) => {
+    await action('new-tab', { privateMode: Boolean(privateMode) });
+    const tab = activeTab();
+    if (tab && tab.newTabPage) {
+      $('address').focus();
+      $('address').select();
+    }
+  };
+  $('btn-new-tab').addEventListener('click', () => newTab(false));
+  $('btn-new-private').addEventListener('click', () => newTab(true));
   $('btn-back').addEventListener('click', () => action('back'));
   $('btn-forward').addEventListener('click', () => action('forward'));
   $('btn-reload').addEventListener('click', () => action('reload'));
   $('btn-stop').addEventListener('click', () => action('stop'));
   $('btn-home').addEventListener('click', () => action('home'));
   $('btn-bookmark').addEventListener('click', () => action('toggle-bookmark'));
-  $('btn-copy-link').addEventListener('click', () => action('copy-link'));
-  $('btn-share').addEventListener('click', () => action('share-email'));
+  $('btn-copy-link').addEventListener('click', () => {
+    const tab = activeTab();
+    if (!tab || !tab.url) { showToast('لا يوجد رابط لنسخه في هذا التبويب بعد.'); return; }
+    action('copy-link');
+  });
+  $('btn-share').addEventListener('click', () => {
+    const tab = activeTab();
+    if (!tab || !tab.url) { showToast('لا يوجد رابط لمشاركته في هذا التبويب بعد.'); return; }
+    action('share-email');
+  });
   $('btn-desktop').addEventListener('click', () => {
     const tab = activeTab();
     action('set-desktop-mode', { desktopMode: !(tab && tab.desktopMode) });
@@ -412,7 +497,7 @@ function wire() {
   document.addEventListener('keydown', (event) => {
     const ctrl = event.ctrlKey || event.metaKey;
     const key = event.key.toLowerCase();
-    if (ctrl && key === 't') { event.preventDefault(); action('new-tab', { privateMode: event.shiftKey }); }
+    if (ctrl && key === 't') { event.preventDefault(); newTab(event.shiftKey); }
     else if (ctrl && key === 'w') { event.preventDefault(); const tab = activeTab(); if (tab) action('close-tab', { tabId: tab.id }); }
     else if (ctrl && key === 'l') { event.preventDefault(); address.focus(); address.select(); }
     else if ((ctrl && key === 'r') || key === 'f5') { event.preventDefault(); action('reload'); }
