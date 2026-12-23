@@ -70,7 +70,7 @@ private fun domain(url: String): String = runCatching {
 internal fun BrowserScreen(controller: BrowserController) {
     val colors = MaterialTheme.colorScheme
     val tab = controller.selectedTab
-    val home = tab == null || ((tab.uri.isBlank() || tab.uri == "about:blank") && !tab.loading && !tab.awaitingGeckoOpen)
+    val home = tab == null || tab.uri.isBlank() || tab.uri == "about:blank"
     var address by remember(tab?.id) { mutableStateOf(if (home) "" else tab?.uri.orEmpty()) }
     var editing by remember(tab?.id) { mutableStateOf(false) }
     var panel by remember { mutableStateOf<String?>(null) }
@@ -242,33 +242,20 @@ internal fun BrowserScreen(controller: BrowserController) {
                             // Keep GeckoView mounted and laid out even while showing the start page
                             // so GeckoSession always has real non-zero viewport/screen dimensions
                             // before the first page loads (prevents CSS device-height: 0).
-                            if (tab != null) {
-                                // One stable GeckoView for the whole activity:
-                                // recreating it per tab/crash raced display
-                                // acquire/release and produced black surfaces.
-                                var boundTab by remember { mutableStateOf<BrowserTab?>(null) }
+                            if (tab != null) key(tab.id, tab.viewGeneration) {
                                 AndroidView(
                                     modifier = Modifier.fillMaxSize().background(Color.White),
                                     factory = { ctx ->
-                                        object : GeckoView(ctx) {
-                                            override fun onDetachedFromWindow() {
-                                                releaseSession()
-                                                super.onDetachedFromWindow()
-                                            }
-                                        }.apply {
+                                        GeckoView(ctx).apply {
                                             addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
-                                                val current = boundTab
-                                                if (view.width > 0 && view.height > 0 &&
-                                                    current != null && this.session === current.session
-                                                ) {
-                                                    controller.onTabViewReady(current)
+                                                if (view.width > 0 && view.height > 0 && this.session === tab.session) {
+                                                    controller.onTabViewReady(tab)
                                                 }
                                             }
                                         }
                                     },
                                     update = { view ->
-                                        boundTab = tab
-                                        if (view.session !== tab.session) {
+                                        if (!tab.crashed && view.session !== tab.session) {
                                             view.releaseSession()
                                             view.setSession(tab.session)
                                         }
@@ -277,8 +264,7 @@ internal fun BrowserScreen(controller: BrowserController) {
                                         }
                                     },
                                     onRelease = {
-                                        boundTab?.viewReady = false
-                                        boundTab = null
+                                        tab.viewReady = false
                                         it.releaseSession()
                                     },
                                 )
@@ -292,7 +278,6 @@ internal fun BrowserScreen(controller: BrowserController) {
                                 }
                             } else {
                                 tab?.errorMessage?.let { message ->
-                                  if (tab.uri.isBlank() || tab.uri == "about:blank" || tab.crashed) {
                                     BrowserEmptyState(
                                         Icons.Default.Warning,
                                         tab.errorTitle ?: "لم نتمكن من تحميل الصفحة",
@@ -301,33 +286,6 @@ internal fun BrowserScreen(controller: BrowserController) {
                                         "العودة للرئيسية", controller::goHome,
                                         "نسخ العنوان", { copyText(tab.uri, "نُسخ العنوان") },
                                     )
-                                  } else {
-                                    // A committed page stays interactive under a
-                                    // dismissible banner instead of a full-screen
-                                    // overlay swallowing every tap.
-                                    Surface(
-                                        Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                                            .padding(12.dp),
-                                        color = colors.errorContainer,
-                                        shape = RoundedCornerShape(16.dp),
-                                    ) {
-                                        Row(
-                                            Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(
-                                                listOfNotNull(tab.errorTitle, tab.errorHost).joinToString(" • "),
-                                                Modifier.weight(1f),
-                                                color = colors.onErrorContainer,
-                                                style = MaterialTheme.typography.bodySmall,
-                                            )
-                                            TextButton(onClick = controller::reload) { Text("إعادة المحاولة") }
-                                            IconButton(onClick = controller::dismissTabError) {
-                                                Icon(Icons.Default.Close, "إخفاء الخطأ", tint = colors.onErrorContainer)
-                                            }
-                                        }
-                                    }
-                                  }
                                 }
                             }
                         }
@@ -679,9 +637,7 @@ internal fun BrowserScreen(controller: BrowserController) {
                     )
                     if (link != null) {
                         MenuRow(Icons.Default.Search, "فتح الرابط") {
-                            controller.dismissContextMenu()
-                            if (BrowserPolicy.allowsNavigation(link)) controller.navigateSelected(link)
-                            else controller.openExternalLink(link)
+                            controller.dismissContextMenu(); controller.navigateSelected(link)
                         }
                         MenuRow(Icons.Default.Add, "فتح في تبويب جديد") {
                             controller.dismissContextMenu()

@@ -4,8 +4,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class BrowserPage(val url: String, val title: String = "", val time: Long = 0L)
-internal data class BrowserSavedTab(val url: String, val title: String = "", val sessionState: String = "")
-internal data class BrowserLiveTab(val id: String, val url: String, val title: String, val privateMode: Boolean, val sessionState: String = "")
+internal data class BrowserSavedTab(val url: String, val title: String = "")
+internal data class BrowserLiveTab(val id: String, val url: String, val title: String, val privateMode: Boolean)
 
 /** A completed download; [uri] is a MediaStore content URI or an app-private file path. */
 internal data class BrowserDownload(
@@ -39,34 +39,25 @@ internal data class BrowserLibrary(
         copy(downloads = downloads.filterNot { it.uri == uri })
 
     fun visit(url: String, title: String, now: Long): BrowserLibrary =
-        if (!rememberHistory || !safePage(url) || BrowserPolicy.sanitizeForStorage(url) != url) this else copy(
-            history = (listOf(BrowserPage(BrowserPolicy.sanitizeForStorage(url), title.take(300), now)) +
+        if (!rememberHistory || !safePage(url)) this else copy(
+            history = (listOf(BrowserPage(url, title.take(300), now)) +
                 history.filterNot { it.url == url }).take(HISTORY_LIMIT),
         )
 
     fun bookmark(url: String, title: String, now: Long): BrowserLibrary =
-        if (!safePage(url) || BrowserPolicy.sanitizeForStorage(url) != url) this else copy(
-            bookmarks = (listOf(BrowserPage(BrowserPolicy.sanitizeForStorage(url), title.take(300), now)) +
+        if (!safePage(url)) this else copy(
+            bookmarks = (listOf(BrowserPage(url, title.take(300), now)) +
                 bookmarks.filterNot { it.url == url }).take(BOOKMARK_LIMIT),
         )
 
     fun address(raw: String): String? = BrowserPolicy.webAddress(raw, searchEngine)
 
     fun captureSession(live: List<BrowserLiveTab>, selectedId: String?): BrowserLibrary {
-        // Keep every http(s) tab even if its URL is not address-bar-normalized
-        // (query brackets, userinfo); dropping it silently lost the tab and
-        // shifted the selected index. Credentials are stripped before storage.
         val normal = live.filter { !it.privateMode && (safePage(it.url) || it.url.isBlank() || it.url == "about:blank") }
             .take(TAB_LIMIT)
         val selected = normal.indexOfFirst { it.id == selectedId }
         return copy(
-            tabs = if (restoreTabs) normal.map {
-                BrowserSavedTab(
-                    BrowserPolicy.sanitizeForStorage(it.url).ifBlank { "about:blank" },
-                    it.title.take(300),
-                    it.sessionState.take(MAX_SESSION_STATE_CHARS),
-                )
-            } else emptyList(),
+            tabs = if (restoreTabs) normal.map { BrowserSavedTab(it.url.ifBlank { "about:blank" }, it.title.take(300)) } else emptyList(),
             selectedTab = (if (selected >= 0) selected else selectedTab).coerceIn(0, (normal.size - 1).coerceAtLeast(0)),
         )
     }
@@ -78,11 +69,9 @@ internal data class BrowserLibrary(
         const val DOWNLOAD_LIMIT = 200
         val themes = setOf("system", "dark", "light")
         val engines = setOf("google", "duckduckgo", "brave")
-        const val MAX_SESSION_STATE_CHARS = 2_000_000
         fun safePage(url: String): Boolean =
-            url.length <= 8192 &&
-                (url.startsWith("https://") || url.startsWith("http://")) &&
-                BrowserPolicy.allowsNavigation(url)
+            url.length <= 8192 && (url.startsWith("https://") || url.startsWith("http://")) &&
+                BrowserPolicy.webAddress(url) == url
     }
 }
 
@@ -100,7 +89,7 @@ internal object BrowserLibraryCodec {
             .put("history", pages(state.history.take(BrowserLibrary.HISTORY_LIMIT)))
             .put("tabs", JSONArray().apply {
                 state.tabs.take(BrowserLibrary.TAB_LIMIT).forEach {
-                    put(JSONObject().put("url", it.url).put("title", it.title).put("state", it.sessionState.take(BrowserLibrary.MAX_SESSION_STATE_CHARS)))
+                    put(JSONObject().put("url", it.url).put("title", it.title))
                 }
             })
             .put("downloads", JSONArray().apply {
@@ -128,7 +117,7 @@ internal object BrowserLibraryCodec {
             return (0 until minOf(rows.length(), limit)).mapNotNull { index ->
                 val row = rows.optJSONObject(index) ?: return@mapNotNull null
                 val url = row.optString("url")
-                if (!BrowserLibrary.safePage(url) || BrowserPolicy.sanitizeForStorage(url) != url) null
+                if (!BrowserLibrary.safePage(url)) null
                 else BrowserPage(url, row.optString("title").take(300), row.optLong("time").coerceAtLeast(0))
             }.distinctBy { it.url }.sortedByDescending { it.time }
         }
@@ -138,7 +127,7 @@ internal object BrowserLibraryCodec {
             val url = row.optString("url")
             // Unknown/private records are never restored, even from manually edited state.
             if (row.optBoolean("private", false) || !(BrowserLibrary.safePage(url) || url == "about:blank")) null
-            else BrowserSavedTab(BrowserPolicy.sanitizeForStorage(url), row.optString("title").take(300), row.optString("state").take(BrowserLibrary.MAX_SESSION_STATE_CHARS))
+            else BrowserSavedTab(url, row.optString("title").take(300))
         }
         val downloadRows = root.optJSONArray("downloads") ?: JSONArray()
         val downloads = (0 until minOf(downloadRows.length(), BrowserLibrary.DOWNLOAD_LIMIT)).mapNotNull { index ->
