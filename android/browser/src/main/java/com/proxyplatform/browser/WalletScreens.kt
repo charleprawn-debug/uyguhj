@@ -13,8 +13,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AccountBalanceWallet
-import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -62,7 +61,7 @@ internal fun AccountScreen(email: String, onBack: () -> Unit, onWallet: () -> Un
         }
         Card(onClick = onWallet, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
             Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.Default.AccountCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Column(Modifier.weight(1f)) {
                     Text("المحفظة", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text("عرض الرصيد وشحنه عبر USDT BEP20", style = MaterialTheme.typography.bodySmall)
@@ -143,7 +142,7 @@ internal fun WalletScreen(api: BrowserApi, onBack: () -> Unit) {
                     Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(address.ifBlank { "العنوان غير مهيأ. تواصل مع الدعم." }, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                            TextButton(onClick = { if (address.isNotBlank()) clipboard.setText(AnnotatedString(address)) }, enabled = address.isNotBlank()) { Icon(Icons.Default.ContentCopy, null); Text("نسخ") }
+                            TextButton(onClick = { if (address.isNotBlank()) clipboard.setText(AnnotatedString(address)) }, enabled = address.isNotBlank()) { Text("نسخ") }
                         }
                     }
                     Text("بعد إتمام التحويل، أدخل TXID للتحقق من وصول المبلغ إلى العنوان الصحيح.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
