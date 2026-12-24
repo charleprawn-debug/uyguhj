@@ -3,6 +3,37 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Release signing is supplied entirely from outside the repository (CI secrets
+// or local environment / gradle properties). No keystore or password is ever
+// committed. When nothing is configured, release builds stay unsigned and
+// configuration succeeds; a partial configuration is a hard error so a
+// release can never silently fall back to an unsigned/debug identity.
+val releaseStorePath: String? =
+    providers.gradleProperty("RELEASE_STORE_FILE").orNull ?: System.getenv("ANDROID_KEYSTORE_PATH")
+val releaseStorePassword: String? =
+    providers.gradleProperty("RELEASE_STORE_PASSWORD").orNull ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
+val releaseKeyAlias: String? =
+    providers.gradleProperty("RELEASE_KEY_ALIAS").orNull ?: System.getenv("ANDROID_KEY_ALIAS")
+val releaseKeyPassword: String? =
+    providers.gradleProperty("RELEASE_KEY_PASSWORD").orNull ?: System.getenv("ANDROID_KEY_PASSWORD")
+val releaseSigningValues = mapOf(
+    "ANDROID_KEYSTORE_PATH" to releaseStorePath,
+    "ANDROID_KEYSTORE_PASSWORD" to releaseStorePassword,
+    "ANDROID_KEY_ALIAS" to releaseKeyAlias,
+    "ANDROID_KEY_PASSWORD" to releaseKeyPassword,
+)
+val hasReleaseSigning = releaseSigningValues.values.all { !it.isNullOrBlank() }
+if (!hasReleaseSigning && releaseSigningValues.values.any { !it.isNullOrBlank() }) {
+    val missing = releaseSigningValues.filterValues { it.isNullOrBlank() }.keys
+    throw GradleException(
+        "Partial release signing configuration; missing: ${missing.joinToString()}. " +
+            "Set all signing values or none (unsigned local release build).",
+    )
+}
+if (hasReleaseSigning && !file(releaseStorePath!!).isFile) {
+    throw GradleException("Release keystore not found at ANDROID_KEYSTORE_PATH.")
+}
+
 android {
     namespace = "com.proxyplatform.browser"
     compileSdk = 37
@@ -11,8 +42,8 @@ android {
         applicationId = "com.proxyplatform.browser"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.3.1"
+        versionCode = 6
+        versionName = "0.4.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField(
             "String",
@@ -34,10 +65,29 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStorePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            isDebuggable = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         debug { applicationIdSuffix = ".debug" }
     }

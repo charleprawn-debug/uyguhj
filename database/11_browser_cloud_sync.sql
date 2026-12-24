@@ -16,7 +16,10 @@ CREATE TABLE IF NOT EXISTS browser_profiles (
     notes TEXT NOT NULL DEFAULT '',
     tags JSONB NOT NULL DEFAULT '[]'::jsonb,
 
-    -- Proxy configuration (credentials encrypted at rest with backend EncryptionService)
+    -- Proxy configuration. Credentials: 'e2e:v2:<base64>' values are
+    -- client-side encrypted and stored/returned verbatim (server has no
+    -- key); unprefixed values are DEPRECATED legacy plaintext encrypted at
+    -- rest with the backend EncryptionService.
     proxy_id VARCHAR(128) NOT NULL DEFAULT 'manual',
     protocol VARCHAR(16) NOT NULL DEFAULT 'socks5',
     host VARCHAR(255) NOT NULL DEFAULT '',
@@ -42,7 +45,10 @@ CREATE TABLE IF NOT EXISTS browser_profiles (
     -- Locked deterministic device/browser fingerprint (exact match across devices)
     fingerprint JSONB NOT NULL DEFAULT '{}'::jsonb,
 
-    -- Lightweight synced library metadata (bookmarks, history, open tabs, settings)
+    -- Lightweight synced library metadata (bookmarks, history, open tabs,
+    -- settings). New clients send an opaque E2E envelope
+    -- {"e2e":"v2","data":"<base64>"}; stored/returned as-is, never decrypted
+    -- by the server.
     library_json JSONB NOT NULL DEFAULT '{}'::jsonb,
 
     -- Cloud sync state tracking
@@ -73,6 +79,11 @@ CREATE INDEX IF NOT EXISTS idx_browser_profiles_user_deleted
 
 -- Encrypted Gecko profile archive per (user_id, profile_id).
 -- Stored in a dedicated table so listing profiles never fetches multi-megabyte blobs.
+-- format 'gecko-zip-v2-e2e': payload_encrypted = 'e2e:v2:' || base64(iv||ct)
+-- client-side AES-256-GCM ciphertext, opaque to the server;
+-- checksum_sha256 is over the ciphertext bytes.
+-- DEPRECATED format 'gecko-zip-v1': payload_encrypted is server-encrypted
+-- (backend EncryptionService) plaintext archive from old clients.
 CREATE TABLE IF NOT EXISTS browser_profile_states (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,

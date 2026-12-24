@@ -78,6 +78,43 @@ internal object BrowserEnvironment {
     fun proxyTimeZone(detectedTimeZone: String): String =
         normalizeTimeZone(detectedTimeZone) ?: DEFAULT_TIME_ZONE
 
+    fun isValidIpv4(value: String): Boolean {
+        val parts = value.trim().split('.')
+        return parts.size == 4 && parts.all { part ->
+            part.isNotEmpty() && part.length <= 3 && part.all(Char::isDigit) &&
+                (part.length == 1 || part.first() != '0') && part.toInt() in 0..255
+        }
+    }
+
+    /**
+     * Structural pre-launch coherence for the profile environment. Language and
+     * timezone region may legitimately differ by user choice, so only values
+     * that cannot describe one consistent exit are rejected: malformed language
+     * or zone, unknown location mode, unpaired/out-of-range coordinates, and a
+     * synthetic location without coordinates (which would fall back to the
+     * device's real position).
+     */
+    fun coherenceIssues(
+        language: String,
+        timeZone: String,
+        locationMode: String,
+        latitude: String,
+        longitude: String,
+    ): List<String> {
+        val issues = mutableListOf<String>()
+        if (normalizeAcceptLanguages(language) == null) issues += "language"
+        if (normalizeTimeZone(timeZone) == null) issues += "timeZone"
+        if (locationMode !in setOf("auto", "off", "custom", "resolved")) issues += "locationMode"
+        val lat = latitude.toDoubleOrNull()
+        val lon = longitude.toDoubleOrNull()
+        val hasCoordinates = lat != null && lon != null &&
+            lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0
+        if (locationMode in setOf("custom", "resolved") && !hasCoordinates) issues += "coordinates"
+        if ((latitude.isBlank()) != (longitude.isBlank())) issues += "coordinates"
+        if (latitude.isNotBlank() && longitude.isNotBlank() && !hasCoordinates) issues += "coordinates"
+        return issues.distinct()
+    }
+
     private const val MAX_LANGUAGE_TAGS = 6
     private const val MAX_TIME_ZONE_LENGTH = 64
 }

@@ -1,14 +1,18 @@
 # Proxy Platform
 
-Proxy Platform is a production-oriented MVP foundation for a proxy marketplace. It contains a TypeScript/Express API, Supabase schema, and an Android Compose client with real authentication and API networking. Payment fulfillment, provider allocation, and device-wide VPN transport remain explicitly gated until their providers and security requirements are configured.
+Proxy Platform is a proxy marketplace with two Android clients and a TypeScript/Express API backed by Supabase:
+
+- **`android/app`** — the KUN Proxy client: account registration/login, provider-driven marketplace with wallet purchases, saved proxy profiles, a device-wide `VpnService` transport backed by sing-box (`libbox.aar`), an advanced system-proxy mode via embedded Wireless ADB, and optional proxy-matched Mock GPS, timezone, and language.
+- **`android/browser`** — KUN Browser, a separate GeckoView-based profile browser: isolated per-profile cookies/storage, per-profile proxy with fail-closed routing, fingerprint coherence guards, and end-to-end encrypted cloud sync of profile state (the server stores only ciphertext for state archives, proxy credentials, and the browser library; see [`docs/PROFESSIONAL_BROWSER_HARDENING.md`](docs/PROFESSIONAL_BROWSER_HARDENING.md)).
+- **`backend`** — the Express API (auth, marketplace, wallet, admin, browser-profile sync) deployed on Render at `https://uyguhj.onrender.com`, with the Supabase schema and migrations in `database/`.
 
 ## Implemented client flow
 
 The Android client now includes registration, login, persisted session state, logout, a provider-driven marketplace, active saved proxies, profile, email verification status, and subscription reads. The marketplace intentionally shows only **بروكسياتي** and **شراء بروكسي**; it does not display the legacy `proxy_products` database catalog. It never receives the Supabase service-role key. It uses `BuildConfig.API_BASE_URL` and sends the user access token to the backend.
 
-## Railway deployment
+## Backend deployment (Render)
 
-Create a Railway service from this repository and set the service **Root Directory** to `/backend`. Railway will then use `backend/Dockerfile`. Add these variables to the Railway service:
+The production API runs on Render at `https://uyguhj.onrender.com` (root directory `/backend`, built from `backend/Dockerfile`). To reproduce it, create a Render web service from this repository with root directory `backend` and set these environment variables:
 
 ```env
 NODE_ENV=production
@@ -26,7 +30,7 @@ LOG_LEVEL=info
 ADMIN_EMAILS=owner@example.com
 ```
 
-Do not put `SUPABASE_SERVICE_ROLE_KEY`, JWT secrets, or `ENCRYPTION_KEY` into Android or GitHub source. The current verified Render API URL is `https://uyguhj.onrender.com`. Verify it with:
+Do not put `SUPABASE_SERVICE_ROLE_KEY`, JWT secrets, or `ENCRYPTION_KEY` into Android or GitHub source. `ENCRYPTION_KEY` now only protects legacy (v1) sync data and remaining server-side fields; browser cloud sync is end-to-end encrypted on-device and the server cannot decrypt it. Do not set `ENCRYPTION_ALGORITHM=aes-256-cbc` — the default authenticated `aes-256-gcm` is required for new server-side encryption. Verify the API with:
 
 ```bash
 curl -fsS https://uyguhj.onrender.com/livez
@@ -36,14 +40,16 @@ curl -fsS https://uyguhj.onrender.com/api/v1/products
 
 ## Android build against Render
 
-Set `API_BASE_URL` to the Render API URL including `/api/v1`:
+Both modules default to `https://uyguhj.onrender.com/api/v1`; override with `-PAPI_BASE_URL=...` or the `API_BASE_URL` repository variable in CI:
 
 ```bash
 cd android
-./gradlew assembleDebug -PAPI_BASE_URL=https://uyguhj.onrender.com/api/v1
+./gradlew :app:assembleDebug :browser:assembleDebug
 ```
 
-GitHub Actions now verifies the Render API before building Android and uses `https://uyguhj.onrender.com/api/v1` by default. You can override it with a repository variable named `API_BASE_URL`. The workflow uploads `app-debug.apk` as `proxy-platform-debug-apk`.
+Release builds are minified and resource-shrunk (R8) and are signed only when signing values are supplied from outside the repository (`ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` environment variables, or the matching `RELEASE_*` Gradle properties). Without them, `assembleRelease` produces unsigned APKs and configuration still succeeds; a partial signing configuration is a hard error. Keystores and signing properties are gitignored and must never be committed.
+
+CI (`.github/workflows/build.yml`, `browser.yml`) runs lint, unit tests, and debug + release assembly for both modules; the Render API smoke test is an independent signal and does not gate Android builds. Publishing is done by the manually dispatched `.github/workflows/android-release.yml`: it builds release APKs and creates a GitHub Release **only** when the signing secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) are configured; otherwise it uploads clearly labeled unsigned artifacts and publishes nothing. Debug APKs are never published as releases.
 
 ## Local backend
 
@@ -70,11 +76,11 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 ## Database
 
-Run `database/01_schema.sql`, the corrected `database/02_seed_data.sql`, then `database/03_wallet_plans.sql`, `database/04_user_feature_grants.sql`, `database/05_subscription_plans.sql`, `database/06_market_proxy_purchases.sql`, `database/07_provider_marketplace.sql`, and `database/08_wallet_topups.sql` in the Supabase SQL editor. The migrations add wallet balances, transaction history, independent subscription packages, atomic wallet purchases, individual admin feature grants, provider-backed proxy checkout, and auditable wallet top-up requests. Configure the payment addresses, minimums, and exchange rates from the admin dashboard under **طرق الشحن**; methods stay unavailable until an address is configured and enabled. Top-up requests are credited only through the admin's atomic approval action, with a unique method/reference constraint to prevent duplicate credits. Automatic provider verification can be added when official provider API credentials/webhooks are configured; the safe fallback never credits based only on a user-entered reference. The Android marketplace no longer displays `proxy_products`; the provider catalog supplies countries, states, providers, plans, and prices. The schema uses Supabase Auth's `auth.users` table and requires Supabase rather than plain PostgreSQL.
+Run `database/01_schema.sql`, the corrected `database/02_seed_data.sql`, then `database/03_wallet_plans.sql`, `database/04_user_feature_grants.sql`, `database/05_subscription_plans.sql`, `database/06_market_proxy_purchases.sql`, `database/07_provider_marketplace.sql`, `database/08_wallet_topups.sql`, `database/09_provider_topup_verification.sql`, `database/10_external_proxy_providers.sql`, `database/11_browser_cloud_sync.sql`, and `database/12_browser_profile_state_platforms.sql` (per-platform browser profile state for the desktop client) and `database/13_browser_profile_detected_exit.sql` (detected proxy-exit city/IP; apply both before deploying the matching backend) in the Supabase SQL editor. The migrations add wallet balances, transaction history, independent subscription packages, atomic wallet purchases, individual admin feature grants, provider-backed proxy checkout, and auditable wallet top-up requests. Configure the payment addresses, minimums, and exchange rates from the admin dashboard under **طرق الشحن**; methods stay unavailable until an address is configured and enabled. Top-up requests are credited only through the admin's atomic approval action, with a unique method/reference constraint to prevent duplicate credits. Automatic provider verification can be added when official provider API credentials/webhooks are configured; the safe fallback never credits based only on a user-entered reference. The Android marketplace no longer displays `proxy_products`; the provider catalog supplies countries, states, providers, plans, and prices. The schema uses Supabase Auth's `auth.users` table and requires Supabase rather than plain PostgreSQL.
 
-## Current release boundary
+## VPN transport
 
-The Android client includes a device-wide `VpnService` path backed by the official Sing-box `libbox.aar` runtime. It consumes a generated `Config.json` with DoH, strict routing, and auto routing. The transport audit is documented in [`docs/NETWORK_SECURITY_AUDIT.md`](docs/NETWORK_SECURITY_AUDIT.md). Multiplexing is enabled only for Sing-box outbounds that support it; Sing-box rejects Mux on SOCKS and HTTP. Android's system VPN indicator remains OS-controlled. The checked-in debug artifact is arm64-v8a and still requires physical-device validation before release.
+The Android client includes a device-wide `VpnService` path backed by the official Sing-box `libbox.aar` runtime. It consumes a generated `Config.json` with DoH, strict routing, and auto routing. The transport audit is documented in [`docs/NETWORK_SECURITY_AUDIT.md`](docs/NETWORK_SECURITY_AUDIT.md). Multiplexing is enabled only for Sing-box outbounds that support it; Sing-box rejects Mux on SOCKS and HTTP. Android's system VPN indicator remains OS-controlled. The bundled `libbox.aar` is arm64-v8a; physical-device validation is still required before any production release, and signed release APKs require the owner's keystore (see the release process above and [`docs/PROFESSIONAL_BROWSER_HARDENING.md`](docs/PROFESSIONAL_BROWSER_HARDENING.md)).
 
 ## Saved local proxy profiles and connection safety
 
@@ -105,3 +111,58 @@ Wireless ADB pairing supports both six-digit code entry in the app and a notific
 ## WebRTC and UDP in normal VPN mode
 
 The normal Android `VpnService` mode routes both IPv4 and IPv6 into the sing-box TUN and uses the selected proxy as its final outbound. With SOCKS5, sing-box can send UDP through the upstream SOCKS5 UDP relay; before starting this mode, the app verifies that the server accepts an authenticated `UDP ASSOCIATE` request. If it does not, the app refuses to start rather than claiming WebRTC UDP is proxied. This handshake confirms relay availability, but a provider can still filter particular UDP destinations. HTTP CONNECT proxies do not carry arbitrary UDP, so WebRTC UDP requires a SOCKS5 profile that supports UDP. Advanced mode remains an Android system HTTP proxy and does not capture WebRTC/UDP traffic.
+
+## Windows browser client
+
+- **`windows/`** — privA for Windows (Electron/Chromium): the Windows
+  client for the same account, browser profiles and E2E sync as
+  `android/browser` (KUN Browser on Android), with isolated
+  per-profile sessions, per-profile HTTP/SOCKS5 proxy (authenticated SOCKS5
+  via a per-session loopback forwarder) with fail-closed pre-launch geo checks, locked Windows + Android fingerprints generated from
+  one seed, an Arabic RTL portal/browser UI, and end-to-end encrypted sync of
+  profiles, libraries and Windows cookie state (`platform=windows`,
+  `windows-state-v2-e2e`). Design, protection model and explicit limits
+  (unsigned builds/SmartScreen, Workers/Client Hints, no
+  localStorage/IndexedDB state export) are in
+  [`docs/WINDOWS_BROWSER.md`](docs/WINDOWS_BROWSER.md); build and packaging
+  steps are in [`windows/README.md`](windows/README.md).
+
+```powershell
+cd windows
+npm ci        # exact locked dependencies
+npm test
+npm start     # run locally
+npm run dist  # NSIS installer + portable .exe (x64) in windows/dist
+```
+
+CI (`.github/workflows/windows.yml`) builds the installer and portable
+executable on `windows-latest` and uploads them with `SHA256SUMS.txt` as a
+workflow artifact; it publishes no release. Builds are unsigned, so
+SmartScreen warns on first run. **Before Windows state sync can work,
+database migration 12 and the matching backend deploy must be applied** on
+Supabase/Render; profile and library sync use the existing API.
+
+### Linux (same client, AppImage + deb)
+
+The same `windows/` Electron client is packaged for Linux x64 — same
+account, profiles, Windows fingerprint identity and E2E sync; no separate
+Linux codebase. Packaging, sandbox/keyring behaviour and limits are in
+[`docs/LINUX_BROWSER.md`](docs/LINUX_BROWSER.md).
+
+```bash
+cd windows
+npm ci
+npm test
+npm run dist:linux  # privA-<version>-linux-x64.AppImage + .deb in windows/dist
+```
+
+Install the deb on Zorin/Ubuntu/Debian with
+`sudo apt install ./privA-<version>-linux-x64.deb`, or run the AppImage
+after `chmod +x privA-<version>-linux-x64.AppImage`. Builds are unsigned
+(verify `SHA256SUMS.txt`); the Chromium sandbox stays enabled by default
+(the AppImage may need a manual `--no-sandbox` only on systems that
+restrict user namespaces — prefer the deb there), and secrets require a
+working system keyring (GNOME Keyring/KWallet via `safeStorage`). CI
+(`.github/workflows/linux.yml`) builds both packages on `ubuntu-latest`
+and uploads them with `SHA256SUMS.txt` as the `priva-linux-x64` artifact;
+it publishes no release.

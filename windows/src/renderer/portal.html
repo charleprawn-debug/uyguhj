@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="system">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>privA</title>
+<link rel="stylesheet" href="portal.css">
+</head>
+<body>
+<div id="app" class="app">
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <section id="loading-view" class="loading-view" aria-live="polite">
+    <div class="loading-card">
+      <div class="brand-mark" aria-hidden="true">p</div>
+      <div class="spinner big" aria-hidden="true"></div>
+      <p id="loading-text" class="muted">جارٍ تحميل privA وبروفايلاتك…</p>
+      <div class="skeleton-rows" aria-hidden="true"><span></span><span></span><span></span></div>
+    </div>
+  </section>
+
+  <!-- Auth -->
+  <section id="auth-view" class="auth-view hidden">
+    <div class="auth-card">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">p</div>
+        <div>
+          <h1>privA</h1>
+          <p>متصفح ملفات معزولة ومزامنة سحابية مشفّرة طرف-لطرف</p>
+        </div>
+      </div>
+      <div class="segmented" role="tablist">
+        <button id="tab-login" type="button" class="segment active">تسجيل الدخول</button>
+        <button id="tab-register" type="button" class="segment">حساب جديد</button>
+      </div>
+      <label id="field-name" class="field hidden">
+        <span>الاسم الكامل</span>
+        <input id="auth-name" type="text" autocomplete="name" maxlength="200">
+      </label>
+      <label class="field">
+        <span>البريد الإلكتروني</span>
+        <input id="auth-email" type="email" autocomplete="username" maxlength="320" dir="ltr">
+      </label>
+      <label class="field">
+        <span>كلمة المرور</span>
+        <span class="password-row">
+          <input id="auth-password" type="password" autocomplete="current-password" maxlength="1024">
+          <button id="auth-reveal" type="button" class="ghost-btn">إظهار</button>
+        </span>
+      </label>
+      <p id="auth-hint" class="hint hidden">ثمانية أحرف على الأقل. كلمة المرور نفسها تشتق مفتاح تشفير المزامنة على جهازك ولا تُرسل إلا لتسجيل الدخول.</p>
+      <p id="auth-error" class="error hidden" role="alert"></p>
+      <button id="auth-submit" type="button" class="primary-btn big">تسجيل الدخول</button>
+      <div class="theme-row">
+        <label for="auth-theme">المظهر</label>
+        <select id="auth-theme">
+          <option value="system">حسب النظام</option>
+          <option value="light">فاتح</option>
+          <option value="dark">داكن</option>
+        </select>
+      </div>
+      <p id="auth-secrets-warning" class="warning hidden"></p>
+    </div>
+  </section>
+
+  <!-- Dashboard -->
+  <section id="home-view" class="home-view hidden">
+    <header class="topbar">
+      <div class="brand small">
+        <div class="brand-mark" aria-hidden="true">p</div>
+        <div>
+          <h1>privA <span class="brand-sub">· البروفايلات</span></h1>
+          <p id="account-email" class="muted" dir="ltr"></p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <select id="home-theme" aria-label="المظهر">
+          <option value="system">حسب النظام</option>
+          <option value="light">فاتح</option>
+          <option value="dark">داكن</option>
+        </select>
+        <button id="btn-refresh-proxies" type="button" class="ghost-btn">تحديث البروكسيات</button>
+        <button id="btn-sync-all" type="button" class="ghost-btn">مزامنة الكل</button>
+        <button id="btn-logout" type="button" class="ghost-btn danger">خروج</button>
+      </div>
+    </header>
+
+    <div class="sync-banner">
+      <div>
+        <strong id="sync-title">مزامنة سحابية كاملة</strong>
+        <p id="sync-message" class="muted"></p>
+      </div>
+      <div class="sync-stats">
+        <span class="stat"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2.4"/><path d="M5.5 17c.7-1.8 2-2.6 3.5-2.6S11.8 15.2 12.5 17M15.5 9h3M15.5 13h3"/></svg><span id="stat-profiles"></span></span>
+        <span class="stat stat-open"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/></svg><span id="stat-open"></span></span>
+        <span class="stat"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 3v4h-4"/></svg><span id="stat-state"></span></span>
+        <span id="sync-spinner" class="spinner hidden" aria-label="جارٍ المزامنة"></span>
+      </div>
+    </div>
+    <p id="home-warning" class="warning hidden"></p>
+
+    <div class="toolbar">
+      <div class="search-box">
+        <svg class="icon search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>
+        <input id="search" type="search" placeholder="ابحث بالاسم أو المجموعة أو الوسم أو البروكسي أو IP الخروج أو الملاحظات" aria-label="بحث في البروفايلات">
+        <kbd class="kbd" title="اختصار البحث">Ctrl K</kbd>
+      </div>
+      <select id="filter-group" aria-label="المجموعة"><option value="">كل المجموعات</option></select>
+      <select id="filter-tag" aria-label="الوسم"><option value="">كل الوسوم</option></select>
+      <select id="filter-status" aria-label="حالة التشغيل">
+        <option value="">الكل</option>
+        <option value="open">مفتوح</option>
+        <option value="closed">مغلق</option>
+      </select>
+      <button id="btn-clear-filters" type="button" class="ghost-btn small hidden">مسح الفلاتر</button>
+      <span id="results-count" class="results-count" aria-live="polite"></span>
+      <span class="toolbar-spacer"></span>
+      <div class="density-toggle" role="group" aria-label="كثافة الجدول">
+        <button id="density-comfortable" type="button" class="density-btn" title="صفوف مريحة">مريحة</button>
+        <button id="density-compact" type="button" class="density-btn" title="صفوف مدمجة">مدمجة</button>
+      </div>
+      <div class="columns-menu-wrap">
+        <button id="btn-columns" type="button" class="ghost-btn small" aria-haspopup="true" aria-expanded="false">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/></svg>
+          أعمدة
+        </button>
+        <div id="columns-menu" class="columns-menu hidden" role="menu" aria-label="إظهار وإخفاء الأعمدة">
+          <p class="columns-menu-title">الأعمدة الظاهرة</p>
+          <label><input type="checkbox" data-column-toggle="status" checked> الحالة</label>
+          <label><input type="checkbox" data-column-toggle="proxy" checked> البروكسي</label>
+          <label><input type="checkbox" data-column-toggle="fingerprint" checked> البصمة / النظام</label>
+          <label><input type="checkbox" data-column-toggle="last-open" checked> آخر فتح</label>
+          <label><input type="checkbox" data-column-toggle="sync" checked> المزامنة</label>
+          <label><input type="checkbox" data-column-toggle="actions" checked> إجراءات</label>
+        </div>
+      </div>
+      <button id="btn-export" type="button" class="ghost-btn small" title="تصدير قائمة البروفايلات JSON دون كلمات مرور">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3v11m0 0 4-4m-4 4-4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+        تصدير
+      </button>
+      <button id="btn-import" type="button" class="ghost-btn small" title="استيراد بروفايلات من ملف JSON">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 14V3m0 0 4 4m-4-4L8 7M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+        استيراد
+      </button>
+      <input id="import-file" type="file" accept=".json,application/json" class="hidden" aria-hidden="true" tabindex="-1">
+      <button id="btn-create" type="button" class="primary-btn">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        بروفايل جديد <kbd class="kbd kbd-on-primary" title="اختصار إنشاء بروفايل">Ctrl N</kbd>
+      </button>
+    </div>
+
+    <div id="bulk-bar" class="bulk-bar hidden" role="region" aria-label="إجراءات جماعية">
+      <strong id="bulk-label"></strong>
+      <button id="btn-bulk-open" type="button" class="primary-btn small">فتح المحدّد</button>
+      <button id="btn-bulk-close" type="button" class="ghost-btn small danger">إغلاق المحدّد</button>
+      <button id="btn-bulk-export" type="button" class="ghost-btn small">تصدير المحدّد JSON</button>
+      <button id="btn-bulk-clear" type="button" class="ghost-btn small">إلغاء التحديد</button>
+      <span class="hint bulk-hint">يُفتح كل بروفايل في نافذته المعزولة؛ الفشل في واحد لا يوقف البقية. Shift+نقر على مربع تحديد يحدّد مدى كاملًا.</span>
+    </div>
+
+    <div id="empty-state" class="empty hidden">
+      <div class="empty-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3 5 5.8v5.4c0 4.6 3 7.7 7 9.3 4-1.6 7-4.7 7-9.3V5.8L12 3Z"/><path d="m9 11.6 2.1 2.1 4-4.2"/></svg>
+      </div>
+      <h2 id="empty-title">بروفايلك الأول بانتظارك</h2>
+      <p id="empty-text" class="muted">أنشئ بروفايل تصفح مع بروكسي وبصمة سطح مكتب وأندرويد مستقلة، وستُحفظ بياناته وكوكيزه مشفّرة في حسابك.</p>
+      <button id="empty-action" type="button" class="primary-btn hidden"></button>
+    </div>
+    <div id="profile-table-wrap" class="profile-table-wrap hidden">
+      <table class="profile-table">
+        <thead>
+          <tr>
+            <th class="col-check"><input id="select-all" type="checkbox" aria-label="تحديد كل البروفايلات المعروضة"></th>
+            <th class="col-name" data-col="name"><button type="button" class="sort-btn" data-sort="name" title="فرز حسب البروفايل">البروفايل<span class="sort-indicator" aria-hidden="true"></span></button></th>
+            <th class="col-status" data-col="status"><button type="button" class="sort-btn" data-sort="status" title="فرز حسب الحالة">الحالة<span class="sort-indicator" aria-hidden="true"></span></button></th>
+            <th class="col-proxy" data-col="proxy"><button type="button" class="sort-btn" data-sort="proxy" title="فرز حسب البروكسي">البروكسي<span class="sort-indicator" aria-hidden="true"></span></button></th>
+            <th class="col-fingerprint" data-col="fingerprint"><button type="button" class="sort-btn" data-sort="fingerprint" title="فرز حسب البصمة / النظام">البصمة / النظام<span class="sort-indicator" aria-hidden="true"></span></button></th>
+            <th class="col-last-open" data-col="last-open"><button type="button" class="sort-btn" data-sort="lastOpen" title="فرز حسب آخر فتح">آخر فتح<span class="sort-indicator" aria-hidden="true"></span></button></th>
+            <th class="col-sync" data-col="sync"><button type="button" class="sort-btn" data-sort="sync" title="فرز حسب المزامنة">المزامنة<span class="sort-indicator" aria-hidden="true"></span></button></th>
+            <th class="col-actions" data-col="actions">إجراءات</th>
+          </tr>
+        </thead>
+        <tbody id="profile-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Editor -->
+  <section id="editor-view" class="editor-view hidden">
+    <header class="topbar">
+      <button id="editor-cancel" type="button" class="ghost-btn">رجوع</button>
+      <h1 id="editor-title">إنشاء ملف احترافي</h1>
+      <span class="topbar-spacer"></span>
+    </header>
+    <div class="editor-body">
+      <p id="editor-open-warning" class="warning hidden">هذا البروفايل مفتوح الآن في نافذة تصفح. حفظ التغييرات لا يغيّر النافذة المفتوحة؛ تسري الإعدادات الجديدة عند إغلاقه وإعادة فتحه.</p>
+
+      <div class="readiness card" aria-live="polite">
+        <div class="readiness-head">
+          <strong>ملخص الجاهزية</strong>
+          <span id="ready-overall" class="ready-overall"></span>
+        </div>
+        <div class="readiness-grid">
+          <div class="ready-item" id="ready-proxy"><span class="ready-label">البروكسي</span><strong></strong></div>
+          <div class="ready-item" id="ready-fingerprint"><span class="ready-label">البصمة</span><strong></strong></div>
+          <div class="ready-item" id="ready-language"><span class="ready-label">اللغة</span><strong></strong></div>
+          <div class="ready-item" id="ready-region"><span class="ready-label">المنطقة</span><strong></strong></div>
+        </div>
+      </div>
+
+      <section class="editor-section">
+        <div class="editor-section-head">
+          <span class="step-badge" aria-hidden="true">1</span>
+          <div><h2>الهوية والتنظيم</h2><p class="muted">الاسم والمجموعة والوسوم التي ستجده بها في القائمة.</p></div>
+        </div>
+      <div class="editor-grid">
+        <label class="field"><span>اسم الملف *</span>
+          <input id="f-name" type="text" maxlength="80" placeholder="مثال: حساب إعلانات 1، متجر أمريكا">
+          <small id="msg-name" class="field-msg hidden"></small>
+        </label>
+        <label class="field"><span>المجموعة (اختياري)</span>
+          <input id="f-group" type="text" maxlength="60" placeholder="عمل، إعلانات، متجر، شخصي">
+        </label>
+        <label class="field"><span>الوسوم (افصل بفاصلة)</span>
+          <input id="f-tags" type="text" maxlength="500" placeholder="تسويق، أوروبا، عميل-1">
+        </label>
+        <label class="field wide"><span>ملاحظات (اختياري)</span>
+          <textarea id="f-notes" maxlength="2000" rows="2" placeholder="البريد المرتبط أو ملاحظات الحساب"></textarea>
+        </label>
+      </div>
+
+      </section>
+
+      <section class="editor-section">
+        <div class="editor-section-head">
+          <span class="step-badge" aria-hidden="true">2</span>
+          <div><h2>الحماية والبصمة</h2><p class="muted">عزل البصمة أو الحماية بدون عزل، ونوع الشبكة وWebRTC.</p></div>
+        </div>
+      <h3 class="section-title">حماية عالية بدون عزل</h3>
+      <div class="card row-card">
+        <div class="grow">
+          <strong>حماية عالية بدون عزل</strong>
+          <p class="muted">تظهر قيم جهازك الحقيقية فقط (الجهاز والأنوية والأبعاد والكانفس وWebGL ووكلاء المستخدم) دون أي استبدال أو ضوضاء. وتبقى كل الحماية والاتصال كما تختارها في هذا الملف: البروكسي والمنطقة واللغة والمنطقة الزمنية وWebRTC ونوع الشبكة والموقع ومنع التسريب. العزل بين الملفات (كوكيز وتخزين منفصل لكل ملف) يبقى كما هو.</p>
+        </div>
+        <label class="switch"><input id="f-no-isolation" type="checkbox"><span></span></label>
+      </div>
+
+      <h3 class="section-title">بصمة سطح المكتب</h3>
+      <div class="card">
+        <p id="fingerprint-summary" class="muted"></p>
+        <div class="editor-grid">
+          <label class="field"><span>جهاز سطح المكتب (preset)</span>
+            <select id="f-windows-preset"><option value="auto">تلقائي</option></select>
+          </label>
+          <div class="field">
+            <span>إعادة التوليد</span>
+            <button id="btn-regenerate" type="button" class="ghost-btn">توليد بصمة سطح مكتب جديدة</button>
+          </div>
+        </div>
+        <p id="regenerate-note" class="hint">البصمة مقفلة ولا تتغيّر إلا بضغط زر إعادة التوليد صراحةً وتأكيدك. إعادة التوليد تغيّر بصمة سطح المكتب فقط وتبقي بصمة أندرويد وبذرة الملف كما هي.</p>
+        <p id="regenerate-pending" class="warning hidden">ستُولّد بصمة سطح مكتب جديدة عند الحفظ. المواقع قد تلاحظ تغيّر الجهاز.</p>
+      </div>
+
+      <div class="editor-grid">
+        <label class="field"><span>نوع اتصال الشبكة (navigator.connection)</span>
+          <select id="f-network">
+            <option value="cellular">شريحة 4G/5G</option>
+            <option value="wifi">واي فاي (Wi-Fi)</option>
+            <option value="auto">تلقائي</option>
+          </select>
+        </label>
+        <label class="field"><span>سياسة WebRTC</span>
+          <select id="f-webrtc">
+            <option value="proxy">عبر البروكسي (آمن)</option>
+            <option value="public">تمرير طبيعي (UDP/VPN)</option>
+            <option value="disabled">حظر WebRTC</option>
+          </select>
+        </label>
+      </div>
+      <p id="webrtc-hint" class="hint"></p>
+
+      </section>
+
+      <section class="editor-section">
+        <div class="editor-section-head">
+          <span class="step-badge" aria-hidden="true">3</span>
+          <div><h2>البروكسي</h2><p class="muted">مباشر، أو يدوي، أو من حسابك — مع فحص خروج قبل الحفظ.</p></div>
+        </div>
+      <div class="segmented" role="tablist">
+        <button id="proxy-direct" type="button" class="segment">بدون بروكسي</button>
+        <button id="proxy-manual" type="button" class="segment">إدخال يدوي</button>
+        <button id="proxy-account" type="button" class="segment">من حسابي</button>
+      </div>
+      <p id="direct-warning" class="warning hidden">سيستخدم المتصفح الإنترنت مباشرةً من جهازك. لن يمر الاتصال عبر بروكسي، وقد يظهر عنوان اتصالك الحقيقي للمواقع. اللغة التلقائية تصبح en-US والمنطقة الزمنية التلقائية UTC والموقع التلقائي مغلقًا.</p>
+      <div id="manual-proxy" class="editor-grid hidden">
+        <label class="field"><span>البروتوكول</span>
+          <select id="f-protocol">
+            <option value="socks5">SOCKS5</option>
+            <option value="http">HTTP</option>
+          </select>
+        </label>
+        <label class="field"><span>عنوان البروكسي *</span>
+          <input id="f-host" type="text" maxlength="255" placeholder="proxy.example.com" dir="ltr">
+          <small id="msg-host" class="field-msg hidden"></small>
+        </label>
+        <label class="field"><span>المنفذ *</span>
+          <input id="f-port" type="number" min="1" max="65535" dir="ltr">
+          <small id="msg-port" class="field-msg hidden"></small>
+        </label>
+        <label class="field"><span>اسم المستخدم (اختياري)</span>
+          <input id="f-username" type="text" maxlength="512" dir="ltr" autocomplete="off">
+        </label>
+        <label class="field"><span>كلمة مرور البروكسي (اختياري)</span>
+          <input id="f-password" type="password" maxlength="512" autocomplete="new-password">
+          <small id="password-hint" class="hint"></small>
+          <span class="clear-creds">
+            <button id="btn-clear-password" type="button" class="ghost-btn small hidden">مسح كلمة المرور المحفوظة</button>
+            <button id="btn-clear-username" type="button" class="ghost-btn small hidden">مسح اسم المستخدم المحفوظ</button>
+          </span>
+        </label>
+      </div>
+      <div id="account-proxy" class="hidden">
+        <label class="field"><span>بروكسيات حسابك</span>
+          <select id="f-account-proxy"></select>
+          <small id="msg-account-proxy" class="field-msg hidden"></small>
+        </label>
+        <p id="account-proxy-warning" class="warning hidden"></p>
+        <p id="account-proxy-empty" class="hint hidden">لا توجد بروكسيات نشطة في حسابك الآن. حدّث القائمة من اللوحة أو أدخل بروكسيًا يدويًا.</p>
+      </div>
+      <div id="proxy-check-row" class="check-row">
+        <button id="btn-check-proxy" type="button" class="ghost-btn">فحص البروكسي ومطابقة إعداداته</button>
+        <span class="hint">يُرسل الفحص طلب HTTPS إلى ipwho.is (وعند الحاجة ipapi.co) عبر البروكسي فقط؛ ستشاهد الخدمة عنوان خروج البروكسي لتقدير البلد والوقت.</span>
+      </div>
+      <div id="probe-result" class="probe-result hidden" role="status"></div>
+      <p id="probe-error" class="error hidden" role="alert"></p>
+
+      </section>
+
+      <section class="editor-section">
+        <div class="editor-section-head">
+          <span class="step-badge" aria-hidden="true">4</span>
+          <div><h2>اللغة والمنطقة الزمنية والموقع</h2><p class="muted">تلقائيًا حسب خروج البروكسي، أو قيم مخصصة ثابتة.</p></div>
+        </div>
+      <div class="editor-grid">
+        <label class="field"><span>لغة الويب</span>
+          <select id="f-language-mode">
+            <option value="auto">مطابقة البروكسي (تلقائي)</option>
+            <option value="custom">مخصص</option>
+          </select>
+        </label>
+        <label id="field-language" class="field hidden"><span>رمز اللغة</span>
+          <input id="f-language" type="text" maxlength="200" placeholder="ar-SA أو en-CA,en-US" dir="ltr">
+          <small id="msg-language" class="field-msg hidden"></small>
+        </label>
+        <label class="field"><span>المنطقة الزمنية</span>
+          <select id="f-timezone-mode">
+            <option value="auto">مطابقة البروكسي (تلقائي)</option>
+            <option value="custom">مخصص</option>
+          </select>
+        </label>
+        <label id="field-timezone" class="field hidden"><span>منطقة IANA</span>
+          <input id="f-timezone" type="text" maxlength="64" placeholder="Europe/Berlin" dir="ltr" list="timezone-list">
+          <datalist id="timezone-list">
+            <option value="UTC"></option><option value="Asia/Damascus"></option>
+            <option value="Asia/Riyadh"></option><option value="Asia/Dubai"></option>
+            <option value="Europe/Berlin"></option><option value="Europe/London"></option>
+            <option value="Europe/Paris"></option><option value="America/New_York"></option>
+            <option value="America/Chicago"></option><option value="America/Los_Angeles"></option>
+            <option value="Asia/Tokyo"></option><option value="Australia/Sydney"></option>
+          </datalist>
+          <small id="msg-timezone" class="field-msg hidden"></small>
+        </label>
+        <label class="field"><span>الموقع (Geolocation)</span>
+          <select id="f-location-mode">
+            <option value="auto">تلقائي عبر IP البروكسي</option>
+            <option value="custom">موقع مخصص</option>
+            <option value="off">إيقاف</option>
+          </select>
+        </label>
+        <span id="field-coords" class="coords hidden">
+          <label class="field"><span>خط العرض</span>
+            <input id="f-latitude" type="number" step="any" min="-90" max="90" dir="ltr">
+            <small id="msg-latitude" class="field-msg hidden"></small>
+          </label>
+          <label class="field"><span>خط الطول</span>
+            <input id="f-longitude" type="number" step="any" min="-180" max="180" dir="ltr">
+            <small id="msg-longitude" class="field-msg hidden"></small>
+          </label>
+        </span>
+      </div>
+      <p class="hint">الموقع التلقائي هو موقع IP التقريبي المكتشف عبر البروكسي، وليس GPS دقيقًا. لا يقرأ المتصفح موقع جهازك الحقيقي في أي وضع.</p>
+
+      </section>
+
+      <p id="editor-error" class="error hidden" role="alert"></p>
+      <div class="editor-actions sticky-save">
+        <span id="editor-save-summary" class="save-summary" aria-live="polite"></span>
+        <button id="editor-cancel-2" type="button" class="ghost-btn">إلغاء</button>
+        <button id="editor-save" type="button" class="primary-btn big">حفظ ومزامنة</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Details / confirm modal -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal" role="dialog" aria-modal="true">
+      <button id="modal-close" type="button" class="modal-close" aria-label="إغلاق النافذة">×</button>
+      <h2 id="modal-title"></h2>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-actions" class="modal-actions"></div>
+    </div>
+  </div>
+</div>
+<script src="portal.js"></script>
+</body>
+</html>

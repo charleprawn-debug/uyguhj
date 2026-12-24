@@ -5,25 +5,43 @@ import { Logger } from './logger';
 const logger = new Logger('Encryption');
 
 /**
- * AES encryption helper for at-rest secrets (e.g. stored proxy credentials).
+ * AES encryption helper for at-rest secrets the server itself must be able
+ * to read (e.g. provider-issued proxy credentials). Client end-to-end
+ * encrypted browser-sync data (`e2e:v2:` values) never passes through here.
  *
  * Ciphertext format: `<ivHex>:<authTagHex>:<cipherHex>`. `authTagHex` is
- * empty for non-AEAD algorithms (e.g. aes-256-cbc) and populated for AEAD
- * algorithms (e.g. aes-256-gcm). A fresh, random IV is generated on every
- * call — reusing a fixed IV with the same key (as this file previously did)
- * breaks CBC's semantic security: identical plaintexts would always produce
- * identical ciphertexts, leaking structure to anyone who can read the
- * database.
+ * empty for legacy non-AEAD blobs (aes-256-cbc, the old default) and
+ * populated for AEAD blobs (aes-256-gcm, the current default). A fresh,
+ * random IV is generated on every call — reusing a fixed IV with the same
+ * key (as this file previously did) breaks CBC's semantic security:
+ * identical plaintexts would always produce identical ciphertexts, leaking
+ * structure to anyone who can read the database.
+ *
+ * Encryption always uses the configured algorithm (default aes-256-gcm).
+ * Decryption ignores the configured algorithm and infers it from the blob:
+ * empty authTag => aes-256-cbc (legacy), present authTag => aes-256-gcm.
+ * That keeps pre-GCM CBC ciphertext readable after the default switched,
+ * with no data migration.
  */
-class EncryptionService {
+export class EncryptionService {
   private algorithm: string;
   private key: Buffer;
 
-  constructor() {
-    this.algorithm = config.encryption.algorithm;
+  constructor(algorithm: string = config.encryption.algorithm, keyString: string = config.encryption.key) {
+    this.algorithm = algorithm.trim().toLowerCase();
+
+    if (!EncryptionService.isAuthenticated(this.algorithm)) {
+      // Not fatal: existing deployments may still set aes-256-cbc, and
+      // legacy blobs must stay readable. But new ciphertext written with a
+      // non-AEAD algorithm has no tamper detection, so say so loudly.
+      logger.warn(
+        `ENCRYPTION_ALGORITHM="${this.algorithm}" is not an authenticated (AEAD) algorithm: ` +
+        'new server-side ciphertext will have no integrity protection. ' +
+        'Set ENCRYPTION_ALGORITHM=aes-256-gcm. Legacy CBC blobs remain decryptable either way.',
+      );
+    }
 
     // Ensure key is 32 bytes for aes-256
-    const keyString = config.encryption.key;
     if (keyString.length < 32) {
       this.key = Buffer.alloc(32);
       Buffer.from(keyString).copy(this.key);
@@ -37,8 +55,12 @@ class EncryptionService {
     return crypto.getCipherInfo(this.algorithm)?.ivLength ?? 16;
   }
 
+  private static isAuthenticated(algorithm: string): boolean {
+    return /gcm|ccm|ocb|chacha20-poly1305/i.test(algorithm);
+  }
+
   private isAuthenticated(): boolean {
-    return /gcm|ccm|ocb|chacha20-poly1305/i.test(this.algorithm);
+    return EncryptionService.isAuthenticated(this.algorithm);
   }
 
   /**
@@ -64,16 +86,25 @@ class EncryptionService {
   }
 
   /**
-   * Decrypt data produced by [encrypt].
+   * Decrypt data produced by [encrypt], including legacy aes-256-cbc blobs
+   * written before the default algorithm became aes-256-gcm. The algorithm
+   * is inferred from the blob, not from config: an empty authTag means the
+   * legacy CBC format, a present authTag means GCM. (The IV length travels
+   * in the blob too, so the 16-byte CBC IV and 12-byte GCM IV both work.)
    */
   decrypt(encryptedText: string): string {
     try {
-      const [ivHex, authTagHex, cipherHex] = encryptedText.split(':');
+      const parts = encryptedText.split(':');
+      if (parts.length !== 3) {
+        throw new Error('Malformed ciphertext');
+      }
+      const [ivHex, authTagHex, cipherHex] = parts;
       if (!ivHex || cipherHex === undefined) {
         throw new Error('Malformed ciphertext');
       }
 
-      const decipher = crypto.createDecipheriv(this.algorithm, this.key, Buffer.from(ivHex, 'hex'));
+      const algorithm = authTagHex ? 'aes-256-gcm' : 'aes-256-cbc';
+      const decipher = crypto.createDecipheriv(algorithm, this.key, Buffer.from(ivHex, 'hex'));
       if (authTagHex) {
         (decipher as crypto.DecipherGCM).setAuthTag(Buffer.from(authTagHex, 'hex'));
       }

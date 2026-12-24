@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="system">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>privA</title>
+<link rel="stylesheet" href="browser.css">
+</head>
+<body>
+<div id="chrome" class="chrome">
+  <div class="tabbar">
+    <div id="tabs" class="tabs" role="tablist" aria-label="التبويبات"></div>
+    <button id="btn-new-tab" type="button" class="icon-btn" title="تبويب جديد (Ctrl+T)" aria-label="تبويب جديد"></button>
+    <button id="btn-reopen-closed" type="button" class="icon-btn hidden" title="استعادة التبويب المغلق (Ctrl+Shift+T)" aria-label="استعادة التبويب المغلق"></button>
+    <button id="btn-new-private" type="button" class="icon-btn wide private-btn" title="تبويب خاص جديد (Ctrl+Shift+N)" aria-label="تبويب خاص جديد"></button>
+    <div id="profile-badge" class="profile-badge" title=""></div>
+  </div>
+  <div class="toolbar">
+    <button id="btn-back" type="button" class="icon-btn" title="رجوع (Alt+←)" aria-label="رجوع"></button>
+    <button id="btn-forward" type="button" class="icon-btn" title="تقدم (Alt+→)" aria-label="تقدم"></button>
+    <button id="btn-reload" type="button" class="icon-btn" title="تحديث (Ctrl+R)" aria-label="تحديث"></button>
+    <button id="btn-stop" type="button" class="icon-btn hidden" title="إيقاف التحميل" aria-label="إيقاف التحميل"></button>
+    <button id="btn-home" type="button" class="icon-btn" title="الرئيسية" aria-label="الرئيسية"></button>
+    <div class="address-wrap">
+      <button id="lock" type="button" class="lock" title="معلومات الموقع وأذوناته" aria-label="معلومات الموقع وأذوناته"></button>
+      <input id="address" type="text" dir="auto" placeholder="ابحث في Google أو أدخل عنوانًا" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="suggestions" aria-autocomplete="list">
+      <button id="zoom-chip" type="button" class="zoom-chip hidden" title="إعادة تعيين التكبير (Ctrl+0)"></button>
+    </div>
+    <button id="btn-bookmark" type="button" class="icon-btn" title="إشارة (Ctrl+D)" aria-label="إشارة"></button>
+    <button id="btn-find" type="button" class="icon-btn" title="بحث في الصفحة (Ctrl+F)" aria-label="بحث في الصفحة"></button>
+    <button id="btn-copy-link" type="button" class="icon-btn" title="نسخ الرابط" aria-label="نسخ الرابط"></button>
+    <button id="btn-share" type="button" class="icon-btn" title="مشاركة عبر البريد" aria-label="مشاركة عبر البريد"></button>
+    <button id="btn-desktop" type="button" class="icon-btn" title="وضع سطح المكتب / الجوال" aria-label="وضع سطح المكتب / الجوال"></button>
+    <button id="btn-bookmarks" type="button" class="icon-btn" title="الإشارات" aria-label="الإشارات"></button>
+    <button id="btn-history" type="button" class="icon-btn" title="السجل (Ctrl+H)" aria-label="السجل"></button>
+    <button id="btn-downloads" type="button" class="icon-btn badge-host" title="التنزيلات (Ctrl+J)" aria-label="التنزيلات"><span id="downloads-badge" class="badge hidden"></span></button>
+    <button id="btn-settings" type="button" class="icon-btn" title="الإعدادات" aria-label="الإعدادات"></button>
+    <button id="btn-menu" type="button" class="icon-btn" title="القائمة الرئيسية" aria-label="القائمة الرئيسية" aria-haspopup="menu" aria-expanded="false"></button>
+  </div>
+  <div id="load-progress" class="load-progress hidden" aria-hidden="true"><div id="load-progress-bar"></div></div>
+  <div id="suggestions" class="suggestions hidden" role="listbox" aria-label="اقتراحات العنوان"></div>
+  <div id="popover" class="popover hidden" role="menu"></div>
+  <div id="findbar" class="findbar hidden">
+    <input id="find-input" type="text" placeholder="بحث في الصفحة">
+    <span id="find-count" class="muted"></span>
+    <button id="find-prev" type="button" class="icon-btn" title="السابق (Shift+Enter)" aria-label="النتيجة السابقة"></button>
+    <button id="find-next" type="button" class="icon-btn" title="التالي (Enter)" aria-label="النتيجة التالية"></button>
+    <button id="find-close" type="button" class="icon-btn" title="إغلاق (Esc)" aria-label="إغلاق البحث"></button>
+  </div>
+  <section id="panel" class="panel hidden" aria-label="لوحة">
+    <div class="panel-head">
+      <h2 id="panel-title"></h2>
+      <div class="panel-actions">
+        <button id="panel-clear" type="button" class="ghost-btn hidden">مسح الكل</button>
+        <button id="panel-folder" type="button" class="ghost-btn hidden">مجلد التنزيلات</button>
+        <button id="panel-close" type="button" class="icon-btn" title="إغلاق" aria-label="إغلاق اللوحة"></button>
+      </div>
+    </div>
+    <div id="panel-body" class="panel-body"></div>
+  </section>
+</div>
+
+<main id="overlay" class="overlay hidden">
+  <section id="newtab" class="newtab hidden">
+    <div class="brand-mark" aria-hidden="true">p</div>
+    <h1 id="newtab-title">تبويب جديد</h1>
+    <p id="newtab-subtitle" class="muted"></p>
+    <div class="newtab-search">
+      <input id="newtab-input" type="text" placeholder="ابحث أو أدخل عنوانًا" autocomplete="off" spellcheck="false">
+      <button id="newtab-go" type="button" class="primary-btn">اذهب</button>
+    </div>
+    <div id="newtab-bookmarks" class="shortcut-grid"></div>
+  </section>
+  <section id="error-page" class="error-page hidden">
+    <div class="error-icon" aria-hidden="true">!</div>
+    <h1 id="error-title">تعذّر فتح الصفحة</h1>
+    <p id="error-message" class="muted"></p>
+    <p id="error-url" class="error-url" dir="ltr"></p>
+    <div class="error-actions">
+      <button id="error-retry" type="button" class="primary-btn">إعادة المحاولة</button>
+      <button id="error-home" type="button" class="ghost-btn">الصفحة الرئيسية</button>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast hidden" role="status"></div>
+<script src="browser.js"></script>
+</body>
+</html>

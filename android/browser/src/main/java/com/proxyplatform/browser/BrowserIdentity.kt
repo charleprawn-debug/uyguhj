@@ -26,6 +26,22 @@ internal data class ProfileFingerprint(
     val hardwareConcurrency: Int = 8,
     val networkType: String = "cellular",
     val webrtcMode: String = "proxy",
+    /**
+     * «حماية عالية بدون عزل»: protection (proxy fail-closed, DNS/WebRTC policy,
+     * language/timezone/location, per-profile data) stays on, but no fingerprint
+     * spoofing/noise is applied, so sites see the real phone. Stored inside the
+     * fingerprint JSON so it syncs through the existing opaque JSONB column;
+     * old clients/backends ignore the unknown field, absent means false.
+     */
+    val highProtectionNoIsolation: Boolean = false,
+    /**
+     * Opaque Windows-client fingerprint object (the "windows" key of the
+     * synced fingerprint JSON), preserved verbatim so an Android save/sync
+     * never strips the Windows identity from a shared profile. Android does
+     * not interpret it. Stored as raw JSON text, not JSONObject, so data-class
+     * equals/hashCode stay value-based; re-parsed in [toJson]. Empty = absent.
+     */
+    val windowsJson: String = "",
 ) {
     val isLocked: Boolean
         get() = seed.matches(Regex("[0-9a-f]{64}")) &&
@@ -45,21 +61,34 @@ internal data class ProfileFingerprint(
     val normalizedWebrtcMode: String
         get() = webrtcMode.lowercase().takeIf { it in setOf("proxy", "disabled", "public") } ?: "proxy"
 
-    fun toJson(): JSONObject = JSONObject()
-        .put("version", version)
-        .put("seed", seed)
-        .put("devicePresetId", devicePresetId)
-        .put("deviceLabel", deviceLabel)
-        .put("userAgent", userAgent)
-        .put("vendor", vendor)
-        .put("renderer", renderer)
-        .put("width", width)
-        .put("height", height)
-        .put("pixelRatio", pixelRatio)
-        .put("platform", platform)
-        .put("hardwareConcurrency", normalizedHardwareConcurrency)
-        .put("networkType", normalizedNetworkType)
-        .put("webrtcMode", normalizedWebrtcMode)
+    /** Structural + cohort coherence issues; empty means a plausible real-device identity. */
+    val coherenceIssues: List<String> get() = BrowserIdentity.validate(this)
+    val isCoherent: Boolean get() = coherenceIssues.isEmpty()
+
+    fun toJson(): JSONObject {
+        val json = JSONObject()
+        // Re-emit the opaque Windows object untouched (parsed, never edited).
+        // A corrupt stored value is dropped rather than breaking Android sync.
+        if (windowsJson.isNotBlank()) {
+            runCatching { JSONObject(windowsJson) }.getOrNull()?.let { json.put("windows", it) }
+        }
+        return json
+            .put("version", version)
+            .put("seed", seed)
+            .put("devicePresetId", devicePresetId)
+            .put("deviceLabel", deviceLabel)
+            .put("userAgent", userAgent)
+            .put("vendor", vendor)
+            .put("renderer", renderer)
+            .put("width", width)
+            .put("height", height)
+            .put("pixelRatio", pixelRatio)
+            .put("platform", platform)
+            .put("hardwareConcurrency", normalizedHardwareConcurrency)
+            .put("networkType", normalizedNetworkType)
+            .put("webrtcMode", normalizedWebrtcMode)
+            .put("highProtectionNoIsolation", highProtectionNoIsolation)
+    }
 
     companion object {
         fun fromJson(json: JSONObject?): ProfileFingerprint? {
@@ -81,8 +110,18 @@ internal data class ProfileFingerprint(
                     .takeIf { it in setOf("cellular", "wifi", "auto") } ?: "cellular",
                 webrtcMode = json.optString("webrtcMode", "proxy").lowercase()
                     .takeIf { it in setOf("proxy", "disabled", "public") } ?: "proxy",
+                highProtectionNoIsolation = json.optBoolean("highProtectionNoIsolation", false),
+                // Raw text of the opaque Windows object; only a JSON object is
+                // preserved (a non-object "windows" value is ignored).
+                windowsJson = json.optJSONObject("windows")?.toString().orEmpty(),
             )
-            return fp.takeIf { it.isLocked || it.devicePresetId != "auto" || it.seed.isNotBlank() }
+            // A windows-only fingerprint (profile created on Windows, no Android
+            // identity yet) must survive too, or the next Android sync would
+            // erase the Windows identity from the cloud row.
+            return fp.takeIf {
+                it.isLocked || it.devicePresetId != "auto" || it.seed.isNotBlank() ||
+                    it.highProtectionNoIsolation || it.windowsJson.isNotBlank()
+            }
         }
     }
 }
@@ -116,6 +155,8 @@ internal data class BrowserIdentity(
         deviceLabel: String = "",
         networkType: String = "cellular",
         webrtcMode: String = "proxy",
+        highProtectionNoIsolation: Boolean = false,
+        windowsJson: String = "",
     ): ProfileFingerprint =
         ProfileFingerprint(
             version = VERSION,
@@ -132,6 +173,8 @@ internal data class BrowserIdentity(
             hardwareConcurrency = hardwareConcurrency,
             networkType = networkType,
             webrtcMode = webrtcMode,
+            highProtectionNoIsolation = highProtectionNoIsolation,
+            windowsJson = windowsJson,
         )
 
     companion object {
@@ -166,6 +209,66 @@ internal data class BrowserIdentity(
             DevicePreset("pixel-6", "Pixel 6 · Android 12", 12, "Pixel 6", "SQ3A.220705.003", "ARM", "Mali-G78", 412, 915, 2.625, 8),
         )
 
+        private val userAgentPattern =
+            Regex("""^Mozilla/5\.0 \(Android (\d+); Mobile; rv:(\d+)\.0\) Gecko/(\d+)\.0 Firefox/(\d+)\.0$""")
+
+        /**
+         * Reject fingerprint combinations no real device in the preset cohort could
+         * produce: UA Android/engine version, platform, GPU vendor/renderer pairing,
+         * screen size, device-pixel ratio, and core count must all come from one
+         * preset. A locked fingerprint from an older Gecko major is coherent (its
+         * UA version is normalized on load); claiming a newer engine than the
+         * pinned GeckoView is not.
+         */
+        fun validate(fingerprint: ProfileFingerprint): List<String> {
+            val issues = mutableListOf<String>()
+            if (!fingerprint.seed.matches(Regex("[0-9a-f]{64}"))) issues += "seed"
+            if (fingerprint.platform != "Linux armv8l") issues += "platform"
+            if (fingerprint.networkType.lowercase() !in setOf("cellular", "wifi", "auto")) issues += "networkType"
+            if (fingerprint.webrtcMode.lowercase() !in setOf("proxy", "disabled", "public")) issues += "webrtcMode"
+            val ua = userAgentPattern.matchEntire(fingerprint.userAgent)
+            if (ua == null) {
+                issues += "userAgent"
+                return issues
+            }
+            val android = ua.groupValues[1].toInt()
+            val rv = ua.groupValues[2].toInt()
+            if (ua.groupValues[3].toInt() != rv || ua.groupValues[4].toInt() != rv) issues += "userAgentVersion"
+            if (rv !in 100..GECKO_MAJOR) issues += "engineVersion"
+            val cohort = presets.filter { preset ->
+                preset.android == android &&
+                    preset.vendor == fingerprint.vendor &&
+                    preset.renderer == fingerprint.renderer &&
+                    preset.width == fingerprint.width &&
+                    preset.height == fingerprint.height &&
+                    preset.ratio == fingerprint.pixelRatio &&
+                    preset.cores == fingerprint.hardwareConcurrency
+            }
+            if (cohort.isEmpty()) issues += "deviceCohort"
+            if (fingerprint.devicePresetId != "auto" &&
+                cohort.none { it.id == fingerprint.devicePresetId }
+            ) issues += "devicePresetId"
+            if (fingerprint.width >= fingerprint.height) issues += "screenOrientation"
+            val physicalWidth = fingerprint.width * fingerprint.pixelRatio
+            val physicalHeight = fingerprint.height * fingerprint.pixelRatio
+            if (physicalWidth !in 700.0..1700.0 || physicalHeight !in 1200.0..3700.0) issues += "physicalScreen"
+            return issues
+        }
+
+        /** Re-stamp a locked UA with the pinned engine version; device cohort is untouched. */
+        fun normalizeUserAgentVersion(userAgent: String): String =
+            userAgent
+                .replace(Regex("""rv:\d+\.0"""), "rv:$GECKO_MAJOR.0")
+                .replace(Regex("""Gecko/\d+\.0"""), "Gecko/$GECKO_MAJOR.0")
+                .replace(Regex("""Firefox/\d+\.0"""), "Firefox/$GECKO_MAJOR.0")
+
+        /** Desktop-mode UA for the same engine; only used after an explicit user toggle. */
+        fun desktopUserAgent(identity: BrowserIdentity): String {
+            val rv = userAgentPattern.matchEntire(identity.userAgent)?.groupValues?.get(2)
+                ?: GECKO_MAJOR.toString()
+            return "Mozilla/5.0 (X11; Linux x86_64; rv:$rv.0) Gecko/20100101 Firefox/$rv.0"
+        }
+
         fun derive(profileId: String): BrowserIdentity {
             require(profileId.isNotBlank() && profileId.length <= 256)
             val seed = digest("kun/privacy/v1/$profileId")
@@ -182,9 +285,16 @@ internal data class BrowserIdentity(
         /** Resolve a profile's exact identity, preferring its cloud-locked fingerprint when present. */
         fun fromProfile(profileId: String, fingerprint: ProfileFingerprint?): BrowserIdentity {
             if (fingerprint != null && fingerprint.isLocked) {
+                // Fail closed rather than render an identity no real device could
+                // produce; the portal can regenerate a coherent fingerprint.
+                // In no-isolation mode the spoofed identity is never rendered
+                // (real phone values show), so incoherence must not block launch.
+                check(fingerprint.highProtectionNoIsolation || fingerprint.isCoherent) {
+                    "بصمة هذا الملف غير متسقة (${fingerprint.coherenceIssues.joinToString()}). أعد توليدها من إعدادات الملف قبل التصفح."
+                }
                 return BrowserIdentity(
                     seed = fingerprint.seed,
-                    userAgent = fingerprint.userAgent,
+                    userAgent = normalizeUserAgentVersion(fingerprint.userAgent),
                     vendor = fingerprint.vendor,
                     renderer = fingerprint.renderer,
                     width = fingerprint.width,
@@ -218,6 +328,8 @@ internal data class BrowserIdentity(
             randomizeSeed: Boolean = false,
             networkType: String = "cellular",
             webrtcMode: String = "proxy",
+            highProtectionNoIsolation: Boolean = false,
+            windowsJson: String = "",
         ): ProfileFingerprint {
             val seedSource = if (randomizeSeed) "kun/privacy/v2/$profileId/${UUID.randomUUID()}" else "kun/privacy/v1/$profileId"
             val seed = digest(seedSource)
@@ -238,7 +350,11 @@ internal data class BrowserIdentity(
                 hardwareConcurrency = preset.cores,
                 networkType = networkType,
                 webrtcMode = webrtcMode,
-            )
+                highProtectionNoIsolation = highProtectionNoIsolation,
+                windowsJson = windowsJson,
+            ).also { created ->
+                check(created.isCoherent) { "Generated fingerprint is incoherent: ${created.coherenceIssues}" }
+            }
         }
 
         fun labelFor(vendor: String, renderer: String): String =
@@ -257,7 +373,8 @@ internal data class BrowserIdentity(
                 val saved = Properties().apply { file.inputStream().use { load(it) } }
                 check(saved.getProperty("version") == VERSION.toString() &&
                     saved.getProperty("seed") == identity.seed &&
-                    saved.getProperty("userAgent") == identity.userAgent) {
+                    // An engine upgrade may re-stamp rv/Gecko/Firefox versions only.
+                    normalizeUserAgentVersion(saved.getProperty("userAgent").orEmpty()) == identity.userAgent) {
                     "تعذّر التحقق من هوية خصوصية الملف؛ لم يتم تغييرها."
                 }
             } else {

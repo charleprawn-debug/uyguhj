@@ -57,6 +57,61 @@ internal object BrowserPolicy {
             webAddress(uri) != null
     }
 
+    /**
+     * Safe display/storage name for a download. The server controls
+     * Content-Disposition and the URL, so path separators, control characters,
+     * leading dots, and oversized names must never reach the filesystem.
+     */
+    fun downloadFileName(url: String, contentDisposition: String?, mimeType: String?): String {
+        val fromHeader = contentDisposition?.let { header ->
+            Regex("""filename\*\s*=\s*UTF-8''([^;]+)""", RegexOption.IGNORE_CASE)
+                .find(header)?.groupValues?.get(1)?.let { runCatching {
+                    java.net.URLDecoder.decode(it.trim().trim('"'), "UTF-8")
+                }.getOrNull() }
+                ?: Regex("""filename\s*=\s*"?([^";]+)"?""", RegexOption.IGNORE_CASE)
+                    .find(header)?.groupValues?.get(1)
+        }
+        val fromUrl = runCatching {
+            URI(url).path?.substringAfterLast('/')?.takeIf(String::isNotBlank)?.let {
+                runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault(it)
+            }
+        }.getOrNull()
+        // A bare URL path segment without an extension (e.g. /get) is an
+        // endpoint name, not a file name; fall back to download + MIME ext.
+        val fromUrlName = fromUrl?.takeIf { '.' in it }
+        var name = sanitizeFileName(fromHeader ?: fromUrlName ?: "download")
+        if ('.' !in name) {
+            val extension = when (mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)) {
+                "application/pdf" -> "pdf"
+                "image/jpeg" -> "jpg"
+                "image/png" -> "png"
+                "image/gif" -> "gif"
+                "image/webp" -> "webp"
+                "audio/mpeg" -> "mp3"
+                "video/mp4" -> "mp4"
+                "application/zip" -> "zip"
+                "text/plain" -> "txt"
+                "text/html" -> "html"
+                else -> null
+            }
+            if (extension != null) name = "$name.$extension"
+        }
+        return name
+    }
+
+    fun sanitizeFileName(raw: String): String {
+        val cleaned = raw.substringAfterLast('/').substringAfterLast('\\')
+            .filter { !it.isISOControl() && it !in "<>:\"/\\|?*" }
+            .trim().trim('.').trim()
+        if (cleaned.isBlank()) return "download"
+        if (cleaned.length <= 120) return cleaned
+        val dot = cleaned.lastIndexOf('.')
+        val extensionLength = cleaned.length - dot
+        return if (dot > 0 && extensionLength in 2..11) {
+            cleaned.take(120 - extensionLength) + cleaned.substring(dot)
+        } else cleaned.take(120)
+    }
+
     private fun search(value: String, engine: String): String {
         val base = when (engine) {
             "duckduckgo" -> "https://duckduckgo.com/?q="

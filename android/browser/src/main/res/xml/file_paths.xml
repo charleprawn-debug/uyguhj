@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- App-specific downloads dir (API 26-28 fallback) shared read-only via FileProvider. -->
+    <external-files-path name="downloads" path="Download/" />
+</paths>

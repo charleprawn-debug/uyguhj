@@ -52,6 +52,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -976,7 +977,8 @@ private fun ProfileInfoPills(profile: BrowserProfile, fp: ProfileFingerprint) {
                 Text(syncText, style = MaterialTheme.typography.labelSmall, color = syncColor, maxLines = 1)
             }
         }
-        InfoPill(fp.deviceLabel.ifBlank { BrowserIdentity.labelFor(fp.vendor, fp.renderer) })
+        if (profile.highProtectionNoIsolation) InfoPill("حماية عالية بدون عزل")
+        else InfoPill(fp.deviceLabel.ifBlank { BrowserIdentity.labelFor(fp.vendor, fp.renderer) })
         InfoPill(if (profile.languageMode == "auto") BrowserEnvironment.proxyAcceptLanguages(profile.detectedCountryCode) else BrowserEnvironment.normalizeAcceptLanguages(profile.language) ?: "en-US")
         InfoPill(if (profile.proxyId == "direct") "UTC" else BrowserEnvironment.proxyTimeZone(profile.detectedTimeZone))
     }
@@ -1065,6 +1067,31 @@ private fun BrowserProfileEditor(
             }
             OutlinedTextField(value = notes, onValueChange = { notes = it.take(500) }, modifier = Modifier.fillMaxWidth(), label = { Text("ملاحظات (اختياري)") }, placeholder = { Text("مثال: البريد المرتبط أو ملاحظات الحساب") }, maxLines = 3, shape = RoundedCornerShape(14.dp))
 
+            SectionRule("حماية عالية بدون عزل")
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, Line),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("حماية عالية بدون عزل", color = Ink, fontWeight = FontWeight.Bold)
+                        Text(
+                            "تظهر قيم هاتفك الحقيقية فقط (الجهاز والأنوية والأبعاد والكانفس وWebGL) دون أي تعديل. وتبقى كل الحماية والاتصال كما تختارها في هذا الملف: البروكسي والمنطقة واللغة والتوقيت وWebRTC ونوع الشبكة (واي فاي أو 4G/5G) والموقع ومنع التسريب.",
+                            color = Muted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Switch(
+                        checked = fingerprint.highProtectionNoIsolation,
+                        onCheckedChange = { fingerprint = fingerprint.copy(highProtectionNoIsolation = it) },
+                    )
+                }
+            }
             SectionRule("بصمة الجهاز والمتصفح")
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
@@ -1072,21 +1099,26 @@ private fun BrowserProfileEditor(
                 border = BorderStroke(1.dp, Line),
             ) {
                 Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(fingerprint.deviceLabel.ifBlank { BrowserIdentity.labelFor(fingerprint.vendor, fingerprint.renderer) }, color = Ink, fontWeight = FontWeight.Bold)
-                    Text("WebGL: ${fingerprint.vendor} · ${fingerprint.renderer}", color = Muted, style = MaterialTheme.typography.bodySmall)
-                    Text("الشاشة: ${fingerprint.width}×${fingerprint.height} (${fingerprint.pixelRatio}x) · ${fingerprint.platform}", color = Muted, style = MaterialTheme.typography.bodySmall)
-                    Text("بذرة البصمة: ${fingerprint.seed.take(16)}…", color = Muted, style = MaterialTheme.typography.labelSmall)
+                    if (fingerprint.highProtectionNoIsolation) {
+                        Text("هاتفك الحقيقي", color = Ink, fontWeight = FontWeight.Bold)
+                        Text("لن تُستبدل بصمة الجهاز أو المتصفح؛ تظهر معلومات الهاتف كما هي.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Text(fingerprint.deviceLabel.ifBlank { BrowserIdentity.labelFor(fingerprint.vendor, fingerprint.renderer) }, color = Ink, fontWeight = FontWeight.Bold)
+                        Text("WebGL: ${fingerprint.vendor} · ${fingerprint.renderer}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                        Text("الشاشة: ${fingerprint.width}×${fingerprint.height} (${fingerprint.pixelRatio}x) · ${fingerprint.platform}", color = Muted, style = MaterialTheme.typography.bodySmall)
+                        Text("بذرة البصمة: ${fingerprint.seed.take(16)}…", color = Muted, style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
-            if (initial == null) {
+            if (initial == null && !fingerprint.highProtectionNoIsolation) {
                 ChoiceRow(
                     listOf("تلقائي" to "auto") + BrowserIdentity.presets.map { it.model to it.id },
                     fingerprint.devicePresetId,
                 ) { presetId ->
-                    fingerprint = BrowserIdentity.createFingerprint(profileId, presetId, randomizeSeed = false, networkType = fingerprint.normalizedNetworkType, webrtcMode = fingerprint.normalizedWebrtcMode)
+                    fingerprint = BrowserIdentity.createFingerprint(profileId, presetId, randomizeSeed = false, networkType = fingerprint.normalizedNetworkType, webrtcMode = fingerprint.normalizedWebrtcMode, highProtectionNoIsolation = fingerprint.highProtectionNoIsolation, windowsJson = fingerprint.windowsJson)
                 }
                 OutlinedButton(
-                    onClick = { fingerprint = BrowserIdentity.createFingerprint(profileId, fingerprint.devicePresetId, randomizeSeed = true, networkType = fingerprint.normalizedNetworkType, webrtcMode = fingerprint.normalizedWebrtcMode) },
+                    onClick = { fingerprint = BrowserIdentity.createFingerprint(profileId, fingerprint.devicePresetId, randomizeSeed = true, networkType = fingerprint.normalizedNetworkType, webrtcMode = fingerprint.normalizedWebrtcMode, highProtectionNoIsolation = fingerprint.highProtectionNoIsolation, windowsJson = fingerprint.windowsJson) },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(13.dp),
                 ) {
@@ -1094,9 +1126,11 @@ private fun BrowserProfileEditor(
                     Spacer(Modifier.width(6.dp))
                     Text("توليد بصمة جديدة ومستقلة")
                 }
-            } else {
+            } else if (initial != null && !fingerprint.highProtectionNoIsolation) {
                 Text("البصمة مقفلة لهذا الملف وتُزامَن كما هي على كل هاتف لمنع كشف تغيير الجهاز.", style = MaterialTheme.typography.bodySmall, color = Muted)
             }
+            // Network type is a connection choice, not device isolation: it
+            // stays visible and applied in no-isolation mode too.
             SectionRule("نوع اتصال الشبكة (navigator.connection)")
             ChoiceRow(
                 listOf("شريحة 4G/5G" to "cellular", "واي فاي (Wi-Fi)" to "wifi", "تلقائي" to "auto"),

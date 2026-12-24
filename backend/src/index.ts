@@ -24,7 +24,12 @@ export function createApp() {
   app.use(express.urlencoded({ extended: true, limit: '1mb' }));
   app.use('/admin', express.static('admin'));
   if (config.env !== 'test') app.use(morgan('combined', { skip: (req) => req.path === '/livez' }));
-  app.use('/api', rateLimit({ windowMs: config.rateLimit.windowMs, max: config.rateLimit.max, standardHeaders: true, legacyHeaders: false }));
+  // Authenticated browser sync is chatty by design (library uploads while
+  // browsing, per-profile state); it gets its own generous bucket so the
+  // general API limit cannot strangle sync, while auth stays strict.
+  app.use('/api/v1/me/browser-profiles', rateLimit({ windowMs: 60000, max: 600, standardHeaders: true, legacyHeaders: false }));
+  app.use('/api/v1/auth', rateLimit({ windowMs: 900000, max: 60, standardHeaders: true, legacyHeaders: false }));
+  app.use('/api', rateLimit({ windowMs: config.rateLimit.windowMs, max: Math.max(config.rateLimit.max, 1000), standardHeaders: true, legacyHeaders: false }));
   app.get('/livez', (_req, res) => res.json({ status: 'ok' }));
   app.get('/readyz', async (_req, res) => { const ready = await testSupabaseConnection(); return res.status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'not_ready' }); });
   app.get('/api/health', (_req, res) => res.json({ status: 'ok', version: '1.0.0', environment: config.env, timestamp: new Date().toISOString() }));
@@ -36,7 +41,17 @@ export function createApp() {
   app.use('/api/v1/payments', paymentRoutes);
   app.get('/admin', (_req, res) => res.sendFile('index.html', { root: 'admin' }));
   app.use((_req, res) => res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Endpoint not found' } }));
-  const errors: ErrorRequestHandler = (error, _req, res, _next) => res.status(500).json({ error: { code: 'INTERNAL_ERROR', message: config.env === 'development' ? error.message : 'Internal server error' } });
+  const errors: ErrorRequestHandler = (error, _req, res, _next) => {
+    const type = (error as any)?.type;
+    const status = Number((error as any)?.status || (error as any)?.statusCode || 0);
+    if (type === 'entity.too.large' || status === 413) {
+      return res.status(413).json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'حجم البيانات يتجاوز الحد المسموح.' } });
+    }
+    if (type === 'entity.parse.failed' || (error instanceof SyntaxError && status === 400)) {
+      return res.status(400).json({ error: { code: 'INVALID_JSON', message: 'بيانات الطلب غير صالحة.' } });
+    }
+    return res.status(500).json({ error: { code: 'INTERNAL_ERROR', message: config.env === 'development' ? error.message : 'Internal server error' } });
+  };
   app.use(errors);
   return app;
 }

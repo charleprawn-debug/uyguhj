@@ -64,4 +64,50 @@ class BrowserPolicyTest {
 
     @Test(expected = IllegalArgumentException::class)
     fun rejectsOversizedProfileIds() { BrowserPolicy.profileKey("x".repeat(257)) }
+
+    @Test fun downloadNamesPreferContentDispositionAndSanitizePaths() {
+        assertEquals(
+            "report.pdf",
+            BrowserPolicy.downloadFileName(
+                "https://example.com/download?id=1",
+                "attachment; filename=\"report.pdf\"",
+                "application/pdf",
+            ),
+        )
+        assertEquals(
+            "تقرير.pdf",
+            BrowserPolicy.downloadFileName(
+                "https://example.com/x",
+                "attachment; filename*=UTF-8''%D8%AA%D9%82%D8%B1%D9%8A%D8%B1.pdf",
+                "application/pdf",
+            ),
+        )
+        assertEquals(
+            "passwd",
+            BrowserPolicy.downloadFileName(
+                "https://example.com/../../etc/passwd",
+                "attachment; filename=\"../../etc/passwd\"",
+                null,
+            ),
+        )
+        assertEquals("download", BrowserPolicy.sanitizeFileName("..."))
+        assertEquals("ab.txt", BrowserPolicy.sanitizeFileName("a:b.txt"))
+        assertTrue(BrowserPolicy.sanitizeFileName("x".repeat(300) + ".pdf").length <= 120)
+        assertTrue(BrowserPolicy.sanitizeFileName("x".repeat(300) + ".pdf").endsWith(".pdf"))
+    }
+
+    @Test fun downloadNamesFallBackToUrlAndMimeExtension() {
+        assertEquals(
+            "photo.jpg",
+            BrowserPolicy.downloadFileName("https://cdn.example.com/photo.jpg?token=secret", null, "image/jpeg"),
+        )
+        assertEquals(
+            "download.pdf",
+            BrowserPolicy.downloadFileName("https://example.com/get", null, "application/pdf"),
+        )
+        assertEquals(
+            "download",
+            BrowserPolicy.downloadFileName("https://example.com/", null, "application/octet-stream"),
+        )
+    }
 }

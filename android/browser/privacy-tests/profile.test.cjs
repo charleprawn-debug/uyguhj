@@ -87,17 +87,54 @@ function realm(override = {}) {
     }
   }
   class CanvasRenderingContext2D {
+    constructor(canvas) { this.canvas = canvas || null; }
+    getImageData(_sx, _sy, sw, sh) {
+      if (this.canvas && this.canvas._pixels && sw === this.canvas.width && sh === this.canvas.height) {
+        return { width: sw, height: sh, data: new Uint8ClampedArray(this.canvas._pixels) };
+      }
+      const data = new Uint8ClampedArray(sw * sh * 4).fill(128);
+      return { width: sw, height: sh, data };
+    }
+    putImageData(imageData) {
+      if (this.canvas) this.canvas._pixels = new Uint8ClampedArray(imageData.data);
+    }
+    drawImage(source) {
+      if (this.canvas && source && source._pixels) {
+        this.canvas._pixels = new Uint8ClampedArray(source._pixels);
+      }
+    }
+  }
+  class HTMLCanvasElement {
+    constructor() {
+      this.width = 16; this.height = 16;
+      this._pixels = new Uint8ClampedArray(16 * 16 * 4).fill(128);
+    }
+    getContext() { return new CanvasRenderingContext2D(this); }
+    _encode() {
+      const px = this._pixels || new Uint8ClampedArray(this.width * this.height * 4).fill(128);
+      return Buffer.from(px).toString("base64");
+    }
+    toDataURL(type) {
+      if (!(this instanceof HTMLCanvasElement)) throw new TypeError("Illegal invocation");
+      return "data:" + (type || "image/png") + ";base64," + this._encode();
+    }
+    toBlob(cb) {
+      if (!(this instanceof HTMLCanvasElement)) throw new TypeError("Illegal invocation");
+      cb({ bytes: this._encode() });
+    }
+  }
+  class AudioBuffer {
+    getChannelData() { return this.samples; }
+    copyFromChannel(destination, _channel, start = 0) {
+      destination.set(this.samples.subarray(start, start + destination.length));
+    }
+  }
+  class OffscreenCanvasRenderingContext2D {
     getImageData(_sx, _sy, sw, sh) {
       const data = new Uint8ClampedArray(sw * sh * 4).fill(128);
       return { width: sw, height: sh, data };
     }
   }
-  class HTMLCanvasElement {
-    constructor() { this.width = 16; this.height = 16; }
-    toDataURL() { return "data:image/png;base64,native"; }
-    toBlob(cb) { cb("blob"); }
-  }
-  class AudioBuffer { getChannelData() { return this.samples; } copyFromChannel() {} }
   class BaseAudioContext { createOscillator() { return { detune: { value: 0 } }; } }
   class Geolocation { getCurrentPosition() {} watchPosition() {} clearWatch() {} }
   class RTCIceCandidate {
@@ -130,10 +167,11 @@ function realm(override = {}) {
   const page = {
     Navigator, Screen, NetworkInformation, navigator: navInstance,
     WebGLRenderingContext: WebGL, WebGL2RenderingContext: WebGL,
-    CanvasRenderingContext2D, HTMLCanvasElement,
+    CanvasRenderingContext2D, HTMLCanvasElement, OffscreenCanvasRenderingContext2D,
     AudioBuffer, BaseAudioContext, Element, DOMRect, MediaDevices,
     Geolocation, RTCPeerConnection, RTCIceCandidate, RTCPeerConnectionIceEvent, RTCSessionDescription,
     Object, Array, Promise: XrayPromise, TypeError, devicePixelRatio: 2.75,
+    document: { createElement: () => new HTMLCanvasElement() },
   };
   const originals = {
     nav: Object.getOwnPropertyDescriptor(Navigator.prototype, "userAgent").get,
@@ -144,7 +182,13 @@ function realm(override = {}) {
     oscillator: BaseAudioContext.prototype.createOscillator,
   };
   vm.runInNewContext(script, {
-    window: { wrappedJSObject: page },
+    window: {
+      wrappedJSObject: page,
+      document: page.document,
+      HTMLCanvasElement, CanvasRenderingContext2D, OffscreenCanvasRenderingContext2D,
+      WebGLRenderingContext: WebGL, WebGL2RenderingContext: WebGL,
+      AudioBuffer, RTCPeerConnection, Geolocation,
+    },
     kunProfileEnvironment: { ...config, ...override },
     exportFunction: (fn, scope, opts) => {
       exportedFns.add(fn);
@@ -224,12 +268,109 @@ test("navigator.connection.type reports cellular for 4G/5G proxies, throws on in
   assert.equal(autoPage.navigator.connection.type, "wifi");
 });
 
-test("hardwareConcurrency matches device preset and rejects invalid receiver", () => {
+test("no-isolation env: chosen network type applies while device noise stays off", () => {
+  // Shape BrowserActivity sends for highProtectionNoIsolation profiles:
+  // zero noise seeds, but the user's chosen networkType + networkSeed.
+  const { page } = realm({
+    canvasNoiseSeed: 0, webglNoiseSeed: 0, audioNoiseSeed: 0,
+    networkType: "cellular", networkSeed: 987654,
+  });
+  assert.equal(page.navigator.connection.type, "cellular");
+  assert.equal(page.navigator.connection.effectiveType, "4g");
+  assert.ok(page.navigator.connection.downlink >= 18);
+  const { page: wifiPage } = realm({
+    canvasNoiseSeed: 0, webglNoiseSeed: 0, audioNoiseSeed: 0,
+    networkType: "wifi", networkSeed: 987654,
+  });
+  assert.equal(wifiPage.navigator.connection.type, "wifi");
+  // Env generation must not force auto in no-isolation mode, and the editor
+  // must keep the network chooser visible in that mode.
+  assert.equal(activity.includes('if (noIsolation) "auto"'), false);
+  const portal = fs.readFileSync(
+    path.join(root, "src/main/java/com/proxyplatform/browser/BrowserPortal.kt"), "utf8");
+  assert.equal(portal.includes("if (!fingerprint.highProtectionNoIsolation) {\n            SectionRule(\"نوع اتصال الشبكة"), false);
+});
+
+test("hardwareConcurrency stays native in JS and is capped by Gecko pref so workers match", () => {
   const { page } = realm({ hardwareConcurrency: 9 });
-  assert.equal(new page.Navigator().hardwareConcurrency, 9);
-  const desc = Object.getOwnPropertyDescriptor(page.Navigator.prototype, "hardwareConcurrency");
-  assert.equal(desc.get.name, "get hardwareConcurrency");
-  assert.throws(() => desc.get.call({}), TypeError);
+  // No JS getter override: the realm value is untouched even if a stale config
+  // still carries the field; dom.maxHardwareConcurrency does the capping.
+  assert.equal(new page.Navigator().hardwareConcurrency, 4);
+  assert.ok(activity.includes("dom.maxHardwareConcurrency:"));
+  assert.equal(script.includes("\"hardwareConcurrency\""), false);
+  assert.equal(activity.includes('.put("hardwareConcurrency"'), false);
+  assert.equal(activity.includes('.put("gpuVendor"'), false);
+  assert.equal(activity.includes('.put("rectNoiseSeed"'), false);
+  assert.equal(activity.includes('.put("mediaDeviceSeed"'), false);
+});
+
+test("audio copyFromChannel matches getChannelData noise and cannot reveal a clean copy", () => {
+  const { page } = realm({ audioNoiseSeed: 12345 });
+  const make = () => {
+    const buf = new page.AudioBuffer();
+    buf.samples = new Float32Array(256).fill(0.5);
+    return buf;
+  };
+  const viaCopy = new Float32Array(256);
+  make().copyFromChannel(viaCopy, 0);
+  const viaGet = Array.from(make().getChannelData(0));
+  assert.deepEqual(Array.from(viaCopy), viaGet);
+  assert.ok(viaGet.some(v => v !== 0.5), "noise must actually be applied");
+  // Copying after getChannelData must not double-apply the delta.
+  const buf = make();
+  buf.getChannelData(0);
+  const after = new Float32Array(256);
+  buf.copyFromChannel(after, 0);
+  assert.deepEqual(Array.from(after), viaGet);
+});
+
+test("canvas toDataURL/toBlob return natural PNG data with stable per-profile noise (BrowserLeaks shape)", () => {
+  const make = (seed) => {
+    const { page } = realm({ canvasNoiseSeed: seed });
+    const canvas = page.document.createElement("canvas");
+    canvas.width = 220; canvas.height = 30;
+    canvas._pixels = new Uint8ClampedArray(220 * 30 * 4).fill(128);
+    return { page, canvas };
+  };
+  const a = make(111111);
+  const b = make(999999);
+  const urlA1 = a.canvas.toDataURL("image/png");
+  const urlA2 = a.canvas.toDataURL("image/png");
+  const urlB = b.canvas.toDataURL("image/png");
+  // BrowserLeaks marks Canvas toDataURL False unless this prefix is returned.
+  assert.ok(urlA1.startsWith("data:image/png"), urlA1.slice(0, 32));
+  assert.equal(urlA1, urlA2, "repeated extraction must be stable within a profile");
+  assert.notEqual(urlA1, urlB, "different profiles must produce different signatures");
+  const raw = "data:image/png;base64," + Buffer.from(new Uint8ClampedArray(220 * 30 * 4).fill(128)).toString("base64");
+  assert.notEqual(urlA1, raw, "signature must not be the raw device canvas");
+  // toBlob agrees with toDataURL, and getImageData carries the same noise.
+  let blobBytes = null;
+  a.canvas.toBlob((blob) => { blobBytes = blob.bytes; });
+  assert.equal("data:image/png;base64," + blobBytes, urlA1);
+  const viaPixels = Buffer.from(a.canvas.getContext("2d").getImageData(0, 0, 220, 30).data).toString("base64");
+  assert.equal("data:image/png;base64," + viaPixels, urlA1);
+  // Invalid receiver still throws the native-style TypeError.
+  assert.throws(() => a.page.HTMLCanvasElement.prototype.toDataURL.call({}), TypeError);
+  // Native appearance: name/arity preserved, no page-realm .apply from content script.
+  assert.equal(a.page.HTMLCanvasElement.prototype.toDataURL.name, "toDataURL");
+  assert.equal(a.page.HTMLCanvasElement.prototype.toDataURL.length, 0);
+  assert.equal(script.includes(".apply(this"), false);
+  assert.equal(script.includes("page.document.createElement"), false);
+  assert.ok(script.includes("Reflect.apply(origToDataURL"));
+});
+
+test("offscreen canvas readback shares canvas noise", () => {
+  const { page } = realm({ canvasNoiseSeed: 111111 });
+  const off = Array.from(new page.OffscreenCanvasRenderingContext2D().getImageData(0, 0, 16, 16).data);
+  const on = Array.from(new page.CanvasRenderingContext2D().getImageData(0, 0, 16, 16).data);
+  assert.deepEqual(off, on);
+  assert.ok(off.some(v => v !== 128));
+});
+
+test("unresolved auto geolocation denies instead of exposing the real position", async () => {
+  const { page } = realm({ locationEnabled: true, locationMode: "auto" });
+  const error = await new Promise(resolve => new page.Geolocation().getCurrentPosition(() => {}, resolve));
+  assert.equal(error.code, 1);
 });
 
 test("AudioBuffer noise is deterministic per profile, distinct across profiles, and skips silent buffers", () => {
@@ -268,6 +409,7 @@ test("webrtcPublicIp surfaces verified proxy srflx candidate immediately before 
   assert.ok(received.candidate.includes("typ srflx"));
   assert.ok(received.candidate.includes("ufrag abcd"));
   assert.ok(pc.localDescription.sdp.includes("198.51.100.77"));
+  assert.equal(page.RTCPeerConnection.prototype.setLocalDescription.length, 0);
 });
 
 test("does not fabricate WebRTC, UA client hints or dynamic script elements", () => {
@@ -285,6 +427,12 @@ test("native Gecko runtime disables global FPP (no Mali-G51 Worker leak or Resis
   assert.ok(activity.includes("privacy.fingerprintingProtection: false"));
   assert.ok(activity.includes("privacy.baselineFingerprintingProtection: false"));
   assert.ok(activity.includes("privacy.resistFingerprinting: false"));
+  assert.ok(activity.includes("setFingerprintingProtectionOverrides(CANVAS_EXTRACTION_OVERRIDES)"));
+  assert.ok(activity.includes("setBaselineFingerprintingProtectionOverrides(CANVAS_EXTRACTION_OVERRIDES)"));
+  assert.ok(activity.includes("privacy.fingerprintingProtection.overrides:"));
+  assert.ok(activity.includes("privacy.baselineFingerprintingProtection.overrides:"));
+  assert.ok(activity.includes("-CanvasImageExtractionPrompt"));
+  assert.ok(activity.includes("-CanvasExtractionBeforeUserInputIsBlocked"));
   assert.equal(activity.includes(".userAgentOverride("), false);
   assert.ok(activity.includes("general.useragent.override:"));
   assert.ok(activity.includes("general.appversion.override:"));

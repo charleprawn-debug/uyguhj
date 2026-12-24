@@ -14,7 +14,11 @@ export const config = {
   apiVersion: process.env.API_VERSION ?? 'v1',
   supabase: { url: process.env.SUPABASE_URL ?? '', anonKey: process.env.SUPABASE_ANON_KEY ?? '', serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY ?? '' },
   auth: { jwtSecret: process.env.JWT_SECRET ?? '', jwtRefreshSecret: process.env.JWT_REFRESH_SECRET ?? process.env.JWT_SECRET ?? '' },
-  encryption: { key: process.env.ENCRYPTION_KEY ?? '', algorithm: process.env.ENCRYPTION_ALGORITHM ?? 'aes-256-cbc' },
+  // Default to AEAD (aes-256-gcm) for new server-side ciphertext. Legacy
+  // aes-256-cbc blobs stay decryptable: decrypt() infers the algorithm from
+  // the stored blob. A non-AEAD ENCRYPTION_ALGORITHM logs a loud warning at
+  // startup (see utils/encryption.ts) but is honored for back-compat.
+  encryption: { key: process.env.ENCRYPTION_KEY ?? '', algorithm: (process.env.ENCRYPTION_ALGORITHM ?? 'aes-256-gcm').trim().toLowerCase() },
   logging: { level: process.env.LOG_LEVEL ?? 'info' },
   ezProxy: { baseUrl: process.env.EZ_PROXY_API_BASE_URL ?? 'https://api.ez-proxy.net/v1', token: process.env.EZ_PROXY_API_TOKEN ?? '', timeoutMs: number('EZ_PROXY_TIMEOUT_MS', 20000) },
   proxyCheap: { baseUrl: process.env.PROXY_CHEAP_API_BASE_URL ?? 'https://api.proxy-cheap.com/v2', apiKey: process.env.PROXY_CHEAP_API_KEY ?? '', apiSecret: process.env.PROXY_CHEAP_API_SECRET ?? '', timeoutMs: number('PROXY_CHEAP_TIMEOUT_MS', 20000) },

@@ -71,6 +71,13 @@ node_modules/
 *.tar.gz
 
 # Secrets & Keys
+
+# Release signing material (never commit; supplied via CI secrets / local env)
+*.keystore
+keystore.properties
+signing.properties
+android/keystores/
+release-keystore*
 .env
 .env.production
 .env.development
