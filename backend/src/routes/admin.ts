@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { supabaseAdmin } from '../utils/supabase';
+import config from '../config';
+import { getPlatformSetting, savePlatformSetting } from '../services/platformSettings';
 
 const router = Router();
 router.use(requireAuth, requireRole('admin'));
@@ -91,7 +93,7 @@ router.get('/plans', async (_req, res) => {
 });
 
 router.get('/subscription-plans', async (_req, res) => {
-  const { data, error } = await supabaseAdmin.from('subscription_plans').select('id,name,description,price,currency,duration_days,is_active,is_featured,sort_order,feature_flags,created_at,updated_at').order('sort_order', { ascending: true }).order('created_at', { ascending: false });
+  const { data, error } = await supabaseAdmin.from('subscription_plans').select('id,name,description,price,currency,duration_days,profile_limit,is_active,is_featured,sort_order,feature_flags,created_at,updated_at').order('sort_order', { ascending: true }).order('created_at', { ascending: false });
   if (error) return res.status(500).json({ error: { code: 'SUBSCRIPTION_PLANS_UNAVAILABLE', message: 'Could not load subscription plans' } });
   return res.json({ data: data ?? [] });
 });
@@ -99,8 +101,10 @@ router.get('/subscription-plans', async (_req, res) => {
 router.post('/subscription-plans', async (req, res) => {
   const body = req.body ?? {};
   if (typeof body.name !== 'string' || !body.name.trim()) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Subscription plan name is required' } });
+  const profileLimit = Number(body.profileLimit ?? 1);
+  if (!Number.isInteger(profileLimit) || profileLimit < 1 || profileLimit > 10000) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Profile limit must be between 1 and 10000' } });
   const flags = Object.fromEntries(featureKeys.map((key) => [key, body.featureFlags?.[key] === true]));
-  const payload = { name: body.name.trim(), description: typeof body.description === 'string' ? body.description.trim() : '', price: Math.max(0, Number(body.price || 0)), currency: body.currency || 'USD', duration_days: Math.max(1, Number(body.durationDays || 30)), feature_flags: flags, is_active: body.isActive !== false, is_featured: body.isFeatured === true, sort_order: Number(body.sortOrder || 0) };
+  const payload = { name: body.name.trim(), description: typeof body.description === 'string' ? body.description.trim() : '', price: Math.max(0, Number(body.price || 0)), currency: body.currency || 'USD', duration_days: Math.max(1, Number(body.durationDays || 30)), profile_limit: profileLimit, feature_flags: flags, is_active: body.isActive !== false, is_featured: body.isFeatured === true, sort_order: Number(body.sortOrder || 0) };
   const { data, error } = await supabaseAdmin.from('subscription_plans').insert(payload).select('*').single();
   if (error) return res.status(400).json({ error: { code: 'SUBSCRIPTION_PLAN_CREATE_FAILED', message: error.message } });
   return res.status(201).json({ data });
@@ -115,6 +119,10 @@ router.patch('/subscription-plans/:id', async (req, res) => {
   if (typeof body.currency === 'string' && /^[A-Za-z]{3}$/.test(body.currency)) patch.currency = body.currency.toUpperCase();
   if (body.durationDays !== undefined && Number.isInteger(Number(body.durationDays)) && Number(body.durationDays) > 0) patch.duration_days = Number(body.durationDays);
   if (body.featureFlags && typeof body.featureFlags === 'object') patch.feature_flags = Object.fromEntries(featureKeys.map((key) => [key, body.featureFlags[key] === true]));
+  if (body.profileLimit !== undefined) {
+    if (!Number.isInteger(Number(body.profileLimit)) || Number(body.profileLimit) < 1 || Number(body.profileLimit) > 10000) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Profile limit must be between 1 and 10000' } });
+    patch.profile_limit = Number(body.profileLimit);
+  }
   if (typeof body.isActive === 'boolean') patch.is_active = body.isActive;
   if (typeof body.isFeatured === 'boolean') patch.is_featured = body.isFeatured;
   if (body.sortOrder !== undefined && Number.isInteger(Number(body.sortOrder))) patch.sort_order = Number(body.sortOrder);
@@ -157,17 +165,69 @@ router.get('/top-up-methods', async (_req, res) => {
 
 router.patch('/top-up-methods/:code', async (req, res) => {
   const body = req.body ?? {};
+  if (body.isEnabled === true && req.params.code !== 'usdt_bep20') return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'تتوفر طريقة USDT BEP20 فقط.' } });
+  if (body.isEnabled === true) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'فعّل الشحن بعد إعداد المتغيرات من صفحة المتغيرات.' } });
   const patch: Record<string, unknown> = {};
   if (typeof body.address === 'string') patch.address = body.address.trim().slice(0, 500);
   if (typeof body.instructions === 'string') patch.instructions = body.instructions.trim().slice(0, 2000);
   if (body.minAmount !== undefined) { const value = Number(body.minAmount); if (!Number.isFinite(value) || value < 0) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid minimum amount' } }); patch.min_amount = value; }
   if (body.exchangeRate !== undefined) { const value = Number(body.exchangeRate); if (!Number.isFinite(value) || value <= 0) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid exchange rate' } }); patch.exchange_rate = value; }
-  if (typeof body.isEnabled === 'boolean') patch.is_enabled = body.isEnabled;
+  if (typeof body.isEnabled === 'boolean') patch.is_enabled = false;
   if (body.sortOrder !== undefined) { const value = Number(body.sortOrder); if (!Number.isInteger(value)) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid sort order' } }); patch.sort_order = value; }
   if (!Object.keys(patch).length) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'No editable fields supplied' } });
   const { data, error } = await supabaseAdmin.from('wallet_topup_methods').update({ ...patch, updated_by: req.user!.id, updated_at: new Date().toISOString() }).eq('code', req.params.code).select('*').single();
   if (error) return res.status(400).json({ error: { code: 'TOPUP_METHOD_UPDATE_FAILED', message: error.message } });
   return res.json({ data });
+});
+
+router.get('/variables', async (_req, res) => {
+  const [apiBaseUrl, apiKey, { data: method }] = await Promise.all([
+    getPlatformSetting('syria_api_base_url'),
+    getPlatformSetting('syria_api_key'),
+    supabaseAdmin.from('wallet_topup_methods').select('address,is_enabled').eq('code', 'usdt_bep20').maybeSingle(),
+  ]);
+  return res.json({ data: {
+    syriaApiBaseUrl: apiBaseUrl || config.payments.syria.baseUrl || 'https://apisyria.com/api/v1',
+    syriaApiKeyConfigured: Boolean(apiKey || config.payments.syria.token),
+    usdtBep20Address: method?.address || '',
+    usdtBep20Enabled: method?.is_enabled === true,
+  } });
+});
+
+router.put('/variables', async (req, res) => {
+  const body = req.body ?? {};
+  const apiBaseUrl = typeof body.syriaApiBaseUrl === 'string' ? body.syriaApiBaseUrl.trim().replace(/\/$/, '') : undefined;
+  const apiKey = typeof body.syriaApiKey === 'string' ? body.syriaApiKey.trim() : undefined;
+  const address = typeof body.usdtBep20Address === 'string' ? body.usdtBep20Address.trim() : undefined;
+  const enabled = typeof body.usdtBep20Enabled === 'boolean' ? body.usdtBep20Enabled : undefined;
+  let activationAddress = address;
+  if (apiBaseUrl !== undefined) {
+    let url: URL;
+    try { url = new URL(apiBaseUrl); } catch { return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'رابط API Syria غير صالح.' } }); }
+    if (url.protocol !== 'https:' || url.hostname !== 'apisyria.com' || url.username || url.password) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'يجب استخدام رابط HTTPS الرسمي على apisyria.com.' } });
+  }
+  if (apiKey !== undefined && apiKey.length > 500) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'مفتاح API طويل جدًا.' } });
+  if (address !== undefined && address !== '' && !/^0x[a-fA-F0-9]{40}$/.test(address)) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'عنوان BEP20 يجب أن يكون عنوانًا صالحًا يبدأ بـ 0x.' } });
+  if (enabled === true) {
+    const savedKey = await getPlatformSetting('syria_api_key');
+    const configuredKey = (apiKey || savedKey || config.payments.syria.token || '').trim();
+    const { data: currentMethod } = await supabaseAdmin.from('wallet_topup_methods').select('address').eq('code', 'usdt_bep20').maybeSingle();
+    const configuredAddress = address ?? currentMethod?.address ?? '';
+    if (!configuredKey || !/^0x[a-fA-F0-9]{40}$/.test(configuredAddress)) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'أدخل مفتاح API Syria وعنوان BEP20 صالحًا قبل التفعيل.' } });
+    activationAddress = configuredAddress;
+  }
+  if (apiBaseUrl !== undefined) await savePlatformSetting('syria_api_base_url', apiBaseUrl, false, req.user!.id);
+  if (apiKey !== undefined && apiKey !== '') await savePlatformSetting('syria_api_key', apiKey, true, req.user!.id);
+  if (address !== undefined || enabled !== undefined) {
+    const { error } = await supabaseAdmin.from('wallet_topup_methods').update({
+      ...(address !== undefined ? { address } : {}),
+      ...(enabled !== undefined ? { is_enabled: enabled && Boolean(activationAddress ?? '') } : {}),
+      updated_by: req.user!.id,
+      updated_at: new Date().toISOString(),
+    }).eq('code', 'usdt_bep20');
+    if (error) return res.status(400).json({ error: { code: 'VARIABLES_SAVE_FAILED', message: 'تعذر حفظ عنوان الشحن. طبّق ترحيل قاعدة البيانات أولًا.' } });
+  }
+  return res.json({ data: { saved: true } });
 });
 
 router.get('/top-up-requests', async (req, res) => {
@@ -187,6 +247,10 @@ router.post('/top-up-requests/:id/review', async (req, res) => {
   const decision = String(req.body?.decision ?? '').toLowerCase();
   if (!['approve', 'reject'].includes(decision)) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Decision must be approve or reject' } });
   const adminNote = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 1000) : null;
+  if (decision === 'approve') {
+    const { data: request } = await supabaseAdmin.from('wallet_topup_requests').select('method_code').eq('id', req.params.id).maybeSingle();
+    if (request?.method_code === 'usdt_bep20') return res.status(409).json({ error: { code: 'API_VERIFICATION_REQUIRED', message: 'لا يمكن اعتماد شحن USDT يدويًا؛ يجب التحقق من العملية عبر API Syria.' } });
+  }
   if (decision === 'reject') {
     const { data, error } = await supabaseAdmin.from('wallet_topup_requests').update({ status: 'rejected', reviewed_by: req.user!.id, reviewed_at: new Date().toISOString(), admin_note: adminNote, updated_at: new Date().toISOString() }).eq('id', req.params.id).eq('status', 'pending').select('*').single();
     if (error) return res.status(409).json({ error: { code: 'TOPUP_REVIEW_FAILED', message: error.message } });

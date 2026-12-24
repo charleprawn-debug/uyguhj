@@ -413,6 +413,9 @@ router.put('/:profileId', async (req, res) => {
     .single();
 
   if (error || !saved) {
+    const detail = String(error?.message ?? '');
+    if (detail.includes('ACTIVE_SUBSCRIPTION_REQUIRED')) return res.status(403).json({ error: { code: 'ACTIVE_SUBSCRIPTION_REQUIRED', message: 'اشترك بإحدى الباقات قبل إنشاء ملف متصفح.' } });
+    if (detail.includes('PROFILE_LIMIT_REACHED')) return res.status(409).json({ error: { code: 'PROFILE_LIMIT_REACHED', message: 'وصلت إلى الحد الأقصى لعدد الملفات في باقتك.' } });
     return res.status(500).json({ error: { code: 'BROWSER_PROFILE_SAVE_FAILED', message: 'تعذر حفظ ملف المتصفح في السحابة.' } });
   }
 

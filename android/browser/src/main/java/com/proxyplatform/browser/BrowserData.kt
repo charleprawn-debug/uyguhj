@@ -31,6 +31,25 @@ internal data class AccountProxy(
     val status: String,
 )
 
+internal data class SubscriptionPackage(
+    val id: String,
+    val name: String,
+    val description: String,
+    val price: String,
+    val currency: String,
+    val durationDays: Int,
+    val profileLimit: Int,
+    val featured: Boolean,
+)
+
+internal data class SubscriptionOverview(
+    val plans: List<SubscriptionPackage>,
+    val activePlan: SubscriptionPackage?,
+    val expiresAt: String,
+    val profileCount: Int,
+    val walletBalance: String,
+)
+
 internal data class BrowserProfile(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -354,6 +373,43 @@ internal class BrowserApi(context: Context) {
     }
 
     fun signOut() { prefs.edit().clear().apply() }
+
+    fun loadWallet(): JSONObject = request("/me/wallet")
+
+    fun createWalletTopup(amount: String): JSONObject = request(
+        "/me/wallet/top-up/requests", "POST",
+        JSONObject().put("methodCode", "usdt_bep20").put("amount", amount.toDouble()),
+    )
+
+    fun verifyWalletTopup(requestId: String, txid: String): JSONObject = request(
+        "/me/wallet/top-up/requests/${encodeSegment(requestId)}/verify", "POST",
+        JSONObject().put("transactionReference", txid.trim()),
+    )
+
+    fun loadSubscriptionOverview(): SubscriptionOverview {
+        val data = request("/me/subscription-overview").getJSONObject("data")
+        fun decodePlan(row: JSONObject?): SubscriptionPackage? = row?.let {
+            SubscriptionPackage(
+                id = it.optString("id"), name = it.optString("name"),
+                description = it.optString("description"), price = it.optString("price", "0"),
+                currency = it.optString("currency", "USD"), durationDays = it.optInt("duration_days", 30),
+                profileLimit = it.optInt("profile_limit", 1), featured = it.optBoolean("is_featured"),
+            )
+        }
+        val rows = data.optJSONArray("plans") ?: JSONArray()
+        val plans = (0 until rows.length()).mapNotNull { decodePlan(rows.optJSONObject(it)) }
+        return SubscriptionOverview(
+            plans = plans,
+            activePlan = decodePlan(data.optJSONObject("activePlan")),
+            expiresAt = data.optString("activeSubscriptionExpiresAt"),
+            profileCount = data.optInt("profileCount", 0),
+            walletBalance = data.optString("walletBalance", "0"),
+        )
+    }
+
+    fun purchaseSubscriptionPackage(planId: String): JSONObject = request(
+        "/me/subscription-plans/${encodeSegment(planId)}/activate", "POST", JSONObject(),
+    )
 
     private fun encodeSegment(value: String): String =
         java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")

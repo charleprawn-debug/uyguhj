@@ -87,7 +87,7 @@ private val Primary: Color @Composable get() = MaterialTheme.colorScheme.primary
 private val Secondary: Color @Composable get() = MaterialTheme.colorScheme.secondary
 private val Line: Color @Composable get() = MaterialTheme.colorScheme.outlineVariant
 
-private enum class PortalPage { AUTH, HOME, EDIT }
+private enum class PortalPage { AUTH, HOME, EDIT, ACCOUNT, WALLET, PACKAGES }
 
 class BrowserHomeActivity : ComponentActivity() {
     private var profileCleanupResult: ((Boolean) -> Unit)? = null
@@ -227,6 +227,8 @@ private fun BrowserPortalApp(
     var details by remember { mutableStateOf<BrowserProfile?>(null) }
     var deleteTarget by remember { mutableStateOf<BrowserProfile?>(null) }
     var logoutConfirmation by remember { mutableStateOf(false) }
+    var subscriptionOverview by remember { mutableStateOf<SubscriptionOverview?>(null) }
+    var subscriptionLoading by remember { mutableStateOf(false) }
 
     fun replaceProfilesUi(items: List<BrowserProfile>) {
         profiles.clear()
@@ -270,6 +272,12 @@ private fun BrowserPortalApp(
                 notice = "تعذر تحميل بروكسيات الحساب الآن؛ تستطيع إضافة بروكسي يدويًا."
             }
             proxiesLoading = false
+            subscriptionLoading = true
+            val subscriptionResult = runCatching { withContext(Dispatchers.IO) { api.loadSubscriptionOverview() } }
+            if (!api.isSignedIn || api.email != owner) return@launch
+            subscriptionResult.onSuccess { subscriptionOverview = it }
+                .onFailure { if (notice == null) notice = "تعذر تحديث الباقات وحدّ الملفات المسموح به." }
+            subscriptionLoading = false
         }
     }
 
@@ -476,9 +484,21 @@ private fun BrowserPortalApp(
                 profiles = profiles,
                 loadingProxies = proxiesLoading,
                 cloudSyncing = cloudSyncing,
+                activePlanName = subscriptionOverview?.activePlan?.name,
+                profileLimit = subscriptionOverview?.activePlan?.profileLimit ?: 0,
+                subscriptionLoading = subscriptionLoading,
+                onPackages = { page = PortalPage.PACKAGES },
                 syncingProfileId = syncingProfileId,
                 notice = notice,
-                onCreate = { error = null; editing = null; showEditor = true; page = PortalPage.EDIT },
+                onCreate = {
+                    val plan = subscriptionOverview?.activePlan
+                    when {
+                        subscriptionLoading -> notice = "جارٍ تحديث بيانات باقتك. حاول مجددًا بعد لحظات."
+                        plan == null -> page = PortalPage.PACKAGES
+                        profiles.size >= plan.profileLimit -> { notice = "وصلت إلى حد ${plan.profileLimit} ملف في باقتك الحالية."; page = PortalPage.PACKAGES }
+                        else -> { error = null; editing = null; showEditor = true; page = PortalPage.EDIT }
+                    }
+                },
                 onDetails = { details = it },
                 onEdit = { error = null; editing = it; showEditor = true; page = PortalPage.EDIT },
                 onDelete = { deleteTarget = it },
@@ -487,6 +507,18 @@ private fun BrowserPortalApp(
                 onSyncAll = { syncAllNow() },
                 onLogout = { logoutConfirmation = true },
                 onReloadProxies = { loadAccountData() },
+                onOpenAccount = { page = PortalPage.ACCOUNT },
+            )
+            PortalPage.ACCOUNT -> AccountScreen(
+                email = api.email, onBack = { page = PortalPage.HOME },
+                onWallet = { page = PortalPage.WALLET }, onLogout = { logoutConfirmation = true },
+            )
+            PortalPage.WALLET -> WalletScreen(api = api, onBack = { page = PortalPage.ACCOUNT })
+            PortalPage.PACKAGES -> SubscriptionPackagesScreen(
+                api = api,
+                current = subscriptionOverview,
+                onBack = { page = PortalPage.HOME },
+                onPurchased = { subscriptionOverview = it; subscriptionLoading = false },
             )
             PortalPage.EDIT -> BrowserProfileEditor(
                 initial = editing,
@@ -503,12 +535,18 @@ private fun BrowserPortalApp(
                                 withContext(Dispatchers.IO) {
                                     val store = profileStore
                                         ?: throw IllegalStateException("تعذّر فتح تخزين الملفات؛ عد إلى القائمة وأعد المحاولة.")
-                                    store.save(profile)
-                                    val cloudSaved = runCatching { api.upsertBrowserProfile(profile) }
-                                    if (cloudSaved.isSuccess) {
-                                        store.save(cloudSaved.getOrThrow()) to true
+                                    if (editing == null) {
+                                        // New files are never written locally until the server confirms an active package and quota.
+                                        val cloudSaved = api.upsertBrowserProfile(profile)
+                                        store.save(cloudSaved) to true
                                     } else {
-                                        store.load() to false
+                                        store.save(profile)
+                                        val cloudSaved = runCatching { api.upsertBrowserProfile(profile) }
+                                        if (cloudSaved.isSuccess) {
+                                            store.save(cloudSaved.getOrThrow()) to true
+                                        } else {
+                                            store.load() to false
+                                        }
                                     }
                                 }
                             }
@@ -552,7 +590,7 @@ private fun BrowserPortalApp(
         text = { Text("ملفاتك وكوكيزك وبصماتك المتزامنة محفوظة في حسابك السحابي، ويمكنك استعادتها عند الدخول من أي هاتف.") },
         confirmButton = {
             TextButton(onClick = {
-                api.signOut(); profileStore = null; profiles.clear(); proxies = emptyList()
+                api.signOut(); profileStore = null; profiles.clear(); proxies = emptyList(); subscriptionOverview = null; subscriptionLoading = false
                 error = null; notice = null; page = PortalPage.AUTH; isRegister = false; logoutConfirmation = false
             }) { Text("تسجيل الخروج") }
         },
@@ -672,7 +710,7 @@ internal fun AuthPortal(
             Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, Line)) {
                 Column(Modifier.fillMaxWidth().padding(22.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
-                    Text(if (register) "إنشاء حساب KUN" else "أهلًا بعودتك", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Ink)
+                    Text(if (register) "إنشاء حساب" else "أهلًا بعودتك", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Ink)
                     Text("سجّل دخولك لاستعادة جميع ملفاتك وكوكيزك وبصماتك على أي هاتف.", color = Muted, style = MaterialTheme.typography.bodyMedium)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = !register, onClick = { onToggle(false) }, enabled = !busy, label = { Text("تسجيل الدخول") })
@@ -684,7 +722,7 @@ internal fun AuthPortal(
                         visualTransformation = if (revealPassword) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = { TextButton(onClick = { revealPassword = !revealPassword }, enabled = !busy) { Text(if (revealPassword) "إخفاء" else "إظهار") } },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), shape = RoundedCornerShape(16.dp))
-                    if (register) Text("ثمانية أحرف على الأقل. سيتم إنشاء الحساب على خادم KUN نفسه.", style = MaterialTheme.typography.bodySmall, color = Muted)
+                    if (register) Text("ثمانية أحرف على الأقل. سيتم إنشاء الحساب على الخادم نفسه.", style = MaterialTheme.typography.bodySmall, color = Muted)
                     if (error != null) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     Button(onClick = onSubmit, enabled = !busy, modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(15.dp), colors = ButtonDefaults.buttonColors(containerColor = Primary)) {
                         if (busy) CircularProgressIndicator(Modifier.size(20.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp) else Text(if (register) "إنشاء الحساب" else "تسجيل الدخول", fontWeight = FontWeight.Bold)
@@ -692,7 +730,7 @@ internal fun AuthPortal(
                 }
             }
             Spacer(Modifier.height(18.dp))
-            Text("حسابك يتصل بخدمات KUN عبر اتصال مشفّر.", color = Muted, style = MaterialTheme.typography.bodySmall)
+            Text("حسابك يتصل بخدمات التطبيق عبر اتصال مشفّر.", color = Muted, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -703,6 +741,10 @@ private fun BrowserDashboard(
     profiles: List<BrowserProfile>,
     loadingProxies: Boolean,
     cloudSyncing: Boolean,
+    activePlanName: String?,
+    profileLimit: Int,
+    subscriptionLoading: Boolean,
+    onPackages: () -> Unit,
     syncingProfileId: String?,
     notice: String?,
     onCreate: () -> Unit,
@@ -714,6 +756,7 @@ private fun BrowserDashboard(
     onSyncAll: () -> Unit,
     onLogout: () -> Unit,
     onReloadProxies: () -> Unit,
+    onOpenAccount: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     var selectedGroup by remember { mutableStateOf("") }
@@ -737,6 +780,7 @@ private fun BrowserDashboard(
                 Text("مساحاتك السحابية", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold, color = Ink)
                 Text(email, style = MaterialTheme.typography.bodySmall, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            TextButton(onClick = onOpenAccount) { Text("حسابي") }
             TextButton(onClick = onLogout) { Text("خروج") }
         }
         Spacer(Modifier.height(12.dp))
@@ -752,7 +796,8 @@ private fun BrowserDashboard(
                         Text("مزامنة سحابية كاملة", color = Ink, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "${profiles.size} ملف · $syncedWithStateCount بنسخة كوكيز وجلسات محفوظة",
+                            if (activePlanName != null) "$activePlanName · ${profiles.size} / $profileLimit ملف نشط · $syncedWithStateCount بنسخة كوكيز وجلسات محفوظة"
+                            else "لا توجد باقة نشطة · اختر باقة لإنشاء ملفات · $syncedWithStateCount ملفًا متزامنًا",
                             color = Muted,
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -766,13 +811,14 @@ private fun BrowserDashboard(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = onCreate,
+                        enabled = !subscriptionLoading,
                         modifier = Modifier.weight(1.15f).height(46.dp),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Primary),
                     ) {
                         Icon(Icons.Default.Add, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("ملف جديد", fontWeight = FontWeight.Bold)
+                        Text(when { subscriptionLoading -> "جارٍ التحميل…"; activePlanName == null -> "عرض الباقات"; profiles.size >= profileLimit -> "زيادة الحد"; else -> "ملف جديد" }, fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
                         onClick = onSyncAll,
@@ -1158,7 +1204,7 @@ private fun BrowserProfileEditor(
             )
 
             SectionRule("البروكسي")
-            Text("استخدم بروكسي KUN، أدخل بروكسيًا خارجيًا، أو اختر اتصالًا مباشرًا.", color = Muted, style = MaterialTheme.typography.bodySmall)
+            Text("استخدم بروكسي الخدمة، أدخل بروكسيًا خارجيًا، أو اختر اتصالًا مباشرًا.", color = Muted, style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 FilterChip(selected = proxyId == "direct", onClick = { proxyId = "direct"; protocol = "direct"; host = ""; port = ""; username = ""; password = ""; detected = null; probeError = null; if (locationMode == "auto") locationMode = "off" }, label = { Text("بدون بروكسي") })
                 FilterChip(selected = proxyId == "manual", onClick = { proxyId = "manual"; if (protocol == "direct") protocol = "socks5"; detected = null; probeError = null }, label = { Text("إدخال يدوي") })
@@ -1176,7 +1222,7 @@ private fun BrowserProfileEditor(
             }
             if (proxyId == "direct") {
                 Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF30271A)), shape = RoundedCornerShape(18.dp)) {
-                    Text("سيستخدم المتصفح الإنترنت مباشرةً من الهاتف. لن يمر الاتصال عبر KUN أو بروكسي، وقد يظهر عنوان اتصالك الحقيقي للمواقع.", Modifier.fillMaxWidth().padding(16.dp), color = Color(0xFFFFD18A), style = MaterialTheme.typography.bodySmall)
+                    Text("سيستخدم المتصفح الإنترنت مباشرةً من الهاتف. لن يمر الاتصال عبر خادم وسيط أو بروكسي، وقد يظهر عنوان اتصالك الحقيقي للمواقع.", Modifier.fillMaxWidth().padding(16.dp), color = Color(0xFFFFD18A), style = MaterialTheme.typography.bodySmall)
                 }
             } else if (proxyId == "manual") {
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -1259,7 +1305,7 @@ private fun BrowserProfileEditor(
                     OutlinedTextField(value = longitude, onValueChange = { longitude = it }, modifier = Modifier.weight(1f), label = { Text("خط الطول") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, shape = RoundedCornerShape(14.dp))
                 }
             }
-            Text("تُشفَّر بيانات البروكسي والبصمة والكوكيز وتُزامَن مع حساب KUN الخاص بك لتبقى متاحة على أي هاتف تسجّل الدخول منه.", color = Muted, style = MaterialTheme.typography.bodySmall)
+            Text("تُشفَّر بيانات البروكسي والبصمة والكوكيز وتُزامَن مع حسابك لتبقى متاحة على أي هاتف تسجّل الدخول منه.", color = Muted, style = MaterialTheme.typography.bodySmall)
             if (formError != null || saveError != null) Text(formError ?: saveError.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             Button(
                 onClick = {

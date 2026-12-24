@@ -204,7 +204,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
         private set
     var directConnection by mutableStateOf(false)
         private set
-    var connectionLabel by mutableStateOf("افتح المتصفح من KUN بعد تشغيل الاتصال")
+    var connectionLabel by mutableStateOf("افتح المتصفح بعد تشغيل الاتصال")
         private set
     var languageLabel by mutableStateOf("en-US")
         private set
@@ -267,8 +267,8 @@ internal class BrowserController(private var activity: BrowserActivity) {
         connectionReady = config.connectionReady
         directConnection = config.mode == "direct"
         connectionLabel = when (config.mode) {
-            "vpn" -> "اتصال KUN VPN"
-            "advanced" -> "بروكسي KUN المحلي"
+            "vpn" -> "اتصال VPN"
+            "advanced" -> "البروكسي المحلي"
             "direct" -> "اتصال مباشر • بدون بروكسي"
             "profile" -> "ملف: ${config.profileName} • ${config.proxyProtocol.uppercase()}"
             else -> "اختر ملفًا لبدء التصفح"
