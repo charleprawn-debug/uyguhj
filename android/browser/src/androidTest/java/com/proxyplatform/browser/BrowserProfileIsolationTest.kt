@@ -60,6 +60,8 @@ class BrowserProfileIsolationTest {
                         putExtra("kun.browser.proxy_protocol", "http")
                         putExtra("kun.browser.proxy_host", "127.0.0.1")
                         putExtra("kun.browser.local_port", httpProxyPort)
+                        // A proxied profile is refused until its exit time zone is known.
+                        putExtra("kun.browser.time_zone", "Europe/Berlin")
                     }
                     putExtra(EXTRA_PROFILE_ID, id)
                     putExtra("kun.browser.profile_name", "اختبار عزل محلي")
@@ -208,6 +210,39 @@ class BrowserProfileIsolationTest {
             server.close()
             leaveTestProfile()
         }
+    }
+
+    @Test fun pageDropdownOpensNativeListAndReturnsTheChoice() {
+        val server = ProbeServer("""<!doctype html><meta charset="utf-8">
+            <meta name="viewport" content="width=device-width,initial-scale=1">
+            <select style="position:fixed;inset:0;width:100%;height:100%;font-size:32px"
+                onchange="fetch('/report?result=KUN_SELECT_'+this.value)">
+              <option value="">State</option>
+              <optgroup label="US"><option value="GA">Georgia</option></optgroup>
+            </select>
+            <script>addEventListener('load',()=>fetch('/report?result=KUN_SELECT_READY'))</script>""")
+        try {
+            startProfile("select-${UUID.randomUUID()}")
+            navigate("http://127.0.0.1:${server.port}/select")
+            assertTrue("Dropdown page did not load", waitForResult(server, "KUN_SELECT_READY"))
+            SystemClock.sleep(2_000) // First paint: a tap before it reaches no element.
+            device.click(device.displayWidth / 2, device.displayHeight / 2)
+            val option = device.wait(Until.findObject(By.textContains("Georgia")), 15_000)
+            val screenshots = File(context.getExternalFilesDir(null), "ui-screenshots").apply { mkdirs() }
+            device.takeScreenshot(File(screenshots, "page-dropdown.png"))
+            assertTrue("The page dropdown did not open", option != null)
+            option.click()
+            assertTrue("The page did not receive the choice", waitForResult(server, "KUN_SELECT_GA"))
+        } finally {
+            server.close()
+            leaveTestProfile()
+        }
+    }
+
+    private fun waitForResult(server: ProbeServer, expected: String): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + 40_000
+        while (!server.results.contains(expected) && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(100)
+        return server.results.contains(expected)
     }
 
     private class ProbeServer(private val page: String) : AutoCloseable {
