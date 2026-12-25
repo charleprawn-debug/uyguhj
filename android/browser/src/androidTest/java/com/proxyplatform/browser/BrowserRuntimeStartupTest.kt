@@ -50,7 +50,7 @@ class BrowserRuntimeStartupTest {
                 portal.onActivity { activity ->
                     BrowserEngineLauncher.launch(activity, Intent(launch), onFailure = { launchFailed.set(true) })
                 }
-                waitForBrowser(device, By.text("تصفّح بطريقتك."), 60_000)
+                waitForBrowser(device, By.text("ماذا تريد أن تفتح؟"), 60_000)
             }
             device.takeScreenshot(File(screenshots, "engine-startup.png"))
             val details = device.findObjects(By.textContains("تعذّر")).joinToString(" | ") { it.text.orEmpty() }

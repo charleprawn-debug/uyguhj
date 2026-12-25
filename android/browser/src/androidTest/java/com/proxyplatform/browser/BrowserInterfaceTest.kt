@@ -60,7 +60,7 @@ class BrowserInterfaceTest {
     @Test fun darkHomeShowsAccessibleActionsAndSearchResponds() {
         var searched = false
         compose.setContent { Home("dark", onSearch = { searched = true }) }
-        compose.onNodeWithText("إلى أين اليوم؟").assertIsDisplayed().performClick()
+        compose.onNodeWithText("ابحث أو أدخل عنوان موقع").assertIsDisplayed().performClick()
         compose.runOnIdle { assertTrue(searched) }
         compose.onNodeWithContentDescription("قائمة المتصفح").assertIsDisplayed()
         compose.onNodeWithContentDescription("التبويبات المفتوحة: 3").assertIsDisplayed()

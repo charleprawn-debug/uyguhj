@@ -35,7 +35,7 @@ class BrowserProfileIsolationTest {
             // Never dismiss a crash/ANR from the browser under test.
             if (device.hasObject(By.text("Quickstep isn't responding")))
                 device.findObject(By.text("Close app"))?.click()
-            if (device.wait(Until.hasObject(By.textContains("تصفّح بطريقتك.")), 1_000)) return true
+            if (device.wait(Until.hasObject(By.textContains("ماذا تريد أن تفتح؟")), 1_000)) return true
         }
         return false
     }

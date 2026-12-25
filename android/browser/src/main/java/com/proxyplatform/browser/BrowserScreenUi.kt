@@ -805,12 +805,12 @@ internal fun BrowserStartPage(state: BrowserStartState, onSearch: () -> Unit, on
         "brave" -> "https://search.brave.com/"
         else -> "https://www.google.com/"
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(24.dp)) {
-        Spacer(Modifier.height(8.dp))
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        Spacer(Modifier.height(2.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Surface(shape = RoundedCornerShape(14.dp), color = colors.primaryContainer) {
-                Image(painterResource(R.drawable.priva_icon), contentDescription = null, modifier = Modifier.size(52.dp))
+                Image(painterResource(R.drawable.priva_icon), contentDescription = null, modifier = Modifier.size(46.dp))
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -819,16 +819,20 @@ internal fun BrowserStartPage(state: BrowserStartState, onSearch: () -> Unit, on
             }
             IconButton(onClick = { onPanel("settings") }) { Icon(Icons.Default.Settings, "الإعدادات", tint = colors.onSurfaceVariant) }
         }
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("تصفّح بطريقتك.", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-            Text("صفحة جديدة، وتركيز على ما يهمك.", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("ماذا تريد أن تفتح؟", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text("ابحث على الويب أو انتقل مباشرة إلى موقعك المفضل.", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
-        Surface(onClick = onSearch, shape = RoundedCornerShape(24.dp),
-            color = colors.surface, border = BorderStroke(1.dp, colors.outlineVariant)) {
-            Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Search, null, tint = colors.primary)
-                Text("إلى أين اليوم؟", Modifier.weight(1f).padding(horizontal = 12.dp), color = colors.onSurfaceVariant)
-                Icon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = colors.primary, modifier = Modifier.size(20.dp))
+        Surface(onClick = onSearch, shape = RoundedCornerShape(21.dp),
+            color = colors.surface, border = BorderStroke(1.dp, colors.outlineVariant),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 62.dp)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Search, null, tint = colors.primary, modifier = Modifier.size(22.dp))
+                Text("ابحث أو أدخل عنوان موقع", Modifier.weight(1f).padding(horizontal = 12.dp), color = colors.onSurfaceVariant)
+                Surface(shape = CircleShape, color = colors.primaryContainer) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = colors.primary,
+                        modifier = Modifier.padding(8.dp).size(18.dp))
+                }
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -838,15 +842,15 @@ internal fun BrowserStartPage(state: BrowserStartState, onSearch: () -> Unit, on
                 Text("بنقرة واحدة", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
             }
             val shortcuts = listOf(
-                "بحث ويب" to searchHome,
-                "ويكيبيديا" to "https://ar.wikipedia.org/",
-                "يوتيوب" to "https://m.youtube.com/",
-                "GitHub" to "https://github.com/",
+                Triple("بحث ويب", searchHome, Icons.Default.Search),
+                Triple("ويكيبيديا", "https://ar.wikipedia.org/", Icons.Default.Info),
+                Triple("يوتيوب", "https://m.youtube.com/", Icons.Default.PlayArrow),
+                Triple("GitHub", "https://github.com/", Icons.Default.Build),
             )
             shortcuts.chunked(2).forEach { rowLinks ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    rowLinks.forEach { (label, url) ->
-                        QuickLinkCard(label, Modifier.weight(1f)) { onNavigate(url) }
+                    rowLinks.forEach { (label, url, icon) ->
+                        QuickLinkCard(label, icon, Modifier.weight(1f)) { onNavigate(url) }
                     }
                     if (rowLinks.size == 1) Spacer(Modifier.weight(1f))
                 }
@@ -854,7 +858,7 @@ internal fun BrowserStartPage(state: BrowserStartState, onSearch: () -> Unit, on
         }
         Surface(shape = RoundedCornerShape(24.dp), color = colors.primaryContainer) {
             Column(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(colors.primaryContainer, colors.surfaceVariant)))
-                .padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                .padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(Modifier.size(42.dp), shape = RoundedCornerShape(14.dp), color = colors.surface.copy(alpha = .72f)) {
                         Box(contentAlignment = Alignment.Center) {
@@ -894,7 +898,7 @@ internal fun BrowserStartPage(state: BrowserStartState, onSearch: () -> Unit, on
 }
 
 @Composable
-private fun QuickLinkCard(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun QuickLinkCard(label: String, icon: ImageVector, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
@@ -904,13 +908,13 @@ private fun QuickLinkCard(label: String, modifier: Modifier = Modifier, onClick:
         border = BorderStroke(1.dp, colors.outlineVariant),
     ) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 62.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(horizontal = 11.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Surface(Modifier.size(38.dp), shape = RoundedCornerShape(12.dp), color = colors.primaryContainer) {
+            Surface(Modifier.size(36.dp), shape = RoundedCornerShape(12.dp), color = colors.primaryContainer) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text(label.take(1), color = colors.primary, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
+                    Icon(icon, null, tint = colors.primary, modifier = Modifier.size(19.dp))
                 }
             }
             Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
