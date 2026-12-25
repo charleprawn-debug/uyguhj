@@ -117,18 +117,18 @@ class BrowserHomeActivity : ComponentActivity() {
                         pendingAutoSyncProfileId = pendingAutoSyncProfileId,
                         onConsumeAutoSync = { pendingAutoSyncProfileId = null },
                         onStopEngine = { afterStop ->
-                            BrowserEngineLauncher.stopEngine(this, afterStop)
+                            BrowserEngineLauncher.stopEngine(this@BrowserHomeActivity, afterStop)
                         },
                         onOpen = { profile -> openProfile(profile) },
                         onClearProfileData = { profileId, completion ->
-                            val intent = Intent(this, BrowserCleanupActivity::class.java).apply {
+                            val intent = Intent(this@BrowserHomeActivity, BrowserCleanupActivity::class.java).apply {
                                 putExtra(EXTRA_PROFILE_ID, profileId)
                             }
                             profileCleanupResult = completion
-                            BrowserEngineLauncher.launch(this, intent, onFailure = {
+                            BrowserEngineLauncher.launch(this@BrowserHomeActivity, intent, onFailure = {
                                 profileCleanupResult?.invoke(false)
                                 profileCleanupResult = null
-                                android.widget.Toast.makeText(this, it, android.widget.Toast.LENGTH_LONG).show()
+                                android.widget.Toast.makeText(this@BrowserHomeActivity, it, android.widget.Toast.LENGTH_LONG).show()
                             }, onLaunch = { cleanupLauncher.launch(intent) })
                         },
                     )
