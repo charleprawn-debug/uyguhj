@@ -831,21 +831,24 @@ internal fun BrowserStartPage(state: BrowserStartState, onSearch: () -> Unit, on
                 Icon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = colors.primary, modifier = Modifier.size(20.dp))
             }
         }
-        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            SettingLabel("اختصارات سريعة")
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                listOf("بحث" to searchHome, "Wikipedia" to "https://ar.wikipedia.org/",
-                    "YouTube" to "https://m.youtube.com/", "GitHub" to "https://github.com/").forEach { (label, url) ->
-                    Column(Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).clickable { onNavigate(url) }.padding(vertical = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                        Surface(Modifier.size(52.dp), shape = RoundedCornerShape(18.dp), color = colors.surfaceVariant) {
-                            Box(contentAlignment = Alignment.Center) {
-                                if (label == "بحث") Icon(Icons.Default.Search, null, tint = colors.primary)
-                                else Text(label.take(1), color = colors.primary, fontWeight = FontWeight.Bold, fontSize = 21.sp)
-                            }
-                        }
-                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                SettingLabel("اختصارات سريعة")
+                Spacer(Modifier.weight(1f))
+                Text("بنقرة واحدة", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+            }
+            val shortcuts = listOf(
+                "بحث ويب" to searchHome,
+                "ويكيبيديا" to "https://ar.wikipedia.org/",
+                "يوتيوب" to "https://m.youtube.com/",
+                "GitHub" to "https://github.com/",
+            )
+            shortcuts.chunked(2).forEach { rowLinks ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    rowLinks.forEach { (label, url) ->
+                        QuickLinkCard(label, Modifier.weight(1f)) { onNavigate(url) }
                     }
+                    if (rowLinks.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
         }
@@ -853,8 +856,15 @@ internal fun BrowserStartPage(state: BrowserStartState, onSearch: () -> Unit, on
             Column(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(colors.primaryContainer, colors.surfaceVariant)))
                 .padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.AccountCircle, null, tint = colors.primary)
-                    Text(state.profileName, Modifier.weight(1f).padding(horizontal = 10.dp), fontWeight = FontWeight.Bold)
+                    Surface(Modifier.size(42.dp), shape = RoundedCornerShape(14.dp), color = colors.surface.copy(alpha = .72f)) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.AccountCircle, null, tint = colors.primary)
+                        }
+                    }
+                    Column(Modifier.weight(1f).padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("ملف التصفح", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                        Text(state.profileName, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
+                    }
                     TextButton(onClick = { onPanel("connection") }) { Text("التفاصيل") }
                 }
                 Text(if (state.direct) "اتصال مباشر · بدون بروكسي" else "إعدادات بروكسي مستقلة لهذا الملف",
@@ -872,7 +882,7 @@ internal fun BrowserStartPage(state: BrowserStartState, onSearch: () -> Unit, on
         val recent = state.library.bookmarks.take(3).ifEmpty { state.library.history.take(3) }
         if (recent.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (state.library.bookmarks.isNotEmpty()) "قريبة منك" else "تابع من حيث توقفت",
+                Text(if (state.library.bookmarks.isNotEmpty()) "المحفوظات الأخيرة" else "تابع من حيث توقفت",
                     Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
                 TextButton(onClick = { onPanel(if (state.library.bookmarks.isNotEmpty()) "bookmarks" else "history") }) { Text("عرض الكل") }
             }
@@ -880,6 +890,33 @@ internal fun BrowserStartPage(state: BrowserStartState, onSearch: () -> Unit, on
         }
         Text("البيانات محفوظة محليًا داخل هذا الملف فقط.", color = colors.onSurfaceVariant,
             style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(bottom = 12.dp))
+    }
+}
+
+@Composable
+private fun QuickLinkCard(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.outlineVariant),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 62.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Surface(Modifier.size(38.dp), shape = RoundedCornerShape(12.dp), color = colors.primaryContainer) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(label.take(1), color = colors.primary, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
+                }
+            }
+            Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Icon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
+        }
     }
 }
 
@@ -915,22 +952,32 @@ internal fun BrowserNavigationDock(home: Boolean, back: Boolean, forward: Boolea
 @Composable
 private fun TabCard(tab: BrowserTab, selected: Boolean, onSelect: () -> Unit, onClose: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(onClick = onSelect, shape = RoundedCornerShape(22.dp), color = if (selected) colors.primaryContainer else colors.surfaceVariant,
+    val cardColor = when {
+        selected -> colors.primaryContainer
+        tab.privateMode -> colors.secondaryContainer
+        else -> colors.surfaceVariant
+    }
+    Surface(onClick = onSelect, shape = RoundedCornerShape(22.dp), color = cardColor,
         border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) colors.primary else colors.outlineVariant)) {
         Column(Modifier.fillMaxWidth().heightIn(min = 170.dp).padding(start = 14.dp, end = 4.dp, bottom = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(if (tab.privateMode) Icons.Default.Lock else Icons.Default.Search, null, Modifier.size(19.dp), tint = colors.primary)
-                Text(if (tab.privateMode) "خاص" else if (selected) "الحالي" else "تبويب", Modifier.weight(1f).padding(start = 6.dp),
+                Text(if (tab.privateMode) "تصفح خاص" else if (selected) "التبويب الحالي" else "تبويب عادي", Modifier.weight(1f).padding(start = 6.dp),
                     style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                 IconButton(onClose) { Icon(Icons.Default.Close, "إغلاق ${tab.title}", Modifier.size(19.dp)) }
             }
-            Spacer(Modifier.height(14.dp))
+            if (tab.loading) {
+                LinearProgressIndicator(Modifier.fillMaxWidth().padding(end = 10.dp).height(2.dp))
+                Spacer(Modifier.height(10.dp))
+            } else Spacer(Modifier.height(12.dp))
             Text(tab.title, Modifier.padding(end = 10.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             Text(if (tab.uri.isBlank() || tab.uri == "about:blank") "صفحة بداية" else domain(tab.uri),
                 Modifier.padding(end = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+            if (tab.crashed) Text("تعذّر تحميل الصفحة", Modifier.padding(top = 8.dp),
+                color = colors.error, style = MaterialTheme.typography.labelSmall)
         }
     }
 }
