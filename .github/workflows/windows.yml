@@ -4,13 +4,15 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - feat/professional-browser-hardening
+      - main
+    tags:
+      - 'desktop-v*'
     paths:
       - 'windows/**'
       - '.github/workflows/windows.yml'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-windows:
@@ -50,6 +52,17 @@ jobs:
           }
           $lines | Set-Content -Path dist/SHA256SUMS.txt -Encoding ascii
           Get-Content dist/SHA256SUMS.txt
+
+      # Pushing a tag such as desktop-v0.6.0 publishes a draft release for review.
+      - name: Attach to draft GitHub release
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp dist/SHA256SUMS.txt dist/SHA256SUMS-windows.txt
+          gh release create "$GITHUB_REF_NAME" --draft --title "privA $GITHUB_REF_NAME" --notes "privA desktop" || true
+          gh release upload "$GITHUB_REF_NAME" dist/*.exe dist/SHA256SUMS-windows.txt --clobber
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4

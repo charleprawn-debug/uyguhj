@@ -81,6 +81,8 @@ class ApiClient {
       else if (response.status === 400 && path === '/auth/register') message = 'تحقق من الاسم والبريد الإلكتروني وكلمة المرور (8 أحرف على الأقل).';
       else if (response.status === 404) message = serverMessage || 'العنصر المطلوب غير موجود على الخادم.';
       else if (response.status === 413) message = 'البيانات أكبر من الحد المسموح به على الخادم.';
+      // Wallet errors (e.g. "transfer verified but balance not updated") must reach the user.
+      else if (response.status === 503 && path.startsWith('/me/wallet') && serverMessage) message = serverMessage;
       else if (response.status >= 500) message = 'خطأ في الخادم (' + response.status + '). حاول بعد قليل.';
       else message = serverMessage || ('تعذر إتمام الطلب (' + response.status + '). حاول مجددًا.');
       throw new ApiError(response.status, message);
@@ -138,6 +140,31 @@ class ApiClient {
     });
     // The API confirms new accounts at creation; tokens come from /auth/login.
     return this.login(email, password);
+  }
+
+  async loadSubscriptionOverview() {
+    const json = await this.request('/me/subscription-overview');
+    if (!isObject(json.data)) throw new ApiError(0, 'تعذر تحميل بيانات الباقات والاشتراك.');
+    return json.data;
+  }
+
+  async purchasePlan(planId) {
+    return this.request('/me/subscription-plans/' + encodeURIComponent(planId) + '/activate', {
+      method: 'POST', body: {}, timeoutMs: 60000,
+    });
+  }
+
+  async createWalletTopup(methodCode, amount) {
+    const json = await this.request('/me/wallet/top-up/requests', {
+      method: 'POST', body: { methodCode, amount },
+    });
+    return isObject(json.data) ? json.data : {};
+  }
+
+  async verifyWalletTopup(requestId, transactionReference) {
+    return this.request('/me/wallet/top-up/requests/' + encodeURIComponent(requestId) + '/verify', {
+      method: 'POST', body: { transactionReference }, timeoutMs: 60000,
+    });
   }
 
   async listAccountProxies() {

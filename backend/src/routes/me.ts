@@ -130,13 +130,26 @@ router.post('/wallet/top-up/requests', async (req, res) => {
 });
 
 router.post('/wallet/top-up/requests/:id/verify', async (req, res) => {
-  const reference = String(req.body?.transactionReference ?? '').trim();
+  let reference = String(req.body?.transactionReference ?? '').trim();
   if (!/^[A-Za-z0-9._:/-]{3,255}$/.test(reference)) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'أدخل رقم عملية صالحًا.' } });
   const { data: request, error: requestError } = await supabaseAdmin.from('wallet_topup_requests').select('id,status,method_code,submitted_amount,submitted_currency,expected_usd,created_at,provider_payment_id,provider_order_id,provider_network,provider_payload').eq('id', req.params.id).eq('user_id', req.user!.id).single();
   if (requestError || !request) return res.status(404).json({ error: { code: 'TOPUP_REQUEST_NOT_FOUND', message: 'طلب الشحن غير موجود.' } });
   if (request.status !== 'pending') return res.status(409).json({ error: { code: 'TOPUP_REQUEST_CLOSED', message: 'تمت معالجة طلب الشحن مسبقًا.' } });
-  const { data: duplicate } = await supabaseAdmin.from('wallet_topup_requests').select('id').eq('method_code', request.method_code).eq('transaction_reference', reference).neq('id', request.id).maybeSingle();
-  if (duplicate) return res.status(409).json({ error: { code: 'DUPLICATE_TRANSACTION_REFERENCE', message: 'رقم العملية مستخدم مسبقًا.' } });
+  // One on-chain transfer must map to exactly one stored reference. The payment
+  // provider matches ignoring case/separators, so store a single canonical form
+  // and compare case-insensitively against what was already submitted/credited.
+  let duplicateQuery = supabaseAdmin.from('wallet_topup_requests').select('id').eq('method_code', request.method_code).neq('id', request.id);
+  if (request.method_code === 'usdt_bep20') {
+    const hash = /^(?:0x)?([0-9a-f]{64})$/i.exec(reference)?.[1];
+    if (!hash) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'أدخل TXID صالحًا (0x متبوعًا بـ 64 خانة).' } });
+    reference = `0x${hash.toLowerCase()}`;
+    duplicateQuery = duplicateQuery.or(`transaction_reference.ilike.${reference},provider_reference.ilike.${reference}`);
+  } else {
+    duplicateQuery = duplicateQuery.eq('transaction_reference', reference);
+  }
+  const { data: duplicates, error: duplicateError } = await duplicateQuery.limit(1);
+  if (duplicateError) return res.status(503).json({ error: { code: 'TOPUP_VERIFY_UNAVAILABLE', message: 'تعذر التحقق الآن. حاول بعد قليل.' } });
+  if (duplicates?.length) return res.status(409).json({ error: { code: 'DUPLICATE_TRANSACTION_REFERENCE', message: 'رقم العملية مستخدم مسبقًا.' } });
   const { data, error } = await supabaseAdmin.from('wallet_topup_requests').update({ transaction_reference: reference, verification_source: 'pending_review', updated_at: new Date().toISOString() }).eq('id', request.id).eq('user_id', req.user!.id).eq('status', 'pending').select('id,method_code,submitted_amount,submitted_currency,expected_usd,transaction_reference,status,verification_source,created_at,updated_at').single();
   if (error) return res.status(400).json({ error: { code: 'TOPUP_VERIFY_SUBMISSION_FAILED', message: error.message } });
   const { data: method } = await supabaseAdmin.from('wallet_topup_methods').select('address').eq('code', request.method_code).single();

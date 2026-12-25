@@ -32,6 +32,11 @@ contextBridge.exposeInMainWorld('kun', {
     syncProfile: (id) => invoke('portal:sync-profile', { id }),
     clearProfileData: (id) => invoke('portal:clear-profile-data', { id }),
     setTheme: (theme) => invoke('portal:set-theme', { theme }),
+    refreshBilling: () => invoke('portal:billing-refresh'),
+    purchasePlan: (planId) => invoke('portal:plan-purchase', { planId }),
+    createTopup: (amount) => invoke('portal:topup-create', { amount }),
+    verifyTopup: (txid) => invoke('portal:topup-verify', { txid }),
+    cancelTopup: () => invoke('portal:topup-cancel'),
     onState: (callback) => {
       const listener = (event, state) => callback(state);
       ipcRenderer.on('portal:state', listener);

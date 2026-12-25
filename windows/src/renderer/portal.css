@@ -903,3 +903,28 @@ input.invalid, select.invalid {
   .spinner, .skeleton-rows span, .status-badge.busy .status-dot { animation: none; }
   * { transition: none !important; }
 }
+
+/* Wallet and packages */
+.plan-strip {
+  display: block; width: 100%; margin-bottom: 12px; padding: 11px 16px;
+  text-align: start; cursor: pointer; font-weight: 700;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+}
+.plan-strip.warn { background: var(--warning-bg); color: var(--warning-text); }
+.account-summary, .plan-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+.account-summary strong { font-size: 24px; overflow-wrap: anywhere; }
+.account-summary strong.ltr { font-size: 16px; }
+#topup-new, #topup-pending { display: flex; flex-direction: column; gap: 10px; }
+#topup-new { max-width: 360px; }
+#topup-pending p { margin: 0; }
+.address-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.address-row code {
+  flex: 1; min-width: 0; overflow-wrap: anywhere; user-select: all;
+  background: var(--surface-2); border-radius: 10px; padding: 10px 12px;
+}
+.plan-card { align-items: flex-start; }
+.plan-card.featured { border: 2px solid var(--primary); }
+.plan-card h3, .plan-card p { margin: 0; }
+.plan-card button { margin-top: auto; align-self: stretch; }
+.plan-price { font-size: 30px; color: var(--primary); }
+.plan-current { color: var(--ok); font-weight: 700; }
