@@ -95,7 +95,7 @@ internal object ProfileStateArchive {
             collectFiles(profileDir, "", collected)
         }
         collected.sortBy { it.first }
-        require(collected.size <= MAX_ENTRY_COUNT - 2) { "ملف التصفح يحتوي على عدد ملفات أكبر من الحد المسموح للمزامنة." }
+        require(collected.size <= MAX_ENTRY_COUNT - 2) { tr("ملف التصفح يحتوي على عدد ملفات أكبر من الحد المسموح للمزامنة.") }
 
         var uncompressed = 0L
         var hasCookies = false
@@ -106,7 +106,7 @@ internal object ProfileStateArchive {
                 val size = file.length()
                 if (size < 0L) continue
                 uncompressed += size
-                require(uncompressed <= MAX_UNCOMPRESSED_BYTES) { "حجم بيانات الكوكيز والتخزين يتجاوز الحد المسموح (64 MB)." }
+                require(uncompressed <= MAX_UNCOMPRESSED_BYTES) { tr("حجم بيانات الكوكيز والتخزين يتجاوز الحد المسموح (64 MB).") }
                 if (rel == "cookies.sqlite" && size > 0L) hasCookies = true
                 val entry = ZipEntry(rel).apply { time = 0L }
                 zip.putNextEntry(entry)
@@ -117,7 +117,7 @@ internal object ProfileStateArchive {
             if (library != null) {
                 val encoded = BrowserLibraryCodec.encode(profileId, library).toByteArray(Charsets.UTF_8)
                 uncompressed += encoded.size
-                require(uncompressed <= MAX_UNCOMPRESSED_BYTES) { "حجم بيانات الملف يتجاوز الحد المسموح (64 MB)." }
+                require(uncompressed <= MAX_UNCOMPRESSED_BYTES) { tr("حجم بيانات الملف يتجاوز الحد المسموح (64 MB).") }
                 zip.putNextEntry(ZipEntry(LIBRARY_ENTRY).apply { time = 0L })
                 zip.write(encoded)
                 zip.closeEntry()
@@ -138,7 +138,7 @@ internal object ProfileStateArchive {
         }
 
         val archiveBytes = output.toByteArray()
-        require(archiveBytes.size <= MAX_COMPRESSED_BYTES) { "حجم الأرشيف المضغوط يتجاوز الحد المسموح (15 MB)." }
+        require(archiveBytes.size <= MAX_COMPRESSED_BYTES) { tr("حجم الأرشيف المضغوط يتجاوز الحد المسموح (15 MB).") }
         return PackedProfileState(
             bytes = archiveBytes,
             sha256 = sha256Hex(archiveBytes),
@@ -155,19 +155,19 @@ internal object ProfileStateArchive {
         expectedSha256: String,
     ): RestoredProfileState {
         require(archiveBytes.isNotEmpty() && archiveBytes.size <= MAX_COMPRESSED_BYTES) {
-            "حجم الأرشيف السحابي غير صالح."
+            tr("حجم الأرشيف السحابي غير صالح.")
         }
         val actualSha = sha256Hex(archiveBytes)
         require(actualSha.equals(expectedSha256, ignoreCase = true)) {
-            "فشل التحقق من سلامة النسخة السحابية (SHA-256)."
+            tr("فشل التحقق من سلامة النسخة السحابية (SHA-256).")
         }
 
         val expectedProfileKey = BrowserPolicy.profileKey(profileId)
-        val parentDir = profileDir.parentFile ?: throw IllegalStateException("مسار الملف غير صالح.")
-        check(parentDir.isDirectory || parentDir.mkdirs()) { "تعذر تجهيز مجلد ملفات المتصفح." }
+        val parentDir = profileDir.parentFile ?: throw IllegalStateException(tr("مسار الملف غير صالح."))
+        check(parentDir.isDirectory || parentDir.mkdirs()) { tr("تعذر تجهيز مجلد ملفات المتصفح.") }
 
         val staging = File(parentDir, "${profileDir.name}.sync-staging-${System.nanoTime()}")
-        check(staging.mkdirs()) { "تعذر إنشاء مجلد الاستعادة المؤقت." }
+        check(staging.mkdirs()) { tr("تعذر إنشاء مجلد الاستعادة المؤقت.") }
 
         var manifestProfileKey: String? = null
         var libraryJsonRaw: String? = null
@@ -181,7 +181,7 @@ internal object ProfileStateArchive {
                 while (true) {
                     val entry = zip.nextEntry ?: break
                     entriesSeen++
-                    require(entriesSeen <= MAX_ENTRY_COUNT) { "الأرشيف السحابي يحتوي على عدد ملفات غير مسموح." }
+                    require(entriesSeen <= MAX_ENTRY_COUNT) { tr("الأرشيف السحابي يحتوي على عدد ملفات غير مسموح.") }
                     if (entry.isDirectory) {
                         zip.closeEntry()
                         continue
@@ -194,7 +194,7 @@ internal object ProfileStateArchive {
                     when {
                         name == MANIFEST_ENTRY -> {
                             val manifest = JSONObject(bytes.toString(Charsets.UTF_8))
-                            require(manifest.optString("format") == FORMAT) { "تنسيق النسخة السحابية غير مدعوم." }
+                            require(manifest.optString("format") == FORMAT) { tr("تنسيق النسخة السحابية غير مدعوم.") }
                             manifestProfileKey = manifest.optString("profileKey")
                         }
                         name == LIBRARY_ENTRY -> {
@@ -202,24 +202,24 @@ internal object ProfileStateArchive {
                         }
                         isPortableRelativePath(name) -> {
                             val target = File(staging, name)
-                            require(target.canonicalPath.startsWith(stagingCanonical)) { "مسار غير آمن داخل الأرشيف السحابي." }
+                            require(target.canonicalPath.startsWith(stagingCanonical)) { tr("مسار غير آمن داخل الأرشيف السحابي.") }
                             target.parentFile?.mkdirs()
                             target.writeBytes(bytes)
                             restoredFiles++
                         }
-                        else -> throw IllegalArgumentException("ملف غير مسموح داخل الأرشيف السحابي: $name")
+                        else -> throw IllegalArgumentException(tr("ملف غير مسموح داخل الأرشيف السحابي: {0}", name))
                     }
                 }
             }
 
             require(manifestProfileKey == expectedProfileKey) {
-                "النسخة السحابية لا تطابق هذا الملف (Profile key mismatch)."
+                tr("النسخة السحابية لا تطابق هذا الملف (Profile key mismatch).")
             }
 
             val restoredLibrary = libraryJsonRaw?.let { BrowserLibraryCodec.decode(profileId, it) }
 
             // Replace only portable state files inside profileDir while preserving dir itself.
-            check(profileDir.isDirectory || profileDir.mkdirs()) { "تعذر إنشاء مجلد الملف المحلي." }
+            check(profileDir.isDirectory || profileDir.mkdirs()) { tr("تعذر إنشاء مجلد الملف المحلي.") }
             clearPortableFiles(profileDir)
             copyDirectoryContents(staging, profileDir)
 
@@ -275,7 +275,7 @@ internal object ProfileStateArchive {
     }
 
     private fun readBounded(input: ZipInputStream, remainingBudget: Long): ByteArray {
-        require(remainingBudget >= 0L) { "حجم النسخة السحابية يتجاوز الحد المسموح." }
+        require(remainingBudget >= 0L) { tr("حجم النسخة السحابية يتجاوز الحد المسموح.") }
         val out = ByteArrayOutputStream()
         val buffer = ByteArray(8192)
         var readTotal = 0L
@@ -283,7 +283,7 @@ internal object ProfileStateArchive {
             val count = input.read(buffer)
             if (count < 0) break
             readTotal += count
-            require(readTotal <= remainingBudget) { "حجم النسخة السحابية يتجاوز الحد المسموح." }
+            require(readTotal <= remainingBudget) { tr("حجم النسخة السحابية يتجاوز الحد المسموح.") }
             out.write(buffer, 0, count)
         }
         return out.toByteArray()

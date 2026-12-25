@@ -193,7 +193,7 @@ internal class BrowserApi(context: Context) {
     }
 
     private fun requireSyncKey(): ByteArray = syncKey() ?: throw IllegalStateException(
-        "يلزم تسجيل الدخول من جديد لتفعيل التشفير الطرف-لطرف للمزامنة.",
+        tr("يلزم تسجيل الدخول من جديد لتفعيل التشفير الطرف-لطرف للمزامنة."),
     )
 
     fun signUp(name: String, email: String, password: String) {
@@ -507,10 +507,10 @@ internal class BrowserApi(context: Context) {
         if (!result.second) {
             val serverMessage = result.third.optJSONObject("error")?.optString("message").orEmpty()
             val message = when {
-                result.first == 401 -> "انتهت الجلسة. سجّل الدخول من جديد."
-                result.first == 409 -> serverMessage.ifBlank { "هذا الحساب موجود مسبقًا." }
-                result.first == 400 && path == "/auth/register" -> "تحقق من البريد الإلكتروني وكلمة المرور (8 أحرف على الأقل)."
-                else -> serverMessage.ifBlank { "تعذر الاتصال بالخادم (${result.first}). حاول مجددًا." }
+                result.first == 401 -> tr("انتهت الجلسة. سجّل الدخول من جديد.")
+                result.first == 409 -> serverMessage.ifBlank { tr("هذا الحساب موجود مسبقًا.") }
+                result.first == 400 && path == "/auth/register" -> tr("تحقق من البريد الإلكتروني وكلمة المرور (8 أحرف على الأقل).")
+                else -> serverMessage.ifBlank { tr("تعذر الاتصال بالخادم ({0}). حاول مجددًا.", result.first) }
             }
             throw ApiHttpException(result.first, message)
         }
@@ -547,11 +547,11 @@ internal class BrowserProfileStore(context: Context, accountEmail: String) {
     }
 
     @Synchronized fun save(profile: BrowserProfile): List<BrowserProfile> {
-        require(profile.name.isNotBlank()) { "سمّ ملف التصفح أولًا." }
+        require(profile.name.isNotBlank()) { tr("سمّ ملف التصفح أولًا.") }
         if (profile.proxyId != "direct") {
-            require(profile.host.isNotBlank()) { "أدخل عنوان البروكسي." }
-            require(profile.port in 1..65535) { "رقم المنفذ يجب أن يكون بين 1 و65535." }
-            require(profile.protocol in setOf("http", "socks5")) { "اختر HTTP أو SOCKS5." }
+            require(profile.host.isNotBlank()) { tr("أدخل عنوان البروكسي.") }
+            require(profile.port in 1..65535) { tr("رقم المنفذ يجب أن يكون بين 1 و65535.") }
+            require(profile.protocol in setOf("http", "socks5")) { tr("اختر HTTP أو SOCKS5.") }
         }
         val rows = load().toMutableList()
         val index = rows.indexOfFirst { it.id == profile.id }
@@ -579,7 +579,7 @@ internal class BrowserProfileStore(context: Context, accountEmail: String) {
         val rows = JSONArray()
         profiles.forEach { rows.put(encode(it)) }
         check(prefs.edit().putString(storageKey, rows.toString()).commit()) {
-            "تعذّر حفظ الملفات على الجهاز. تحقق من مساحة التخزين وحاول مجددًا."
+            tr("تعذّر حفظ الملفات على الجهاز. تحقق من مساحة التخزين وحاول مجددًا.")
         }
     }
 
@@ -649,7 +649,7 @@ private object SecretCipher {
     @Synchronized fun decrypt(value: String): String {
         if (value.isEmpty()) return ""
         val bytes = Base64.decode(value, Base64.NO_WRAP)
-        require(bytes.size > IV_BYTES) { "بيانات البروكسي المحفوظة غير صالحة." }
+        require(bytes.size > IV_BYTES) { tr("بيانات البروكسي المحفوظة غير صالحة.") }
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, IV_BYTES)))
         return cipher.doFinal(bytes.copyOfRange(IV_BYTES, bytes.size)).toString(Charsets.UTF_8)
@@ -689,7 +689,7 @@ internal object ProxyGeoProbe {
     private const val GEO_PORT = 443
 
     fun detect(profile: BrowserProfile): ProxyGeoInfo {
-        require(profile.host.isNotBlank() && profile.port in 1..65535) { "أدخل بروكسيًا صالحًا أولًا." }
+        require(profile.host.isNotBlank() && profile.port in 1..65535) { tr("أدخل بروكسيًا صالحًا أولًا.") }
         val socket = java.net.Socket()
         socket.connect(java.net.InetSocketAddress(profile.host, profile.port), 12_000)
         socket.soTimeout = 12_000
@@ -697,7 +697,7 @@ internal object ProxyGeoProbe {
             when (profile.protocol) {
                 "socks5" -> openSocksTunnel(socket, profile)
                 "http" -> openHttpTunnel(socket, profile)
-                else -> throw IllegalArgumentException("استخدم HTTP أو SOCKS5.")
+                else -> throw IllegalArgumentException(tr("استخدم HTTP أو SOCKS5."))
             }
             val factory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
             val tls = factory.createSocket(socket, GEO_HOST, GEO_PORT, true) as javax.net.ssl.SSLSocket
@@ -708,7 +708,7 @@ internal object ProxyGeoProbe {
             tls.outputStream.flush()
             val input = java.io.BufferedInputStream(tls.inputStream)
             val status = readAsciiLine(input)
-            if (!status.contains(" 200 ")) throw IllegalStateException("خدمة تحديد موقع البروكسي ردّت: ${status.take(90)}")
+            if (!status.contains(" 200 ")) throw IllegalStateException(tr("خدمة تحديد موقع البروكسي ردّت: {0}", status.take(90)))
             val headers = linkedMapOf<String, String>()
             while (true) {
                 val line = readAsciiLine(input)
@@ -720,11 +720,11 @@ internal object ProxyGeoProbe {
             val body = bodyBytes.toString(Charsets.UTF_8)
             tls.close()
             val json = JSONObject(body)
-            if (!json.optBoolean("success", false)) throw IllegalStateException(json.optString("message").ifBlank { "تعذر تحديد موقع البروكسي." })
+            if (!json.optBoolean("success", false)) throw IllegalStateException(json.optString("message").ifBlank { tr("تعذر تحديد موقع البروكسي.") })
             val timezone = BrowserEnvironment.normalizeTimeZone(json.optJSONObject("timezone")?.optString("id").orEmpty()).orEmpty()
             val latitude = json.optDouble("latitude", Double.NaN)
             val longitude = json.optDouble("longitude", Double.NaN)
-            if (timezone.isBlank() || !latitude.isFinite() || !longitude.isFinite()) throw IllegalStateException("لم تُرجع خدمة تحديد الموقع بيانات كافية لهذا البروكسي.")
+            if (timezone.isBlank() || !latitude.isFinite() || !longitude.isFinite()) throw IllegalStateException(tr("لم تُرجع خدمة تحديد الموقع بيانات كافية لهذا البروكسي."))
             val udpSupported = if (profile.protocol == "socks5") probeSocks5Udp(profile) else false
             return ProxyGeoInfo(
                 country = json.optString("country", ""),
@@ -737,7 +737,7 @@ internal object ProxyGeoProbe {
             )
         } catch (failure: Exception) {
             runCatching { socket.close() }
-            throw IllegalStateException(failure.message ?: "تعذر اختبار البروكسي. تحقق من العنوان والمنفذ وبيانات الدخول.", failure)
+            throw IllegalStateException(failure.message ?: tr("تعذر اختبار البروكسي. تحقق من العنوان والمنفذ وبيانات الدخول."), failure)
         }
     }
 
@@ -790,28 +790,28 @@ internal object ProxyGeoProbe {
         out.write(byteArrayOf(5, methods.size.toByte()) + methods)
         out.flush()
         val hello = readBytes(input, 2)
-        if (hello[0].toInt() != 5 || hello[1].toInt() == 0xff) throw IllegalStateException("البروكسي لا يقبل مصادقة SOCKS5 المطلوبة.")
+        if (hello[0].toInt() != 5 || hello[1].toInt() == 0xff) throw IllegalStateException(tr("البروكسي لا يقبل مصادقة SOCKS5 المطلوبة."))
         when (hello[1].toInt()) {
             0 -> Unit
             2 -> {
-                if (user.isEmpty() || user.size > 255 || pass.size > 255) throw IllegalStateException("بيانات مصادقة SOCKS5 غير صالحة.")
+                if (user.isEmpty() || user.size > 255 || pass.size > 255) throw IllegalStateException(tr("بيانات مصادقة SOCKS5 غير صالحة."))
                 out.write(byteArrayOf(1, user.size.toByte()) + user + byteArrayOf(pass.size.toByte()) + pass)
                 out.flush()
                 val auth = readBytes(input, 2)
-                if (auth[1].toInt() != 0) throw IllegalStateException("رفض بروكسي SOCKS5 بيانات الدخول.")
+                if (auth[1].toInt() != 0) throw IllegalStateException(tr("رفض بروكسي SOCKS5 بيانات الدخول."))
             }
-            else -> throw IllegalStateException("طريقة مصادقة SOCKS5 غير مدعومة.")
+            else -> throw IllegalStateException(tr("طريقة مصادقة SOCKS5 غير مدعومة."))
         }
         val host = GEO_HOST.toByteArray(Charsets.US_ASCII)
         out.write(byteArrayOf(5, 1, 0, 3, host.size.toByte()) + host + byteArrayOf((GEO_PORT shr 8).toByte(), GEO_PORT.toByte()))
         out.flush()
         val reply = readBytes(input, 4)
-        if (reply[1].toInt() != 0) throw IllegalStateException("فشل فتح مسار عبر بروكسي SOCKS5 (رمز ${reply[1].toInt()}).")
+        if (reply[1].toInt() != 0) throw IllegalStateException(tr("فشل فتح مسار عبر بروكسي SOCKS5 (رمز {0}).", reply[1].toInt()))
         val addressLength = when (reply[3].toInt()) {
             1 -> 4
             3 -> readBytes(input, 1)[0].toInt() and 0xff
             4 -> 16
-            else -> throw IllegalStateException("رد SOCKS5 غير صالح.")
+            else -> throw IllegalStateException(tr("رد SOCKS5 غير صالح."))
         }
         readBytes(input, addressLength + 2)
     }
@@ -825,7 +825,7 @@ internal object ProxyGeoProbe {
         socket.getOutputStream().flush()
         val input = java.io.BufferedInputStream(socket.getInputStream())
         val status = readAsciiLine(input)
-        if (!status.contains(" 200 ")) throw IllegalStateException("رفض بروكسي HTTP إنشاء نفق للموقع (تحقق من CONNECT والمصادقة).")
+        if (!status.contains(" 200 ")) throw IllegalStateException(tr("رفض بروكسي HTTP إنشاء نفق للموقع (تحقق من CONNECT والمصادقة)."))
         while (true) {
             val line = readAsciiLine(input)
             if (line.isEmpty()) break
@@ -838,7 +838,7 @@ internal object ProxyGeoProbe {
             val value = input.read()
             if (value < 0 || value == 10) break
             if (value != 13) bytes.write(value)
-            if (bytes.size() > 8192) throw IllegalStateException("رد البروكسي أكبر من المتوقع.")
+            if (bytes.size() > 8192) throw IllegalStateException(tr("رد البروكسي أكبر من المتوقع."))
         }
         return bytes.toString(Charsets.US_ASCII.name())
     }
@@ -848,7 +848,7 @@ internal object ProxyGeoProbe {
         var offset = 0
         while (offset < count) {
             val read = input.read(result, offset, count - offset)
-            if (read < 0) throw IllegalStateException("انقطع الاتصال أثناء تفاوض البروكسي.")
+            if (read < 0) throw IllegalStateException(tr("انقطع الاتصال أثناء تفاوض البروكسي."))
             offset += read
         }
         return result
