@@ -34,7 +34,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -713,9 +712,9 @@ internal fun BrowserAddressBar(value: String, onValue: (String) -> Unit, onEditi
     val hasPendingUrl = value.isNotBlank() && value.trim() != currentUri.trim()
     val showSubmit = editing || hasPendingUrl
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            color = colors.surfaceVariant, shape = RoundedCornerShape(22.dp),
-            border = BorderStroke(1.dp, if (editing) colors.primary else colors.outlineVariant)) {
+        Surface(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+            color = colors.surfaceVariant, shape = CircleShape,
+            border = BorderStroke(1.dp, if (editing) colors.primary else Color.Transparent)) {
             Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onSecurity, modifier = Modifier.size(42.dp)) {
                     Icon(if (secure) Icons.Default.Lock else if (home) Icons.Default.Search else Icons.Default.Info,
@@ -805,92 +804,69 @@ internal fun BrowserStartPage(state: BrowserStartState, onSearch: () -> Unit, on
         "brave" -> "https://search.brave.com/"
         else -> "https://www.google.com/"
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        Spacer(Modifier.height(2.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Surface(shape = RoundedCornerShape(14.dp), color = colors.primaryContainer) {
-                Image(painterResource(R.drawable.priva_icon), contentDescription = null, modifier = Modifier.size(46.dp))
-            }
-            Spacer(Modifier.width(12.dp))
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.priva_icon), contentDescription = null,
+                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)))
+            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black)
+                Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black)
                 Text("مساحة تصفح مستقلة", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
             }
             IconButton(onClick = { onPanel("settings") }) { Icon(Icons.Default.Settings, "الإعدادات", tint = colors.onSurfaceVariant) }
         }
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("ماذا تريد أن تفتح؟", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Text("ابحث على الويب أو انتقل مباشرة إلى موقعك المفضل.", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(top = 20.dp)) {
+            Text("ماذا تريد أن تفتح؟", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text("ابحث على الويب أو انتقل مباشرة إلى موقعك المفضل.", color = colors.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall)
         }
-        Surface(onClick = onSearch, shape = RoundedCornerShape(21.dp),
-            color = colors.surface, border = BorderStroke(1.dp, colors.outlineVariant),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 62.dp)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Surface(onClick = onSearch, shape = CircleShape, color = colors.surface, shadowElevation = 3.dp,
+            border = BorderStroke(1.dp, colors.outlineVariant), modifier = Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Search, null, tint = colors.primary, modifier = Modifier.size(22.dp))
                 Text("ابحث أو أدخل عنوان موقع", Modifier.weight(1f).padding(horizontal = 12.dp), color = colors.onSurfaceVariant)
-                Surface(shape = CircleShape, color = colors.primaryContainer) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = colors.primary,
-                        modifier = Modifier.padding(8.dp).size(18.dp))
-                }
+                Icon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = colors.primary, modifier = Modifier.size(20.dp))
             }
         }
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                SettingLabel("اختصارات سريعة")
-                Spacer(Modifier.weight(1f))
-                Text("بنقرة واحدة", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-            }
-            val shortcuts = listOf(
-                Triple("بحث ويب", searchHome, Icons.Default.Search),
-                Triple("ويكيبيديا", "https://ar.wikipedia.org/", Icons.Default.Info),
-                Triple("يوتيوب", "https://m.youtube.com/", Icons.Default.PlayArrow),
-                Triple("GitHub", "https://github.com/", Icons.Default.Build),
-            )
-            shortcuts.chunked(2).forEach { rowLinks ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    rowLinks.forEach { (label, url, icon) ->
-                        QuickLinkCard(label, icon, Modifier.weight(1f)) { onNavigate(url) }
-                    }
-                    if (rowLinks.size == 1) Spacer(Modifier.weight(1f))
-                }
-            }
-        }
-        Surface(shape = RoundedCornerShape(24.dp), color = colors.primaryContainer) {
-            Column(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(colors.primaryContainer, colors.surfaceVariant)))
-                .padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(Modifier.size(42.dp), shape = RoundedCornerShape(14.dp), color = colors.surface.copy(alpha = .72f)) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.AccountCircle, null, tint = colors.primary)
-                        }
-                    }
-                    Column(Modifier.weight(1f).padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("ملف التصفح", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-                        Text(state.profileName, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
-                    }
-                    TextButton(onClick = { onPanel("connection") }) { Text("التفاصيل") }
-                }
-                Text(if (state.direct) "اتصال مباشر · بدون بروكسي" else "إعدادات بروكسي مستقلة لهذا الملف",
-                    color = colors.onPrimaryContainer, style = MaterialTheme.typography.bodySmall)
-                if (state.direct) Text("قد يظهر عنوان اتصالك الحقيقي للمواقع.", color = colors.error,
-                    style = MaterialTheme.typography.labelSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    AssistChip(onClick = { onPanel("bookmarks") }, label = { Text("${state.library.bookmarks.size} محفوظة") },
-                        leadingIcon = { Icon(Icons.Default.Star, null, Modifier.size(16.dp)) })
-                    AssistChip(onClick = { onPanel("history") }, label = { Text("السجل") },
-                        leadingIcon = { Icon(Icons.Default.DateRange, null, Modifier.size(16.dp)) })
-                }
-            }
+        val shortcuts = listOf(
+            Triple("بحث ويب", searchHome, Icons.Default.Search),
+            Triple("ويكيبيديا", "https://ar.wikipedia.org/", Icons.Default.Info),
+            Triple("يوتيوب", "https://m.youtube.com/", Icons.Default.PlayArrow),
+            Triple("GitHub", "https://github.com/", Icons.Default.Build),
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            shortcuts.forEach { (label, url, icon) -> QuickLinkCard(label, icon, Modifier.weight(1f)) { onNavigate(url) } }
         }
         val recent = state.library.bookmarks.take(3).ifEmpty { state.library.history.take(3) }
-        if (recent.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (recent.isNotEmpty()) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(if (state.library.bookmarks.isNotEmpty()) "المحفوظات الأخيرة" else "تابع من حيث توقفت",
                     Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
                 TextButton(onClick = { onPanel(if (state.library.bookmarks.isNotEmpty()) "bookmarks" else "history") }) { Text("عرض الكل") }
             }
             recent.forEach { page -> PageRow(page, onClick = { onNavigate(page.url) }) }
+        }
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            HorizontalDivider(color = colors.outlineVariant)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.AccountCircle, null, tint = colors.primary)
+                Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                    Text(state.profileName, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
+                    Text(if (state.direct) "اتصال مباشر · بدون بروكسي" else "إعدادات بروكسي مستقلة لهذا الملف",
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                    if (state.direct) Text("قد يظهر عنوان اتصالك الحقيقي للمواقع.", color = colors.error,
+                        style = MaterialTheme.typography.labelSmall)
+                }
+                TextButton(onClick = { onPanel("connection") }) { Text("التفاصيل") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AssistChip(onClick = { onPanel("bookmarks") }, label = { Text("${state.library.bookmarks.size} محفوظة") },
+                    leadingIcon = { Icon(Icons.Default.Star, null, Modifier.size(16.dp)) })
+                AssistChip(onClick = { onPanel("history") }, label = { Text("السجل") },
+                    leadingIcon = { Icon(Icons.Default.DateRange, null, Modifier.size(16.dp)) })
+            }
         }
         Text("البيانات محفوظة محليًا داخل هذا الملف فقط.", color = colors.onSurfaceVariant,
             style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(bottom = 12.dp))
@@ -900,27 +876,14 @@ internal fun BrowserStartPage(state: BrowserStartState, onSearch: () -> Unit, on
 @Composable
 private fun QuickLinkCard(label: String, icon: ImageVector, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.outlineVariant),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(horizontal = 11.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Surface(Modifier.size(36.dp), shape = RoundedCornerShape(12.dp), color = colors.primaryContainer) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(icon, null, tint = colors.primary, modifier = Modifier.size(19.dp))
-                }
+    Column(modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Surface(Modifier.size(52.dp), shape = CircleShape, color = colors.surfaceVariant) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = colors.primary, modifier = Modifier.size(22.dp))
             }
-            Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-            Icon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
         }
+        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
     }
 }
 
@@ -929,10 +892,8 @@ internal fun BrowserNavigationDock(home: Boolean, back: Boolean, forward: Boolea
                            onBack: () -> Unit, onForward: () -> Unit, onHome: () -> Unit, onTabs: () -> Unit, onMenu: () -> Unit) {
     if (!home) return
     val colors = MaterialTheme.colorScheme
-    Surface(color = colors.surface, border = BorderStroke(1.dp, colors.outlineVariant),
-        shape = RoundedCornerShape(26.dp), modifier = Modifier.fillMaxWidth()
-            .semantics { contentDescription = "أدوات الصفحة الرئيسية" }
-            .padding(horizontal = 16.dp, vertical = 10.dp)) {
+    Surface(color = colors.surface, shadowElevation = 6.dp, modifier = Modifier.fillMaxWidth()
+            .semantics { contentDescription = "أدوات الصفحة الرئيسية" }) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Row(Modifier.fillMaxWidth().padding(vertical = 7.dp, horizontal = 5.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {

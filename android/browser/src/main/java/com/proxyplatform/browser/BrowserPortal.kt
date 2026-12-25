@@ -106,7 +106,7 @@ class BrowserHomeActivity : ComponentActivity() {
             pendingAutoSyncProfileId = it
         }
         setContent {
-            BrowserTheme("dark") {
+            BrowserTheme("light") {
                 androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     BrowserPortalApp(
                         pendingAutoSyncProfileId = pendingAutoSyncProfileId,
@@ -784,11 +784,10 @@ private fun BrowserDashboard(
             TextButton(onClick = onLogout) { Text("خروج") }
         }
         Spacer(Modifier.height(12.dp))
-        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, Line),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(
-                Modifier.fillMaxWidth()
-                    .background(Brush.horizontalGradient(listOf(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.surfaceVariant)))
-                    .padding(18.dp),
+                Modifier.fillMaxWidth().padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -802,7 +801,7 @@ private fun BrowserDashboard(
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
-                    Surface(Modifier.size(46.dp), shape = RoundedCornerShape(15.dp), color = Canvas) {
+                    Surface(Modifier.size(46.dp), shape = RoundedCornerShape(15.dp), color = MaterialTheme.colorScheme.primaryContainer) {
                         Box(contentAlignment = Alignment.Center) {
                             Text("${profiles.size}", color = Primary, fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleMedium)
                         }
@@ -1221,8 +1220,8 @@ private fun BrowserProfileEditor(
                 }
             }
             if (proxyId == "direct") {
-                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF30271A)), shape = RoundedCornerShape(18.dp)) {
-                    Text("سيستخدم المتصفح الإنترنت مباشرةً من الهاتف. لن يمر الاتصال عبر خادم وسيط أو بروكسي، وقد يظهر عنوان اتصالك الحقيقي للمواقع.", Modifier.fillMaxWidth().padding(16.dp), color = Color(0xFFFFD18A), style = MaterialTheme.typography.bodySmall)
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF4E0)), shape = RoundedCornerShape(18.dp)) {
+                    Text("سيستخدم المتصفح الإنترنت مباشرةً من الهاتف. لن يمر الاتصال عبر خادم وسيط أو بروكسي، وقد يظهر عنوان اتصالك الحقيقي للمواقع.", Modifier.fillMaxWidth().padding(16.dp), color = Color(0xFF7A4F00), style = MaterialTheme.typography.bodySmall)
                 }
             } else if (proxyId == "manual") {
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
