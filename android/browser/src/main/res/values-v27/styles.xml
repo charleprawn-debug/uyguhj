@@ -1,5 +1,5 @@
 <resources>
     <style name="KunBrowserTheme" parent="@style/KunBrowserThemeBase">
-        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowLightNavigationBar">true</item>
     </style>
 </resources>

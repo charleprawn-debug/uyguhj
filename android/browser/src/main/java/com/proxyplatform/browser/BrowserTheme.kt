@@ -24,10 +24,10 @@ private val DayColors = lightColorScheme(
     primary = Color(0xFF6541C5), onPrimary = Color.White,
     primaryContainer = Color(0xFFECE5FF), onPrimaryContainer = Color(0xFF29124F),
     secondary = Color(0xFF006C5B), onSecondary = Color.White,
-    background = Color(0xFFF8F7FC), onBackground = Color(0xFF1A1824),
+    background = Color.White, onBackground = Color(0xFF1A1824),
     surface = Color.White, onSurface = Color(0xFF1A1824),
-    surfaceVariant = Color(0xFFEFEDF5), onSurfaceVariant = Color(0xFF625D71),
-    outline = Color(0xFF827B90), outlineVariant = Color(0xFFE4DFED),
+    surfaceVariant = Color(0xFFF4F3F8), onSurfaceVariant = Color(0xFF625D71),
+    outline = Color(0xFF827B90), outlineVariant = Color(0xFFE9E7EF),
     error = Color(0xFFB3261E), onError = Color.White,
 )
 

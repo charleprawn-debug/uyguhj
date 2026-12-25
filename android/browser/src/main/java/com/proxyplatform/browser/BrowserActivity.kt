@@ -175,6 +175,8 @@ internal class BrowserTab(
     var errorHost by mutableStateOf<String?>(null)
     var viewGeneration by mutableStateOf(0)
     var cancelPermission: (() -> Unit)? = null
+    /** A page dialog is cancelled by the same events as a permission dialog. */
+    val onPromptCancel: (() -> Unit) -> Unit = { cancelPermission = it }
     var restorePending = false
     var viewReady = false
     var pendingLoadUri: String? = null
@@ -219,7 +221,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
     /** «حماية عالية بدون عزل»: no spoofing/noise; real phone values show. */
     var activeNoIsolation by mutableStateOf(false)
         private set
-    var library by mutableStateOf(BrowserLibrary())
+    var library by mutableStateOf(BrowserLibrary(theme = "light"))
         private set
     var storageError by mutableStateOf<String?>(null)
         private set
@@ -320,6 +322,15 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 history = preferences.getStringSet("history_${config.profileId}", emptySet()).orEmpty()
                     .filter(BrowserLibrary::safePage).map { BrowserPage(it) },
             )
+            // White by default: move profiles off the old "system" default once; the
+            // user can still pick dark or system afterwards in settings.
+            if (!preferences.getBoolean("light_default_applied", false)) {
+                if (library.theme == "system") library = library.copy(theme = "light")
+                // Mark as applied only once the new value is actually on disk.
+                runCatching { libraryStore?.save(library) }.onSuccess {
+                    preferences.edit().putBoolean("light_default_applied", true).apply()
+                }
+            }
             // No page, including popups, may navigate before document_start scripts are registered.
             connectionReady = false
             val socks5BridgePort = if (config.connectionReady && config.mode == "profile" && config.proxyProtocol == "socks5") {
@@ -1416,7 +1427,40 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 }
                 return GeckoResult.fromValue(response)
             }
+
+            // Returning null dismisses the prompt: background or stale tabs never open dialogs.
+            override fun onChoicePrompt(session: GeckoSession, prompt: GeckoSession.PromptDelegate.ChoicePrompt) =
+                pagePrompt(session) { tab -> BrowserPrompts.choice(activity, prompt, tab.onPromptCancel) }
+
+            override fun onAlertPrompt(session: GeckoSession, prompt: GeckoSession.PromptDelegate.AlertPrompt) =
+                pagePrompt(session) { tab -> BrowserPrompts.alert(activity, prompt, tab.onPromptCancel) }
+
+            override fun onButtonPrompt(session: GeckoSession, prompt: GeckoSession.PromptDelegate.ButtonPrompt) =
+                pagePrompt(session) { tab -> BrowserPrompts.confirm(activity, prompt, tab.onPromptCancel) }
+
+            override fun onTextPrompt(session: GeckoSession, prompt: GeckoSession.PromptDelegate.TextPrompt) =
+                pagePrompt(session) { tab -> BrowserPrompts.text(activity, prompt, tab.onPromptCancel) }
+
+            override fun onDateTimePrompt(session: GeckoSession, prompt: GeckoSession.PromptDelegate.DateTimePrompt) =
+                pagePrompt(session) { tab -> BrowserPrompts.dateTime(activity, prompt, tab.onPromptCancel) }
+
+            override fun onColorPrompt(session: GeckoSession, prompt: GeckoSession.PromptDelegate.ColorPrompt) =
+                pagePrompt(session) { tab -> BrowserPrompts.color(activity, prompt, tab.onPromptCancel) }
+
+            // The system picker backgrounds the browser, so it is not tied to onStop cancellation.
+            override fun onFilePrompt(session: GeckoSession, prompt: GeckoSession.PromptDelegate.FilePrompt) =
+                pagePrompt(session) { BrowserPrompts.file(activity, prompt) }
         })
+    }
+
+    private fun pagePrompt(
+        session: GeckoSession,
+        show: (BrowserTab) -> GeckoResult<GeckoSession.PromptDelegate.PromptResponse>,
+    ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
+        val tab = tabs.firstOrNull { it.session === session } ?: return null
+        if (!isLiveTab(tab) || tab.id != selectedTabId || activity.isFinishing) return null
+        tab.cancelPermission?.invoke()
+        return show(tab)
     }
 
     // Incoming extension messages are JSONObjects, but JNI callback replies must

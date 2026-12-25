@@ -24,7 +24,7 @@ class BrowserCleanupActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            BrowserTheme("dark") {
+            BrowserTheme("light") {
                 BackHandler { /* Do not report success/cancellation halfway through deletion. */ }
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Column(Modifier.fillMaxSize().safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally,
