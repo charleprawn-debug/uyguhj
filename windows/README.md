@@ -91,19 +91,18 @@ CI; never commit a certificate or its password.
 
 ## CI
 
-`.github/workflows/windows.yml` runs on `workflow_dispatch` and on pushes to
-`feat/professional-browser-hardening` touching `windows/**` or the workflow
-itself: `windows-latest`, Node 22 with npm cache, `npm ci`, `npm test`,
-`npm run dist`, then uploads the `.exe` files plus `SHA256SUMS.txt` as the
-`kun-browser-windows-x64` artifact. It publishes no GitHub Release.
-(That artifact name still carries the pre-rename name; renaming it to
-`privA-windows-x64` requires editing the workflow on the remote.)
+`.github/workflows/windows.yml` and `linux.yml` run on `workflow_dispatch`, on
+pushes to `main` touching `windows/**`, and on `desktop-v*` tags. Each runs
+`npm ci`, `npm test`, builds the installers and uploads them with SHA-256
+checksums as workflow artifacts (30-day retention). A `desktop-v*` tag also
+attaches them to a **draft** GitHub release; publish it manually after testing.
 
-`.github/workflows/linux.yml` mirrors it for Linux: same triggers,
-`ubuntu-latest`, Node 22 with npm cache, `npm ci`, `npm test`,
-`fakeroot`/`dpkg` install, `npm run dist:linux`, then uploads the
-AppImage, the deb and `SHA256SUMS.txt` as the `priva-linux-x64` artifact
-(30-day retention). It also publishes no GitHub Release.
+## Wallet and packages
+
+Same account, balance and plans as Android (USDT BEP20 top-up, TXID
+verification). A new or duplicated profile needs an active plan with room;
+existing profiles keep working. Deploy `database/17_lock_down_money_functions.sql`
+and the matching backend together.
 
 ## Name and upgrade compatibility
 

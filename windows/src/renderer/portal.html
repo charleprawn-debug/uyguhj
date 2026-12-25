@@ -79,6 +79,7 @@
           <option value="light">فاتح</option>
           <option value="dark">داكن</option>
         </select>
+        <button id="btn-account" type="button" class="primary-btn small">المحفظة والباقات</button>
         <button id="btn-refresh-proxies" type="button" class="ghost-btn">تحديث البروكسيات</button>
         <button id="btn-sync-all" type="button" class="ghost-btn">مزامنة الكل</button>
         <button id="btn-logout" type="button" class="ghost-btn danger">خروج</button>
@@ -97,6 +98,7 @@
         <span id="sync-spinner" class="spinner hidden" aria-label="جارٍ المزامنة"></span>
       </div>
     </div>
+    <button id="plan-strip" type="button" class="plan-strip"></button>
     <p id="home-warning" class="warning hidden"></p>
 
     <div class="toolbar">
@@ -183,6 +185,53 @@
         <tbody id="profile-rows"></tbody>
       </table>
     </div>
+  </section>
+
+  <!-- Wallet and packages -->
+  <section id="account-view" class="editor-view hidden">
+    <header class="topbar">
+      <button id="account-back" type="button" class="ghost-btn">رجوع</button>
+      <h1>المحفظة والباقات</h1>
+      <button id="account-refresh" type="button" class="ghost-btn">تحديث</button>
+    </header>
+    <p id="account-error" class="error hidden" role="alert"></p>
+
+    <div class="account-summary">
+      <div class="card"><span class="muted">رصيد المحفظة</span><strong id="wallet-balance">—</strong></div>
+      <div class="card"><span class="muted">الباقة الحالية</span><strong id="plan-name">—</strong><span id="plan-detail" class="muted"></span></div>
+      <div class="card"><span class="muted">الحساب</span><strong id="account-owner" class="ltr"></strong></div>
+    </div>
+
+    <h2 class="section-title">شحن المحفظة · USDT BEP20</h2>
+    <div class="card">
+      <div id="topup-new">
+        <label class="field"><span>المبلغ (USDT)</span>
+          <input id="topup-amount" type="text" inputmode="decimal" maxlength="18" dir="ltr">
+        </label>
+        <button id="topup-create" type="button" class="primary-btn">متابعة إلى الدفع</button>
+      </div>
+      <div id="topup-pending" class="hidden">
+        <p id="topup-instructions"></p>
+        <div class="address-row">
+          <code id="topup-address" class="ltr"></code>
+          <button id="topup-copy" type="button" class="ghost-btn small">نسخ</button>
+        </div>
+        <p class="warning">أرسل USDT على شبكة BEP20 فقط. التحويل على شبكة أخرى قد يضيع نهائيًا.</p>
+        <label class="field"><span>TXID / رقم المعاملة</span>
+          <input id="topup-txid" type="text" maxlength="66" dir="ltr" placeholder="0x…">
+        </label>
+        <div class="address-row">
+          <button id="topup-verify" type="button" class="primary-btn">تأكيد الطلب والتحقق</button>
+          <button id="topup-cancel" type="button" class="ghost-btn">إلغاء الطلب</button>
+        </div>
+      </div>
+      <p id="topup-message" class="hint hidden" role="status"></p>
+      <p id="topup-error" class="error hidden" role="alert"></p>
+    </div>
+
+    <h2 class="section-title">الباقات</h2>
+    <p class="hint">يُخصم السعر من رصيد المحفظة، وتحل الباقة الجديدة محل الحالية.</p>
+    <div id="plan-grid" class="plan-grid"></div>
   </section>
 
   <!-- Editor -->
@@ -412,5 +461,6 @@
   </div>
 </div>
 <script src="portal.js"></script>
+<script src="account.js"></script>
 </body>
 </html>

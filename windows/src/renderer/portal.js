@@ -195,6 +195,7 @@ function render(nextState) {
     // screen: show the auth form with the reason, email prefilled.
     if (!state.signedIn) selectedIds.clear();
     $('editor-view').classList.add('hidden');
+    $('account-view').classList.add('hidden');
     $('home-view').classList.add('hidden');
     $('auth-view').classList.remove('hidden');
     const emailValue = state.email || state.lastEmail;
@@ -209,8 +210,10 @@ function render(nextState) {
   }
   $('auth-view').classList.add('hidden');
   const editorOpen = !$('editor-view').classList.contains('hidden');
-  $('home-view').classList.toggle('hidden', editorOpen);
+  const accountOpen = !$('account-view').classList.contains('hidden');
+  $('home-view').classList.toggle('hidden', editorOpen || accountOpen);
   renderHome();
+  renderAccount();
 }
 
 function syncFilterOptions(profiles) {
@@ -255,6 +258,7 @@ function filteredProfiles(profiles) {
 function renderHome() {
   if (!state || !state.signedIn) return;
   $('account-email').textContent = state.email;
+  renderPlanStrip();
   const profiles = state.profiles || [];
   const withState = profiles.filter((p) => p.windowsStateRevision > 0 || p.stateRevision > 0).length;
   const openCount = profiles.filter((p) => profileStatus(p.id) !== 'closed').length;
@@ -1428,6 +1432,15 @@ function updateEditorReadiness() {
 }
 
 function openEditor(profile) {
+  const plan = !profile && state.billing && state.billing.overview;
+  if (plan) {
+    const limit = plan.activePlan ? plan.activePlan.profileLimit : 0;
+    if (Math.max((state.profiles || []).length, plan.profileCount) >= limit) {
+      showToast(limit ? 'وصلت إلى حد ' + limit + ' بروفايل في باقتك.' : 'اختر باقة أولًا لإنشاء بروفايل.');
+      openAccount();
+      return;
+    }
+  }
   editingId = profile ? profile.id : '';
   editorTouched.clear();
   regeneratePending = false;
@@ -2013,8 +2026,11 @@ function wire() {
   });
 }
 
-wire();
-window.kun.portal.getState().then(render).catch((error) => {
-  $('loading-text').textContent = 'تعذّر تحميل privA: ' + error.message;
-  showToast(error.message);
+// Start only after account.js (loaded next) has defined the wallet view helpers.
+document.addEventListener('DOMContentLoaded', () => {
+  wire();
+  window.kun.portal.getState().then(render).catch((error) => {
+    $('loading-text').textContent = 'تعذّر تحميل privA: ' + error.message;
+    showToast(error.message);
+  });
 });

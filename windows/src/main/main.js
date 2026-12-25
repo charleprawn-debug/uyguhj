@@ -10,6 +10,7 @@ const { ApiClient } = require('./api');
 const { SyncService } = require('./sync');
 const { ProfileService, windowsPresets } = require('./profiles');
 const { BrowserManager, STATE_DOWNLOAD_FAILED_MESSAGE } = require('./browserWindow');
+const { BillingService } = require('./billing');
 const sessionPolicy = require('./sessionPolicy');
 const { probeProxy } = require('./proxyCheck');
 const { isObject, str, cleanId, arabicError, shouldUseLegacyKunUserData } = require('./util');
@@ -48,6 +49,7 @@ let store = null;
 let api = null;
 let sync = null;
 let profiles = null;
+let billing = null;
 let browserManager = null;
 let portalWindow = null;
 let accountProxies = [];
@@ -120,6 +122,7 @@ function portalState() {
       lastSyncAt: (bucket && bucket.lastSyncAt) || syncStatus.lastSyncAt || '',
       lastError: (bucket && bucket.lastSyncError) || '',
     },
+    billing: email ? billing.publicState() : { overview: null, pendingTopup: null },
     appVersion: app.getVersion(),
     chromeVersion: process.versions.chrome || '',
   };
@@ -207,6 +210,7 @@ async function afterSignIn(email, password, tokens) {
   pushPortalState();
   await runAccountSync('login');
   await refreshAccountProxies();
+  await billing.refresh().catch(() => {});
   pushPortalState();
 }
 
@@ -416,6 +420,7 @@ function registerIpc() {
       await waitForAllOpensToSettle();
       await browserManager.closeAll();
       store.clearSession();
+      billing.reset();
       authExpired = false;
       accountProxies = [];
       accountProxiesError = '';
@@ -448,7 +453,26 @@ function registerIpc() {
     });
   });
 
+  const billingAction = (channel, fn) => handlePortal(channel, async (payload) => {
+    if (!isSignedIn()) throw new Error('سجّل الدخول أولًا.');
+    if (authExpired) throw new Error(SESSION_EXPIRED_MESSAGE);
+    try {
+      const result = await fn(payload);
+      return Object.assign({ result }, { state: portalState() });
+    } finally {
+      pushPortalState();
+    }
+  });
+  billingAction('portal:billing-refresh', async () => { await billing.refresh(); });
+  billingAction('portal:plan-purchase', async (payload) => { await billing.purchase(str(payload.planId, 128)); });
+  billingAction('portal:topup-create', async (payload) => { await billing.createTopup(str(payload.amount, 40)); });
+  billingAction('portal:topup-verify', async (payload) => billing.verifyTopup(str(payload.txid, 100)));
+  billingAction('portal:topup-cancel', async () => { billing.cancelTopup(); });
+
   handlePortal('portal:save-profile', async (payload) => {
+    // Only new profiles count against the plan; existing ones stay editable.
+    const draftId = isObject(payload.profile) ? str(payload.profile.id, 128) : '';
+    if (!draftId || !profiles.get(draftId)) await billing.assertCanCreate(profiles.list().length);
     const result = await profiles.save(payload.profile);
     pushPortalState();
     return Object.assign({}, result, { state: portalState() });
@@ -490,6 +514,7 @@ function registerIpc() {
 
   handlePortal('portal:duplicate-profile', async (payload) => {
     const id = cleanId(payload.id);
+    await billing.assertCanCreate(profiles.list().length);
     const result = await profiles.duplicate(id);
     pushPortalState();
     return Object.assign({}, result, { state: portalState() });
@@ -666,6 +691,7 @@ async function init() {
     getAccountProxies: () => accountProxies,
     probeProxy,
   });
+  billing = new BillingService({ api, store, getEmail: currentEmail });
   browserManager = new BrowserManager({
     store,
     sync,
@@ -691,6 +717,7 @@ async function init() {
 
   if (isSignedIn()) {
     runAccountSync('startup').then(() => refreshAccountProxies()).catch(() => {});
+    billing.refresh().then(pushPortalState).catch(() => {});
   }
 }
 

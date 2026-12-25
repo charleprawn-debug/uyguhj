@@ -69,7 +69,15 @@
       "createStartMenuShortcut": true,
       "oneClick": false,
       "perMachine": false,
-      "shortcutName": "privA"
+      "shortcutName": "privA",
+      "multiLanguageInstaller": true,
+      "installerLanguages": [
+        "ar_SA",
+        "en_US"
+      ],
+      "runAfterFinish": true,
+      "uninstallDisplayName": "privA",
+      "deleteAppDataOnUninstall": false
     },
     "portable": {
       "artifactName": "privA-${version}-win-${arch}-Portable.${ext}"
@@ -93,7 +101,15 @@
         }
       ]
     },
-    "copyright": "Copyright © 2026 privA"
+    "copyright": "Copyright © 2026 privA",
+    "electronFuses": {
+      "runAsNode": false,
+      "enableCookieEncryption": true,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true
+    }
   },
   "description": "privA — isolated per-profile browsing with proxy, fingerprint and E2E cloud sync",
   "devDependencies": {
@@ -122,7 +138,7 @@
     "predist:portable": "node scripts/prepare-icon.js",
     "prepack": "node scripts/prepare-icon.js"
   },
-  "version": "0.5.0",
+  "version": "0.6.0",
   "author": "uyguhj maintainers",
   "desktopName": "privA.desktop",
   "license": "UNLICENSED"
