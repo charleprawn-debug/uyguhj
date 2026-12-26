@@ -19,7 +19,14 @@ export function createApp() {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
   app.use(helmet());
-  app.use(cors({ origin: (origin, callback) => !origin || config.corsOrigins.includes(origin) ? callback(null, true) : callback(new Error('CORS policy violation')), credentials: true }));
+  // Public read-only app endpoints (downloads & version check) must be reachable
+  // from the standalone landing page hosted on a separate custom domain.
+  const publicAppCors = cors({ origin: '*', credentials: false });
+  const strictApiCors = cors({
+    origin: (origin, callback) => (!origin || config.corsOrigins.includes(origin) ? callback(null, true) : callback(new Error('CORS policy violation'))),
+    credentials: true,
+  });
+  app.use((req, res, next) => (req.path.startsWith('/api/v1/app/') || req.path === '/api/v1/app' ? publicAppCors(req, res, next) : strictApiCors(req, res, next)));
   app.use('/api/v1/payments/oxapay/webhook', express.raw({ type: 'application/json', limit: '256kb' }));
   app.use('/api/v1/me/browser-profiles/:profileId/state', express.json({ limit: '24mb' }));
   app.use(express.json({ limit: '1mb' }));

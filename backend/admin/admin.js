@@ -38,13 +38,13 @@ function bindFeatureCards(root) { root.querySelectorAll('input[name="features"]'
 
 async function load() {
   try {
-    const [overview, users, plans, methods, topups, variables, androidVersion] = await Promise.all([api('/overview'), api('/users'), api('/subscription-plans'), api('/top-up-methods'), api('/top-up-requests?status=pending'), api('/variables'), api('/android-browser-version')]);
+    const [overview, users, plans, methods, topups, variables, androidVersion, appDownloads] = await Promise.all([api('/overview'), api('/users'), api('/subscription-plans'), api('/top-up-methods'), api('/top-up-requests?status=pending'), api('/variables'), api('/android-browser-version'), api('/app-downloads')]);
     state = { users: users.data || [], plans: plans.data || [] };
     const counts = overview.data.counts || {};
     $('#stats').innerHTML = [
       ['👥', 'إجمالي المستخدمين', counts.users], ['✓', 'الاشتراكات النشطة', overview.data.activeSubscriptions], ['◆', 'خطط الاشتراك', state.plans.length], ['₿', 'طلبات الشحن المعلقة', (topups.data || []).length], ['↗', 'جلسات الاتصال', counts.connection_sessions],
     ].map(([icon, label, value]) => `<article class="stat"><div class="icon">${icon}</div><b>${value ?? 0}</b><span>${label}</span></article>`).join('');
-    renderUsers(); renderSubscriptionPlans(); renderTopupMethods(methods.data || []); renderTopups(topups.data || []); renderVariables(variables.data || {}); renderAndroidVersion(androidVersion.data || {});
+    renderUsers(); renderSubscriptionPlans(); renderTopupMethods(methods.data || []); renderTopups(topups.data || []); renderVariables(variables.data || {}); renderAndroidVersion(androidVersion.data || {}); renderAppDownloads(appDownloads.data || {});
   } catch (error) { if ([401, 403].includes(error.status)) { localStorage.removeItem(tokenKey); location.reload(); return; } toast('تعذر تحميل بيانات اللوحة', true); }
 }
 
@@ -116,6 +116,76 @@ function renderAndroidVersion(values) {
         }),
       });
       toast('تم تحديث رقم الإصدار المقبول بنجاح');
+      await load();
+    });
+  };
+}
+
+function renderAppDownloads(values) {
+  const platforms = values.platforms || {};
+  const meta = [
+    { key: 'android', title: 'نسخة الأندرويد (Android APK)', placeholder: 'https://.../priva-android.apk' },
+    { key: 'windows', title: 'نسخة ويندوز (Windows)', placeholder: 'https://.../Priva-Setup.exe' },
+    { key: 'linux', title: 'نسخة لينكس (Linux)', placeholder: 'https://.../Priva-x86_64.AppImage' },
+  ];
+  const activeCount = meta.filter((m) => platforms[m.key]?.enabled).length;
+  const cards = meta.map((m) => {
+    const item = platforms[m.key] || {};
+    return `<div class="field full" style="border:1px solid var(--line);border-radius:16px;padding:18px;background:#fafbfe">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap">
+        <b style="font-size:16px;color:var(--ink)">${m.title}</b>
+        <label class="check ${item.enabled ? 'selected' : ''}" style="padding:8px 12px">
+          <input type="checkbox" name="${m.key}_enabled" ${item.enabled ? 'checked' : ''}>
+          <span>${item.enabled ? 'مفعلة على صفحة الهبوط' : 'متوقفة (مخفية عن المستخدمين)'}</span>
+        </label>
+      </div>
+      <div class="form-grid">
+        <label class="field full">رابط التحميل المباشر (HTTPS)<input class="input" name="${m.key}_url" type="url" value="${esc(item.downloadUrl || '')}" placeholder="${m.placeholder}" spellcheck="false" dir="ltr"></label>
+        <label class="field">رقم الإصدار الظاهر (اختياري)<input class="input" name="${m.key}_version" value="${esc(item.versionLabel || '')}" placeholder="مثال: v0.4.0" dir="ltr"></label>
+        <label class="field">حجم الملف (اختياري)<input class="input" name="${m.key}_size" value="${esc(item.fileSize || '')}" placeholder="مثال: 48 MB" dir="ltr"></label>
+        <label class="field full">ملاحظة قصيرة للنسخة (اختياري)<input class="input" name="${m.key}_notes" maxlength="300" value="${esc(item.notes || '')}" placeholder="مثال: تحسينات الحماية والأداء"></label>
+      </div>
+    </div>`;
+  }).join('');
+
+  $('#appDownloads').innerHTML = `<div class="toolbar"><div><h2>صفحة الهبوط وروابط التحميل</h2><span class="muted">فعّل أو عطّل أي نسخة وضع رابط التحميل المباشر لها، واربط زر التحديث الإجباري بصفحة الهبوط</span></div><span class="pill ${activeCount ? '' : 'off'}">${activeCount} / 3 نسخ مفعلة</span></div>
+    <form id="appDownloadsForm" class="form-grid">
+      <label class="field full">رابط صفحة الهبوط (الدومين المستقل)<input class="input" name="landingPageUrl" type="url" value="${esc(values.landingPageUrl || '')}" placeholder="https://priva.yourdomain.com" spellcheck="false" dir="ltr"><small class="muted">عند إجبار مستخدم الأندرويد على التحديث، يأخذه زر «تحديث التطبيق» تلقائيًا إلى هذا الرابط (ما لم تحدد رابطًا خاصًا في تبويب إصدار الأندرويد).</small></label>
+      ${cards}
+      <div class="field full"><div class="section-note">يمكنك تفعيل نسخة واحدة فقط (مثل الأندرويد) وإطفاء الباقي، أو تفعيل ويندوز ولينكس وإطفاء الأندرويد؛ تتحدث صفحة الهبوط فورًا دون إعادة نشر.</div><button class="btn" type="submit">حفظ إعدادات صفحة الهبوط والتحميلات</button></div>
+    </form>`;
+
+  $('#appDownloadsForm').querySelectorAll('input[type="checkbox"]').forEach((box) => {
+    box.addEventListener('change', () => {
+      const label = box.closest('.check');
+      label.classList.toggle('selected', box.checked);
+      label.querySelector('span').textContent = box.checked ? 'مفعلة على صفحة الهبوط' : 'متوقفة (مخفية عن المستخدمين)';
+    });
+  });
+
+  $('#appDownloadsForm').onsubmit = (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const readPlatform = (key) => ({
+      enabled: form.get(`${key}_enabled`) === 'on',
+      downloadUrl: String(form.get(`${key}_url`) || '').trim(),
+      versionLabel: String(form.get(`${key}_version`) || '').trim(),
+      fileSize: String(form.get(`${key}_size`) || '').trim(),
+      notes: String(form.get(`${key}_notes`) || '').trim(),
+    });
+    action(async () => {
+      await api('/app-downloads', {
+        method: 'PUT',
+        body: JSON.stringify({
+          landingPageUrl: String(form.get('landingPageUrl') || '').trim(),
+          platforms: {
+            android: readPlatform('android'),
+            windows: readPlatform('windows'),
+            linux: readPlatform('linux'),
+          },
+        }),
+      });
+      toast('تم حفظ روابط التحميل وإعدادات صفحة الهبوط بنجاح');
       await load();
     });
   };

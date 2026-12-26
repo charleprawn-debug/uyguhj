@@ -4,8 +4,23 @@ import {
   getAndroidBrowserVersionPolicy,
   parseVersionCode,
 } from '../services/appVersionPolicy';
+import { getAppDownloadsConfig, toPublicAppDownloads } from '../services/appDownloads';
 
 const router = Router();
+
+router.get('/downloads', async (_req, res) => {
+  try {
+    const config = await getAppDownloadsConfig();
+    return res.json({ data: toPublicAppDownloads(config) });
+  } catch {
+    return res.status(500).json({
+      error: {
+        code: 'DOWNLOADS_UNAVAILABLE',
+        message: 'تعذر تحميل روابط التنزيل حاليًا.',
+      },
+    });
+  }
+});
 
 router.get('/android-browser/version', async (req, res) => {
   try {

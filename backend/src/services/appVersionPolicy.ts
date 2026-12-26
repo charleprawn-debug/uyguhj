@@ -1,4 +1,5 @@
 import { getPlatformSetting, savePlatformSetting } from './platformSettings';
+import { getAppDownloadsConfig } from './appDownloads';
 
 export const ANDROID_BROWSER_PLATFORM = 'android-browser';
 export const MIN_VERSION_CODE_SETTING_KEY = 'android_browser_min_version_code';
@@ -54,14 +55,16 @@ export async function getAndroidBrowserVersionPolicy(options?: { bypassCache?: b
     return cachedPolicy.value;
   }
 
-  const [rawMinVersion, rawUpdateUrl, rawUpdateMessage] = await Promise.all([
+  const [rawMinVersion, rawUpdateUrl, rawUpdateMessage, downloads] = await Promise.all([
     getPlatformSetting(MIN_VERSION_CODE_SETTING_KEY),
     getPlatformSetting(UPDATE_URL_SETTING_KEY),
     getPlatformSetting(UPDATE_MESSAGE_SETTING_KEY),
+    getAppDownloadsConfig({ bypassCache: options?.bypassCache }),
   ]);
 
   const minVersionCode = parseVersionCode(rawMinVersion) ?? DEFAULT_MIN_VERSION_CODE;
-  const updateUrl = typeof rawUpdateUrl === 'string' && isValidUpdateUrl(rawUpdateUrl.trim()) ? rawUpdateUrl.trim() : '';
+  const explicitUpdateUrl = typeof rawUpdateUrl === 'string' && isValidUpdateUrl(rawUpdateUrl.trim()) ? rawUpdateUrl.trim() : '';
+  const updateUrl = explicitUpdateUrl || downloads.landingPageUrl || '';
   const updateMessage = typeof rawUpdateMessage === 'string' ? rawUpdateMessage.trim().slice(0, 500) : '';
 
   const policy: AndroidBrowserVersionPolicy = {

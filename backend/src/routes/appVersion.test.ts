@@ -82,11 +82,13 @@ jest.mock('../utils/supabase', () => {
 
 import app from '../index';
 import { invalidateAndroidBrowserVersionCache } from '../services/appVersionPolicy';
+import { invalidateAppDownloadsCache } from '../services/appDownloads';
 
-describe('Android browser versionCode enforcement', () => {
+describe('Android browser versionCode enforcement & landing downloads', () => {
   beforeEach(() => {
     settingsStore.clear();
     invalidateAndroidBrowserVersionCache();
+    invalidateAppDownloadsCache();
   });
 
   it('defaults to minVersionCode 1 and allows versionCode 6', async () => {
@@ -182,5 +184,66 @@ describe('Android browser versionCode enforcement', () => {
       .set('Authorization', 'Bearer admin-token');
     expect(adminRead.status).toBe(200);
     expect(adminRead.body.data.minVersionCode).toBe(8);
+  });
+
+  it('manages landing page URL, per-platform download toggles, cross-origin access, and updateUrl fallback', async () => {
+    // Reject enabling a platform without a downloadUrl
+    const missingUrl = await request(app)
+      .put('/api/v1/admin/app-downloads')
+      .set('Authorization', 'Bearer admin-token')
+      .send({
+        landingPageUrl: 'https://priva.example.com',
+        platforms: {
+          android: { enabled: true, downloadUrl: '' },
+          windows: { enabled: false, downloadUrl: '' },
+          linux: { enabled: false, downloadUrl: '' },
+        },
+      });
+    expect(missingUrl.status).toBe(400);
+
+    // Enable Android only; disable Windows and Linux (even if Windows has a stored URL)
+    const saved = await request(app)
+      .put('/api/v1/admin/app-downloads')
+      .set('Authorization', 'Bearer admin-token')
+      .send({
+        landingPageUrl: 'https://priva.example.com',
+        platforms: {
+          android: { enabled: true, downloadUrl: 'https://cdn.example.com/priva.apk', versionLabel: 'v0.5.0', fileSize: '46 MB', notes: 'تحديث الأمان' },
+          windows: { enabled: false, downloadUrl: 'https://cdn.example.com/priva-win.exe', versionLabel: 'v0.5.0', fileSize: '82 MB', notes: '' },
+          linux: { enabled: false, downloadUrl: '', versionLabel: '', fileSize: '', notes: '' },
+        },
+      });
+    expect(saved.status).toBe(200);
+
+    // Separate landing domain can fetch /api/v1/app/downloads via CORS, and disabled downloadUrl is stripped
+    const publicRes = await request(app)
+      .get('/api/v1/app/downloads')
+      .set('Origin', 'https://priva.example.com');
+    expect(publicRes.status).toBe(200);
+    expect(publicRes.headers['access-control-allow-origin']).toBe('*');
+    expect(publicRes.body.data.landingPageUrl).toBe('https://priva.example.com');
+    expect(publicRes.body.data.platforms.android).toMatchObject({
+      enabled: true,
+      downloadUrl: 'https://cdn.example.com/priva.apk',
+      versionLabel: 'v0.5.0',
+    });
+    expect(publicRes.body.data.platforms.windows).toMatchObject({
+      enabled: false,
+      downloadUrl: '',
+    });
+    expect(publicRes.body.data.platforms.linux.enabled).toBe(false);
+
+    // Force-update automatically falls back to landingPageUrl when updateUrl is blank
+    await request(app)
+      .put('/api/v1/admin/android-browser-version')
+      .set('Authorization', 'Bearer admin-token')
+      .send({ minVersionCode: 9, updateUrl: '', updateMessage: '' });
+
+    const blocked = await request(app)
+      .get('/api/v1/products')
+      .set('X-Client-Platform', 'android-browser')
+      .set('X-App-Version-Code', '6');
+    expect(blocked.status).toBe(426);
+    expect(blocked.body.error.updateUrl).toBe('https://priva.example.com');
   });
 });

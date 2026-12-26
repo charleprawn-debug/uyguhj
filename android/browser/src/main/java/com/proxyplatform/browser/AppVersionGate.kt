@@ -299,7 +299,7 @@ internal fun ForceUpdateScreen(
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                         shape = RoundedCornerShape(14.dp),
                     ) {
-                        Text(tr("تحميل النسخة الحديثة"), fontWeight = FontWeight.Bold)
+                        Text(tr("تحديث التطبيق"), fontWeight = FontWeight.Bold)
                     }
                 }
                 OutlinedButton(

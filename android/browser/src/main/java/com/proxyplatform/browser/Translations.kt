@@ -1202,6 +1202,10 @@ private fun translations2(): Map<String, Translation> = mapOf(
         "Download latest version",
         "नवीनतम संस्करण डाउनलोड करें",
     ),
+    "تحديث التطبيق" to Translation(
+        "Update app",
+        "ऐप अपडेट करें",
+    ),
     "التحقق مجددًا" to Translation(
         "Check again",
         "फिर से जाँचें",

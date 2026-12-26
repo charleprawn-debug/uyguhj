@@ -5,10 +5,15 @@ import config from '../config';
 import { getPlatformSetting, savePlatformSetting } from '../services/platformSettings';
 import {
   getAndroidBrowserVersionPolicy,
+  invalidateAndroidBrowserVersionCache,
   isValidUpdateUrl,
   parseVersionCode,
   saveAndroidBrowserVersionPolicy,
 } from '../services/appVersionPolicy';
+import {
+  getAppDownloadsConfig,
+  saveAppDownloadsConfig,
+} from '../services/appDownloads';
 
 const router = Router();
 router.use(requireAuth, requireRole('admin'));
@@ -265,6 +270,26 @@ router.put('/android-browser-version', async (req, res) => {
   } catch (error) {
     const message = error instanceof Error ? error.message : 'تعذر حفظ إعدادات إصدار المتصفح.';
     return res.status(400).json({ error: { code: 'VERSION_POLICY_SAVE_FAILED', message } });
+  }
+});
+
+router.get('/app-downloads', async (_req, res) => {
+  try {
+    const data = await getAppDownloadsConfig({ bypassCache: true });
+    return res.json({ data });
+  } catch {
+    return res.status(500).json({ error: { code: 'APP_DOWNLOADS_UNAVAILABLE', message: 'تعذر تحميل إعدادات صفحة الهبوط وروابط التحميل.' } });
+  }
+});
+
+router.put('/app-downloads', async (req, res) => {
+  try {
+    const saved = await saveAppDownloadsConfig(req.body ?? {}, req.user!.id);
+    invalidateAndroidBrowserVersionCache();
+    return res.json({ data: saved });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'تعذر حفظ روابط التحميل.';
+    return res.status(400).json({ error: { code: 'APP_DOWNLOADS_SAVE_FAILED', message } });
   }
 });
 

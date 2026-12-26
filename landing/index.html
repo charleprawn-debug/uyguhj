@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0c0d14" />
+  <title>Priva — متصفح الملفات المعزولة والخصوصية المتقدمة</title>
+  <meta name="description" content="حمّل متصفح Priva لأندرويد وويندوز ولينكس: ملفات تصفح معزولة بالكامل، بصمات متسقة، بروكسي بدون تسريب، ومزامنة سحابية مشفّرة طرفًا لطرف." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+    <div class="grid-overlay"></div>
+  </div>
+
+  <header class="navbar" id="navbar">
+    <div class="container nav-inner">
+      <a class="brand" href="#top" aria-label="Priva">
+        <span class="brand-mark">
+          <svg viewBox="0 0 36 36" fill="none" aria-hidden="true">
+            <rect width="36" height="36" rx="11" fill="url(#privaGrad)" />
+            <path d="M18 7.5L26.5 11.2V17.4C26.5 22.8 22.8 27.3 18 28.8C13.2 27.3 9.5 22.8 9.5 17.4V11.2L18 7.5Z" stroke="#fff" stroke-width="2" stroke-linejoin="round" />
+            <circle cx="18" cy="17.5" r="3.2" fill="#8ADCCB" />
+            <defs>
+              <linearGradient id="privaGrad" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#7B52E8" />
+                <stop offset="1" stop-color="#2B1C5A" />
+              </linearGradient>
+            </defs>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <strong>Priva</strong>
+          <small data-i18n="brandTag">متصفح العزل السحابي</small>
+        </span>
+      </a>
+
+      <nav class="nav-links" aria-label="Navigation">
+        <a href="#downloads" data-i18n="navDownloads">التحميل</a>
+        <a href="#features" data-i18n="navFeatures">المميزات</a>
+        <a href="#security" data-i18n="navSecurity">الأمان</a>
+        <a href="#faq" data-i18n="navFaq">الأسئلة الشائعة</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button id="langToggle" class="btn-ghost" type="button" aria-label="Switch language">EN</button>
+        <a href="#downloads" class="btn-primary btn-sm">
+          <span data-i18n="navCta">حمّل الآن</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero container">
+      <div class="hero-copy reveal">
+        <div class="pill-badge">
+          <span class="pulse-dot"></span>
+          <span data-i18n="heroBadge">حماية متقدمة • عزل حقيقي • مزامنة مشفّرة E2E</span>
+        </div>
+        <h1 data-i18n="heroTitle">
+          تصفّح بلا قيود مع <span class="gradient-text">عزل كامل</span> لكل حساب وملف
+        </h1>
+        <p class="hero-sub" data-i18n="heroSub">
+          متصفح Priva يمنحك مساحات عمل مستقلة ببصمة متسقة، بروكسي SOCKS5 و HTTP بدون تسريب، ومزامنة سحابية مشفّرة طرفًا لطرف عبر أندرويد وويندوز ولينكس.
+        </p>
+        <div class="hero-cta-row">
+          <a href="#downloads" class="btn-primary btn-lg shimmer-btn">
+            <span data-i18n="heroPrimaryCta">تحميل أحدث نسخة</span>
+            <svg class="btn-arrow" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M10 4V15M10 15L5.5 10.5M10 15L14.5 10.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </a>
+          <a href="#features" class="btn-secondary btn-lg" data-i18n="heroSecondaryCta">استكشف المميزات</a>
+        </div>
+        <div class="hero-metrics">
+          <div class="metric-item">
+            <strong>AES-256-GCM</strong>
+            <span data-i18n="metricEnc">تشفير طرف لطرف</span>
+          </div>
+          <div class="metric-divider"></div>
+          <div class="metric-item">
+            <strong>3 <span data-i18n="metricPlatformsWord">منصات</span></strong>
+            <span data-i18n="metricPlatforms">أندرويد · ويندوز · لينكس</span>
+          </div>
+          <div class="metric-divider"></div>
+          <div class="metric-item">
+            <strong>0%</strong>
+            <span data-i18n="metricLeak">تسريب WebRTC / DNS</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="hero-visual reveal reveal-delay-1">
+        <div class="floating-card mockup-shell">
+          <div class="mockup-topbar">
+            <div class="dots"><span></span><span></span><span></span></div>
+            <div class="mockup-url">
+              <span class="lock-dot"></span>
+              <span>priva://isolated-workspace</span>
+            </div>
+            <span class="live-chip" data-i18n="mockupLive">معزول</span>
+          </div>
+
+          <div class="mockup-body">
+            <div class="profile-switcher" id="heroProfiles">
+              <button type="button" class="profile-pill active" data-profile="ads">
+                <span class="p-dot violet"></span>
+                <span data-i18n="mockProf1">حساب الإعلانات #1</span>
+              </button>
+              <button type="button" class="profile-pill" data-profile="store">
+                <span class="p-dot teal"></span>
+                <span data-i18n="mockProf2">متجر أمريكا</span>
+              </button>
+              <button type="button" class="profile-pill" data-profile="work">
+                <span class="p-dot amber"></span>
+                <span data-i18n="mockProf3">مساحة العمل</span>
+              </button>
+            </div>
+
+            <div class="telemetry-grid" id="heroTelemetry">
+              <div class="tele-box">
+                <span class="tele-label" data-i18n="teleProxy">البروكسي النشط</span>
+                <strong id="teleProxyVal">SOCKS5 · US-East</strong>
+              </div>
+              <div class="tele-box">
+                <span class="tele-label" data-i18n="teleTz">المنطقة الزمنية</span>
+                <strong id="teleTzVal">America/New_York</strong>
+              </div>
+              <div class="tele-box">
+                <span class="tele-label" data-i18n="teleFp">حالة البصمة</span>
+                <strong class="ok" id="teleFpVal">Locked · Coherent</strong>
+              </div>
+              <div class="tele-box">
+                <span class="tele-label" data-i18n="teleSync">المزامنة السحابية</span>
+                <strong class="ok" id="teleSyncVal">E2E Encrypted v2</strong>
+              </div>
+            </div>
+
+            <div class="sync-bar">
+              <div class="sync-bar-fill"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="float-badge float-badge-top">
+          <span class="badge-icon">🛡️</span>
+          <div>
+            <strong data-i18n="floatShieldTitle">عزل حقيقي</strong>
+            <small data-i18n="floatShieldSub">كوكيز وبصمة مستقلة</small>
+          </div>
+        </div>
+        <div class="float-badge float-badge-bottom">
+          <span class="badge-icon">⚡</span>
+          <div>
+            <strong data-i18n="floatSyncTitle">مزامنة فورية</strong>
+            <small data-i18n="floatSyncSub">استعد جلساتك على أي جهاز</small>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Dynamic Downloads -->
+    <section id="downloads" class="section container">
+      <div class="section-head reveal">
+        <span class="section-kicker" data-i18n="dlKicker">التحميل المباشر الرسمي</span>
+        <h2 data-i18n="dlTitle">اختر نسختك وابدأ فورًا</h2>
+        <p data-i18n="dlSub">
+          جميع الروابط تُدار مباشرة من الخادم الرسمي لضمان حصولك دائمًا على أحدث نسخة محمية وموثوقة.
+        </p>
+      </div>
+
+      <div id="downloadsGrid" class="downloads-grid">
+        <div class="dl-skeleton"></div>
+        <div class="dl-skeleton"></div>
+        <div class="dl-skeleton"></div>
+      </div>
+
+      <div id="downloadsStatus" class="downloads-status hidden" role="status"></div>
+    </section>
+
+    <!-- Features -->
+    <section id="features" class="section container">
+      <div class="section-head reveal">
+        <span class="section-kicker" data-i18n="featKicker">مصمّم للمحترفين</span>
+        <h2 data-i18n="featTitle">كل ما تحتاجه لإدارة حساباتك بأمان تام</h2>
+      </div>
+
+      <div class="features-grid">
+        <article class="feature-card reveal">
+          <div class="feat-icon violet">🧩</div>
+          <h3 data-i18n="f1Title">عزل كامل لكل ملف تصفح</h3>
+          <p data-i18n="f1Desc">كل ملف يملك مجلد كوكيز وتخزين محلي وIndexedDB وجلسات منفصلة كليًا بدون أي تداخل بين الحسابات.</p>
+        </article>
+        <article class="feature-card reveal reveal-delay-1">
+          <div class="feat-icon teal">🧬</div>
+          <h3 data-i18n="f2Title">بصمة متسقة ومقفلة سحابيًا</h3>
+          <p data-i18n="f2Desc">مطابقة تلقائية للغة والمنطقة الزمنية والموقع وWebGL والكانفس لضمان هوية طبيعية ثابتة لكل ملف.</p>
+        </article>
+        <article class="feature-card reveal reveal-delay-2">
+          <div class="feat-icon violet">☁️</div>
+          <h3 data-i18n="f3Title">مزامنة مشفّرة طرفًا لطرف</h3>
+          <p data-i18n="f3Desc">تشفير AES-256-GCM على جهازك قبل الرفع؛ لا يمكن لأي جهة خارجية قراءة الكوكيز أو بيانات البروكسي.</p>
+        </article>
+        <article class="feature-card reveal">
+          <div class="feat-icon teal">🌐</div>
+          <h3 data-i18n="f4Title">دعم SOCKS5 و HTTP بدون تسريب</h3>
+          <p data-i18n="f4Desc">جسر بروكسي محكم مع سياسة Fail-Closed تمنع التصفح تلقائيًا في حال تعثر البروكسي أو عدم اتساق الإعدادات.</p>
+        </article>
+        <article class="feature-card reveal reveal-delay-1">
+          <div class="feat-icon violet">📱</div>
+          <h3 data-i18n="f5Title">أندرويد وويندوز ولينكس</h3>
+          <p data-i18n="f5Desc">ابدأ عملك على الهاتف وأكمله على الكمبيوتر بنفس الحساب ونفس الملفات المحفوظة بضغطة واحدة.</p>
+        </article>
+        <article class="feature-card reveal reveal-delay-2">
+          <div class="feat-icon teal">🔐</div>
+          <h3 data-i18n="f6Title">تحصين ضد الهندسة العكسية</h3>
+          <p data-i18n="f6Desc">حماية متعددة الطبقات ضد تعديل الحزم وأدوات الحقن والتصحيح، مع تحديثات أمنية فورية وإجبارية.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Security Steps -->
+    <section id="security" class="section container">
+      <div class="security-banner reveal">
+        <div class="security-copy">
+          <span class="section-kicker" data-i18n="secKicker">معيار أمان احترافي</span>
+          <h2 data-i18n="secTitle">جاهز للعمل خلال أقل من دقيقة</h2>
+          <p data-i18n="secSub">ثلاث خطوات بسيطة تفصلك عن بيئة تصفح معزولة ومحمية بالكامل.</p>
+        </div>
+        <div class="steps-row">
+          <div class="step-card">
+            <span class="step-num">01</span>
+            <h4 data-i18n="s1Title">حمّل نسختك</h4>
+            <p data-i18n="s1Desc">اختر أندرويد أو ويندوز أو لينكس من روابط التحميل الرسمية أعلاه.</p>
+          </div>
+          <div class="step-card">
+            <span class="step-num">02</span>
+            <h4 data-i18n="s2Title">سجّل دخولك</h4>
+            <p data-i18n="s2Desc">تُشتق مفاتيح التشفير محليًا على جهازك وتُستعاد ملفاتك السحابية تلقائيًا.</p>
+          </div>
+          <div class="step-card">
+            <span class="step-num">03</span>
+            <h4 data-i18n="s3Title">تصفّح بأمان</h4>
+            <p data-i18n="s3Desc">افتح كل ملف في جلسة معزولة ببروكسي وبصمة خاصة دون أي تسريب.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section id="faq" class="section container">
+      <div class="section-head reveal">
+        <span class="section-kicker" data-i18n="faqKicker">الأسئلة الشائعة</span>
+        <h2 data-i18n="faqTitle">إجابات سريعة قبل البدء</h2>
+      </div>
+      <div class="faq-list reveal">
+        <details class="faq-item" open>
+          <summary data-i18n="q1">كيف أحصل على أحدث نسخة عند طلب التحديث داخل التطبيق؟</summary>
+          <p data-i18n="a1">عند ظهور شاشة التحديث الإجباري، اضغط زر «تحديث التطبيق» ليأخذك مباشرة إلى هذه الصفحة، ثم حمّل النسخة الحديثة وثبّتها فوق النسخة القديمة دون فقدان حسابك السحابي.</p>
+        </details>
+        <details class="faq-item">
+          <summary data-i18n="q2">هل بياناتي والكوكيز محمية أثناء المزامنة السحابية؟</summary>
+          <p data-i18n="a2">نعم، يتم تشفير أرشيف الكوكيز وكلمات مرور البروكسي محليًا على جهازك بتشفير AES-256-GCM قبل مغادرة الجهاز.</p>
+        </details>
+        <details class="faq-item">
+          <summary data-i18n="q3">لماذا لا تظهر بعض المنصات أحيانًا في قسم التحميل؟</summary>
+          <p data-i18n="a3">تظهر المنصات المفعّلة والمعتمدة فقط في الوقت الحالي لضمان توفير إصدارات مستقرة ومختبرة بالكامل.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="brand-mini">
+        <strong>Priva</strong>
+        <span data-i18n="footerCopy">جميع الحقوق محفوظة © 2026</span>
+      </div>
+      <a href="#downloads" class="footer-link" data-i18n="footerDl">تحميل التطبيق</a>
+    </div>
+  </footer>
+
+  <script src="./config.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
