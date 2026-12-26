@@ -105,8 +105,11 @@ function linuxArchToken(arch) {
 
 function chromeVersionToken(value) {
   const candidate = str(value, 40).trim();
-  if (/^\d+(?:\.\d+){1,3}$/.test(candidate)) return candidate;
-  return (process.versions && process.versions.chrome) || '130.0.0.0';
+  const full = /^\d+(?:\.\d+){1,3}$/.test(candidate)
+    ? candidate
+    : ((process.versions && process.versions.chrome) || '130.0.0.0');
+  const major = full.split('.')[0];
+  return major + '.0.0.0';
 }
 
 /**
@@ -154,7 +157,7 @@ function shouldUseLegacyKunUserData(platform, legacyDataExists) {
 }
 
 function androidUserAgent() {
-  const chrome = (process.versions && process.versions.chrome) || '130.0.0.0';
+  const chrome = chromeVersionToken();
   return 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/' +
     chrome + ' Mobile Safari/537.36';
 }

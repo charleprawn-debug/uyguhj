@@ -6,6 +6,11 @@ export const MIN_VERSION_CODE_SETTING_KEY = 'android_browser_min_version_code';
 export const UPDATE_URL_SETTING_KEY = 'android_browser_update_url';
 export const UPDATE_MESSAGE_SETTING_KEY = 'android_browser_update_message';
 
+export const DESKTOP_BROWSER_PLATFORM = 'desktop-browser';
+export const DESKTOP_MIN_VERSION_CODE_SETTING_KEY = 'desktop_browser_min_version_code';
+export const DESKTOP_UPDATE_URL_SETTING_KEY = 'desktop_browser_update_url';
+export const DESKTOP_UPDATE_MESSAGE_SETTING_KEY = 'desktop_browser_update_message';
+
 export const DEFAULT_MIN_VERSION_CODE = 1;
 export const MAX_VERSION_CODE = 2147483647;
 export const DEFAULT_UPDATE_MESSAGE =
@@ -18,11 +23,23 @@ export interface AndroidBrowserVersionPolicy {
   updateMessage: string;
 }
 
+export interface DesktopBrowserVersionPolicy {
+  platform: typeof DESKTOP_BROWSER_PLATFORM;
+  minVersionCode: number;
+  updateUrl: string;
+  updateMessage: string;
+}
+
 const CACHE_TTL_MS = 15_000;
 let cachedPolicy: { value: AndroidBrowserVersionPolicy; expiresAt: number } | null = null;
+let cachedDesktopPolicy: { value: DesktopBrowserVersionPolicy; expiresAt: number } | null = null;
 
 export function invalidateAndroidBrowserVersionCache(): void {
   cachedPolicy = null;
+}
+
+export function invalidateDesktopBrowserVersionCache(): void {
+  cachedDesktopPolicy = null;
 }
 
 export function parseVersionCode(raw: unknown): number | null {
@@ -100,4 +117,57 @@ export async function saveAndroidBrowserVersionPolicy(
 
   invalidateAndroidBrowserVersionCache();
   return getAndroidBrowserVersionPolicy({ bypassCache: true });
+}
+
+export async function getDesktopBrowserVersionPolicy(options?: { bypassCache?: boolean }): Promise<DesktopBrowserVersionPolicy> {
+  const now = Date.now();
+  if (!options?.bypassCache && cachedDesktopPolicy && cachedDesktopPolicy.expiresAt > now) {
+    return cachedDesktopPolicy.value;
+  }
+
+  const [rawMinVersion, rawUpdateUrl, rawUpdateMessage, downloads] = await Promise.all([
+    getPlatformSetting(DESKTOP_MIN_VERSION_CODE_SETTING_KEY),
+    getPlatformSetting(DESKTOP_UPDATE_URL_SETTING_KEY),
+    getPlatformSetting(DESKTOP_UPDATE_MESSAGE_SETTING_KEY),
+    getAppDownloadsConfig({ bypassCache: options?.bypassCache }),
+  ]);
+
+  const minVersionCode = parseVersionCode(rawMinVersion) ?? DEFAULT_MIN_VERSION_CODE;
+  const explicitUpdateUrl = typeof rawUpdateUrl === 'string' && isValidUpdateUrl(rawUpdateUrl.trim()) ? rawUpdateUrl.trim() : '';
+  const updateUrl = explicitUpdateUrl || downloads.landingPageUrl || '';
+  const updateMessage = typeof rawUpdateMessage === 'string' ? rawUpdateMessage.trim().slice(0, 500) : '';
+
+  const policy: DesktopBrowserVersionPolicy = {
+    platform: DESKTOP_BROWSER_PLATFORM,
+    minVersionCode,
+    updateUrl,
+    updateMessage,
+  };
+
+  cachedDesktopPolicy = { value: policy, expiresAt: now + CACHE_TTL_MS };
+  return policy;
+}
+
+export async function saveDesktopBrowserVersionPolicy(
+  input: { minVersionCode: number; updateUrl?: string; updateMessage?: string },
+  adminId: string,
+): Promise<DesktopBrowserVersionPolicy> {
+  const minVersionCode = parseVersionCode(input.minVersionCode);
+  if (minVersionCode === null) {
+    throw new Error('رقم الإصدار (versionCode) يجب أن يكون عددًا صحيحًا موجبًا.');
+  }
+  const updateUrl = typeof input.updateUrl === 'string' ? input.updateUrl.trim() : '';
+  if (!isValidUpdateUrl(updateUrl)) {
+    throw new Error('رابط التحديث يجب أن يكون رابط HTTPS صالحًا.');
+  }
+  const updateMessage = typeof input.updateMessage === 'string' ? input.updateMessage.trim().slice(0, 500) : '';
+
+  await Promise.all([
+    savePlatformSetting(DESKTOP_MIN_VERSION_CODE_SETTING_KEY, String(minVersionCode), false, adminId),
+    savePlatformSetting(DESKTOP_UPDATE_URL_SETTING_KEY, updateUrl, false, adminId),
+    savePlatformSetting(DESKTOP_UPDATE_MESSAGE_SETTING_KEY, updateMessage, false, adminId),
+  ]);
+
+  invalidateDesktopBrowserVersionCache();
+  return getDesktopBrowserVersionPolicy({ bypassCache: true });
 }

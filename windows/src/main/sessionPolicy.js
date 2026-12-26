@@ -168,10 +168,96 @@ function normalizeEnvForProfile(env, profile) {
 }
 
 /**
- * Configures a profile session: proxy (fail-closed, no direct fallback),
- * Accept-Language, request scheme blocking, site permissions with Arabic
- * prompts remembered per profile, and the download delegate.
+ * Builds sanitized, coherent HTTP request headers for a profile session.
+ * Guarantees every request (main frame, subframes, workers, service workers,
+ * redirects) carries matching User-Agent, Accept-Language, and Sec-CH-UA*
+ * headers and NEVER leaks Electron or app tokens (critical for Google Sign-In
+ * and anti-detect consistency).
  */
+function buildRequestHeaders(requestHeaders, env, hostOptions) {
+  const headers = Object.assign({}, requestHeaders || {});
+  const findKey = (targetLower) =>
+    Object.keys(headers).find((k) => k.toLowerCase() === targetLower);
+  const setHeader = (canonical, value) => {
+    const existing = findKey(canonical.toLowerCase());
+    if (existing && existing !== canonical) delete headers[existing];
+    headers[canonical] = value;
+  };
+  const hasHeader = (nameLower) => Boolean(findKey(nameLower));
+
+  setHeader('Accept-Language', acceptLanguageOf(env));
+
+  if (env && env.highProtectionNoIsolation) {
+    // No-isolation: real host Chrome UA, never leaking Electron/privA tokens.
+    const uaKey = findKey('user-agent');
+    const curUa = uaKey ? String(headers[uaKey] || '') : '';
+    if (!curUa || /\b(Electron|privA|uyguhj)\//i.test(curUa)) {
+      setHeader('User-Agent', realDesktopUserAgent(hostOptions));
+    }
+    // Strip any Electron brand from Sec-CH-UA headers if Chromium added one.
+    const chKey = findKey('sec-ch-ua');
+    if (chKey && /Electron/i.test(String(headers[chKey] || ''))) {
+      const chromeVer = runningChromeVersion(env) || '130.0.0.0';
+      const ch = fingerprintLib.userAgentClientHints({
+        chromeVersion: chromeVer,
+        os: process.platform === 'win32' ? 'Windows 11' : 'Linux',
+        platform: process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux',
+        mobile: false,
+      });
+      const map = fingerprintLib.secChUaHeaders(ch);
+      setHeader('Sec-CH-UA', map['Sec-CH-UA']);
+      if (hasHeader('sec-ch-ua-full-version-list')) {
+        setHeader('Sec-CH-UA-Full-Version-List', map['Sec-CH-UA-Full-Version-List']);
+      }
+    }
+    return headers;
+  }
+
+  let identity = null;
+  try {
+    identity = deviceIdentity(env, true);
+  } catch (_) {
+    identity = null;
+  }
+  if (identity) {
+    const uaKey = findKey('user-agent');
+    const curUa = uaKey ? String(headers[uaKey] || '') : '';
+    // Keep per-tab mobile UA if CDP already set a valid Mobile Chrome UA;
+    // otherwise enforce the profile's desktop UA and strip Electron/privA.
+    if (!curUa || /\b(Electron|privA|uyguhj)\//i.test(curUa) || (!/Mobile Safari/.test(curUa) && curUa !== identity.userAgent)) {
+      setHeader('User-Agent', identity.userAgent);
+    }
+    const isMobileReq = /Mobile Safari/.test(String(headers['User-Agent'] || ''));
+    let activeHints = identity.uaCh;
+    if (isMobileReq) {
+      try {
+        const mob = deviceIdentity(env, false);
+        if (mob && mob.uaCh) activeHints = mob.uaCh;
+      } catch (_) {}
+    }
+    const chHeaders = fingerprintLib.secChUaHeaders(activeHints);
+    if (hasHeader('sec-ch-ua') || hasHeader('sec-ch-ua-platform') || hasHeader('sec-ch-ua-mobile')) {
+      setHeader('Sec-CH-UA', chHeaders['Sec-CH-UA']);
+      setHeader('Sec-CH-UA-Mobile', chHeaders['Sec-CH-UA-Mobile']);
+      setHeader('Sec-CH-UA-Platform', chHeaders['Sec-CH-UA-Platform']);
+    }
+    const highEntropy = [
+      'Sec-CH-UA-Full-Version-List',
+      'Sec-CH-UA-Full-Version',
+      'Sec-CH-UA-Platform-Version',
+      'Sec-CH-UA-Arch',
+      'Sec-CH-UA-Bitness',
+      'Sec-CH-UA-Model',
+      'Sec-CH-UA-WoW64',
+    ];
+    for (const name of highEntropy) {
+      if (hasHeader(name.toLowerCase())) {
+        setHeader(name, chHeaders[name]);
+      }
+    }
+  }
+  return headers;
+}
 async function configureSession(options) {
   const ses = options.session;
   const profile = options.profile;
@@ -268,8 +354,7 @@ async function configureSession(options) {
 
   if (!existing) {
     ses.webRequest.onBeforeSendHeaders((details, callback) => {
-      const headers = Object.assign({}, details.requestHeaders);
-      headers['Accept-Language'] = acceptLanguageOf(state.env);
+      const headers = buildRequestHeaders(details.requestHeaders, state.env);
       callback({ requestHeaders: headers });
     });
     ses.webRequest.onBeforeRequest((details, callback) => {
@@ -673,4 +758,5 @@ module.exports = {
   deviceIdentity,
   languagesOf,
   acceptLanguageOf,
+  buildRequestHeaders,
 };

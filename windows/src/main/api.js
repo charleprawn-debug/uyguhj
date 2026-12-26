@@ -1,19 +1,24 @@
 'use strict';
 const { isObject, str } = require('./util');
+const pkg = require('../../package.json');
 
 const API_BASE_URL = 'https://uyguhj.onrender.com/api/v1';
+const DESKTOP_CLIENT_PLATFORM = 'desktop-browser';
+const DESKTOP_APP_VERSION_CODE = Number(pkg && pkg.versionCode) || 7;
 
 class ApiError extends Error {
-  constructor(status, message) {
+  constructor(status, message, code) {
     super(message);
     this.status = status;
+    if (code) this.code = code;
   }
 }
 
 /**
  * privA API client. Mirrors the Android BrowserApi contract:
  * { data: ... } envelope, Bearer access token, POST /auth/refresh
- * { refreshToken } -> { accessToken, refreshToken } on 401 (one retry).
+ * { refreshToken } -> { accessToken, refreshToken } on 401 (one retry),
+ * and X-Client-Platform / X-App-Version-Code for mandatory update enforcement.
  */
 class ApiClient {
   constructor(options) {
@@ -22,6 +27,8 @@ class ApiClient {
     this.getAuth = opts.getAuth || (() => null);
     this.setAuth = opts.setAuth || (() => {});
     this.onAuthExpired = opts.onAuthExpired || (() => {});
+    this.onUpdateRequired = opts.onUpdateRequired || (() => {});
+    this.versionCode = Number(opts.versionCode) || DESKTOP_APP_VERSION_CODE;
     this.refreshing = null;
   }
 
@@ -32,7 +39,11 @@ class ApiClient {
     const timeoutMs = opts.timeoutMs || 30000;
     const startedAt = Date.now();
     const auth = this.getAuth() || {};
-    const headers = { Accept: 'application/json' };
+    const headers = {
+      Accept: 'application/json',
+      'X-Client-Platform': DESKTOP_CLIENT_PLATFORM,
+      'X-App-Version-Code': String(this.versionCode),
+    };
     if (authenticated && auth.accessToken) headers.Authorization = 'Bearer ' + auth.accessToken;
     let body;
     if (opts.body !== undefined) {
@@ -74,7 +85,19 @@ class ApiClient {
       throw new ApiError(401, 'انتهت الجلسة. سجّل الدخول من جديد.');
     }
     if (!response.ok) {
+      const serverCode = isObject(json.error) ? str(json.error.code, 80) : '';
       const serverMessage = isObject(json.error) ? str(json.error.message, 500) : '';
+      if (response.status === 426 || serverCode === 'APP_UPDATE_REQUIRED') {
+        const updateInfo = {
+          required: true,
+          minVersionCode: Number(json.error && json.error.minVersionCode) || 0,
+          currentVersionCode: Number(json.error && json.error.currentVersionCode) || this.versionCode,
+          updateUrl: isObject(json.error) ? str(json.error.updateUrl, 1000) : '',
+          message: serverMessage || 'هذه النسخة من المتصفح لم تعد مدعومة. يُرجى تحميل وتثبيت أحدث نسخة للمتابعة.',
+        };
+        try { this.onUpdateRequired(updateInfo); } catch (_) {}
+        throw new ApiError(426, updateInfo.message, 'APP_UPDATE_REQUIRED');
+      }
       let message;
       if (response.status === 401) message = 'البريد الإلكتروني أو كلمة المرور غير صحيحة.';
       else if (response.status === 409) message = serverMessage || 'هذا الحساب موجود مسبقًا. سجّل الدخول بدلًا من ذلك.';
@@ -85,7 +108,7 @@ class ApiClient {
       else if (response.status === 503 && path.startsWith('/me/wallet') && serverMessage) message = serverMessage;
       else if (response.status >= 500) message = 'خطأ في الخادم (' + response.status + '). حاول بعد قليل.';
       else message = serverMessage || ('تعذر إتمام الطلب (' + response.status + '). حاول مجددًا.');
-      throw new ApiError(response.status, message);
+      throw new ApiError(response.status, message, serverCode);
     }
     return json;
   }
@@ -239,6 +262,23 @@ class ApiClient {
     }
   }
 
+  async checkDesktopVersion(versionCode) {
+    const code = Number(versionCode) || this.versionCode;
+    const json = await this.request(
+      '/app/desktop-browser/version?versionCode=' + encodeURIComponent(String(code)),
+      { authenticated: false, allowRefresh: false, timeoutMs: 15000 },
+    );
+    const data = isObject(json.data) ? json.data : {};
+    return {
+      required: data.updateRequired === true,
+      minVersionCode: Number(data.minVersionCode) || 1,
+      currentVersionCode: code,
+      updateUrl: str(data.updateUrl, 1000),
+      message: str(data.message, 500) ||
+        'هذه النسخة من المتصفح لم تعد مدعومة. يُرجى تحميل وتثبيت أحدث نسخة للمتابعة.',
+    };
+  }
+
   async putProfileState(id, body) {
     const json = await this.request('/me/browser-profiles/' + encodeURIComponent(id) + '/state', {
       method: 'PUT',
@@ -249,4 +289,10 @@ class ApiClient {
   }
 }
 
-module.exports = { ApiClient, ApiError, API_BASE_URL };
+module.exports = {
+  ApiClient,
+  ApiError,
+  API_BASE_URL,
+  DESKTOP_CLIENT_PLATFORM,
+  DESKTOP_APP_VERSION_CODE,
+};

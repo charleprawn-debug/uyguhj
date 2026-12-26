@@ -196,8 +196,19 @@ function requireChromeVersion(chromeVersion) {
   return chromeVersion;
 }
 
+/**
+ * Chrome 110+ User-Agent Reduction: the UA string freezes minor/build/patch
+ * to ".0.0.0" (e.g. "131.0.6778.86" -> "131.0.0.0"), while full version
+ * stays in UA-CH fullVersionList / Sec-CH-UA-Full-Version-List.
+ */
+function reducedChromeVersion(chromeVersion) {
+  const version = requireChromeVersion(chromeVersion);
+  const major = version.split('.')[0];
+  return `${major}.0.0.0`;
+}
+
 function windowsUserAgent(chromeVersion) {
-  return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36`;
+  return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${reducedChromeVersion(chromeVersion)} Safari/537.36`;
 }
 
 /**
@@ -267,8 +278,11 @@ function validateWindowsFingerprint(fp, chromeVersion) {
   const ua = typeof fp.userAgent === 'string' ? WINDOWS_UA_PATTERN.exec(fp.userAgent) : null;
   if (!ua) {
     issues.push('userAgent');
-  } else if (chromeVersion !== undefined && chromeVersion !== null && ua[1] !== chromeVersion) {
-    issues.push('chromeVersion');
+  } else if (chromeVersion !== undefined && chromeVersion !== null) {
+    const expectedReduced = reducedChromeVersion(chromeVersion);
+    if (ua[1] !== expectedReduced && ua[1] !== chromeVersion) {
+      issues.push('chromeVersion');
+    }
   }
 
   const cohort = WINDOWS_PRESETS.filter(
@@ -427,6 +441,33 @@ function userAgentClientHints({
   };
 }
 
+function formatBrandListHeader(list) {
+  return (Array.isArray(list) ? list : [])
+    .map((entry) => `"${String(entry.brand).replace(/"/g, '\\"')}";v="${String(entry.version).replace(/"/g, '\\"')}"`)
+    .join(', ');
+}
+
+/**
+ * Formats Sec-CH-UA* HTTP headers from a userAgentClientHints() object so
+ * webRequest.onBeforeSendHeaders can keep every request (main frame, iframes,
+ * workers, service workers, redirects) 100% coherent with JS userAgentData.
+ */
+function secChUaHeaders(uaCh) {
+  if (!uaCh || typeof uaCh !== 'object') return {};
+  return {
+    'Sec-CH-UA': formatBrandListHeader(uaCh.brands),
+    'Sec-CH-UA-Mobile': uaCh.mobile ? '?1' : '?0',
+    'Sec-CH-UA-Platform': `"${String(uaCh.platform || 'Windows')}"`,
+    'Sec-CH-UA-Full-Version-List': formatBrandListHeader(uaCh.fullVersionList),
+    'Sec-CH-UA-Full-Version': `"${String(uaCh.fullVersion || '')}"`,
+    'Sec-CH-UA-Platform-Version': `"${String(uaCh.platformVersion || '15.0.0')}"`,
+    'Sec-CH-UA-Arch': `"${String(uaCh.architecture || 'x86')}"`,
+    'Sec-CH-UA-Bitness': `"${String(uaCh.bitness || '64')}"`,
+    'Sec-CH-UA-Model': `"${String(uaCh.model || '')}"`,
+    'Sec-CH-UA-WoW64': uaCh.wow64 ? '?1' : '?0',
+  };
+}
+
 /** Chrome version embedded in a UA string, or ''. */
 function chromeVersionFromUserAgent(userAgent) {
   const match = /Chrome\/(\d+(?:\.\d+){1,3})/.exec(String(userAgent || ''));
@@ -537,7 +578,7 @@ function mobileIdentityFromAndroid(androidFp, { seed, chromeVersion } = {}) {
   const preset = androidPresetForFingerprint(androidFp, seed);
   const os = 'Android ' + preset.android;
   const userAgent = 'Mozilla/5.0 (Linux; Android ' + preset.android + '; ' + preset.model +
-    ') AppleWebKit/537.36 (KHTML, like Gecko) Chrome/' + version + ' Mobile Safari/537.36';
+    ') AppleWebKit/537.36 (KHTML, like Gecko) Chrome/' + reducedChromeVersion(version) + ' Mobile Safari/537.36';
   return {
     kind: 'mobile',
     presetId: preset.id,
@@ -570,7 +611,9 @@ function mobileIdentityFromAndroid(androidFp, { seed, chromeVersion } = {}) {
 /** Desktop identity object (same shape as the mobile one) from a Windows fp. */
 function desktopIdentityFromWindows(windowsFp, chromeVersion) {
   const fp = refreshWindowsFingerprint(windowsFp, chromeVersion);
-  const version = chromeVersionFromUserAgent(fp.userAgent);
+  const fullVersion = chromeVersion && CHROME_VERSION_PATTERN.test(chromeVersion)
+    ? chromeVersion
+    : chromeVersionFromUserAgent(fp.userAgent);
   return {
     kind: 'desktop',
     presetId: fp.presetId,
@@ -579,7 +622,7 @@ function desktopIdentityFromWindows(windowsFp, chromeVersion) {
     model: '',
     platform: 'Win32',
     userAgent: fp.userAgent,
-    chromeVersion: version,
+    chromeVersion: fullVersion,
     vendor: fp.vendor,
     renderer: fp.renderer,
     width: fp.width,
@@ -590,7 +633,7 @@ function desktopIdentityFromWindows(windowsFp, chromeVersion) {
     maxTouchPoints: fp.maxTouchPoints,
     webgpu: webGpuInfoForRenderer(fp.renderer, fp.vendor),
     uaCh: userAgentClientHints({
-      chromeVersion: version, os: fp.os, platform: 'Windows',
+      chromeVersion: fullVersion, os: fp.os, platform: 'Windows',
       architecture: 'x86', bitness: '64', model: '', mobile: false,
     }),
     windowsFingerprint: fp,
@@ -667,6 +710,8 @@ module.exports = {
   greasedBrand,
   platformVersionForOs,
   userAgentClientHints,
+  secChUaHeaders,
+  reducedChromeVersion,
   chromeVersionFromUserAgent,
   refreshWindowsFingerprint,
   mobileIdentityFromAndroid,

@@ -151,7 +151,7 @@ test('executed isolation script spoofs device, language, timezone, geo, network'
   assert.equal(out.language, 'de-DE');
   assert.deepEqual([...out.languages], ['de-DE', 'de', 'en-US', 'en']);
   assert.equal(out.platform, 'Win32');
-  assert.ok(out.userAgent.includes('Chrome/130.0.6723.91'));
+  assert.ok(out.userAgent.includes('Chrome/130.0.0.0'));
   assert.equal(out.hardwareConcurrency, 16);
   assert.equal(out.webdriver, false);
   assert.equal(out.width, 2560);

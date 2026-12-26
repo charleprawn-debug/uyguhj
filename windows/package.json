@@ -7,6 +7,7 @@
         "--"
       ]
     },
+    "afterPack": "scripts/afterPack.js",
     "asar": true,
     "deb": {
       "artifactName": "privA-${version}-linux-x64.deb",
@@ -19,10 +20,17 @@
       "buildResources": "build",
       "output": "dist"
     },
+    "extraMetadata": {
+      "main": "dist-app/main/main.js"
+    },
     "files": [
-      "src/**",
+      "dist-app/**",
       "package.json",
-      "build/icon.png"
+      "build/icon.png",
+      "!**/*.map",
+      "!src/**",
+      "!test/**",
+      "!scripts/**"
     ],
     "linux": {
       "category": "Network;WebBrowser",
@@ -67,6 +75,10 @@
       "artifactName": "privA-${version}-win-${arch}-Setup.${ext}",
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
+      "displayLanguageSelector": false,
+      "installerHeaderIcon": "build/icon.ico",
+      "installerIcon": "build/icon.ico",
+      "menuCategory": "privA",
       "oneClick": false,
       "perMachine": false,
       "shortcutName": "privA",
@@ -77,6 +89,7 @@
       ],
       "runAfterFinish": true,
       "uninstallDisplayName": "privA",
+      "uninstallerIcon": "build/icon.ico",
       "deleteAppDataOnUninstall": false
     },
     "portable": {
@@ -85,7 +98,7 @@
     "productName": "privA",
     "publish": null,
     "win": {
-      "icon": "build/icon.png",
+      "icon": "build/icon.ico",
       "target": [
         {
           "arch": [
@@ -113,8 +126,10 @@
   },
   "description": "privA — isolated per-profile browsing with proxy, fingerprint and E2E cloud sync",
   "devDependencies": {
+    "@electron/fuses": "^2.1.3",
     "electron": "^45.8.2",
-    "electron-builder": "^26.18.0"
+    "electron-builder": "^26.18.0",
+    "javascript-obfuscator": "^5.12.2"
   },
   "engines": {
     "node": ">=20"
@@ -132,13 +147,15 @@
     "start": "electron .",
     "test": "node --test test/",
     "prepare-icon": "node scripts/prepare-icon.js",
-    "predist": "node scripts/prepare-icon.js",
-    "predist:win": "node scripts/prepare-icon.js",
-    "predist:linux": "node scripts/prepare-icon.js",
-    "predist:portable": "node scripts/prepare-icon.js",
-    "prepack": "node scripts/prepare-icon.js"
+    "build:hardened": "node scripts/build-hardened.js",
+    "predist": "node scripts/prepare-icon.js && node scripts/build-hardened.js",
+    "predist:win": "node scripts/prepare-icon.js && node scripts/build-hardened.js",
+    "predist:linux": "node scripts/prepare-icon.js && node scripts/build-hardened.js",
+    "predist:portable": "node scripts/prepare-icon.js && node scripts/build-hardened.js",
+    "prepack": "node scripts/prepare-icon.js && node scripts/build-hardened.js"
   },
-  "version": "0.6.0",
+  "version": "0.7.0",
+  "versionCode": 7,
   "author": "uyguhj maintainers",
   "desktopName": "privA.desktop",
   "license": "UNLICENSED"

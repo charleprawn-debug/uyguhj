@@ -5,10 +5,13 @@ import config from '../config';
 import { getPlatformSetting, savePlatformSetting } from '../services/platformSettings';
 import {
   getAndroidBrowserVersionPolicy,
+  getDesktopBrowserVersionPolicy,
   invalidateAndroidBrowserVersionCache,
+  invalidateDesktopBrowserVersionCache,
   isValidUpdateUrl,
   parseVersionCode,
   saveAndroidBrowserVersionPolicy,
+  saveDesktopBrowserVersionPolicy,
 } from '../services/appVersionPolicy';
 import {
   getAppDownloadsConfig,
@@ -273,6 +276,38 @@ router.put('/android-browser-version', async (req, res) => {
   }
 });
 
+router.get('/desktop-browser-version', async (_req, res) => {
+  try {
+    const policy = await getDesktopBrowserVersionPolicy({ bypassCache: true });
+    return res.json({ data: policy });
+  } catch {
+    return res.status(500).json({ error: { code: 'VERSION_POLICY_UNAVAILABLE', message: 'تعذر تحميل إعدادات إصدار متصفح اللابتوب.' } });
+  }
+});
+
+router.put('/desktop-browser-version', async (req, res) => {
+  const body = req.body ?? {};
+  const minVersionCode = parseVersionCode(body.minVersionCode);
+  if (minVersionCode === null) {
+    return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'رقم الإصدار المقبول (versionCode) يجب أن يكون عددًا صحيحًا موجبًا (1 أو أكبر).' } });
+  }
+  const updateUrl = typeof body.updateUrl === 'string' ? body.updateUrl.trim() : '';
+  if (!isValidUpdateUrl(updateUrl)) {
+    return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'رابط تحميل النسخة الحديثة يجب أن يكون رابط HTTPS صالحًا.' } });
+  }
+  const updateMessage = typeof body.updateMessage === 'string' ? body.updateMessage.trim() : '';
+  if (updateMessage.length > 500) {
+    return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'رسالة التحديث طويلة جدًا (الحد الأقصى 500 حرف).' } });
+  }
+  try {
+    const saved = await saveDesktopBrowserVersionPolicy({ minVersionCode, updateUrl, updateMessage }, req.user!.id);
+    return res.json({ data: saved });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'تعذر حفظ إعدادات إصدار متصفح اللابتوب.';
+    return res.status(400).json({ error: { code: 'VERSION_POLICY_SAVE_FAILED', message } });
+  }
+});
+
 router.get('/app-downloads', async (_req, res) => {
   try {
     const data = await getAppDownloadsConfig({ bypassCache: true });
@@ -286,6 +321,7 @@ router.put('/app-downloads', async (req, res) => {
   try {
     const saved = await saveAppDownloadsConfig(req.body ?? {}, req.user!.id);
     invalidateAndroidBrowserVersionCache();
+    invalidateDesktopBrowserVersionCache();
     return res.json({ data: saved });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'تعذر حفظ روابط التحميل.';

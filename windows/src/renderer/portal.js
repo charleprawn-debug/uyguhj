@@ -186,6 +186,23 @@ function render(nextState) {
   state = nextState;
   $('loading-view').classList.add('hidden');
   applyTheme(state.theme);
+  if (state.updateRequired && state.updateRequired.required) {
+    $('auth-view').classList.add('hidden');
+    $('home-view').classList.add('hidden');
+    $('editor-view').classList.add('hidden');
+    $('account-view').classList.add('hidden');
+    $('modal-backdrop').classList.add('hidden');
+    $('update-view').classList.remove('hidden');
+    $('update-message').textContent = state.updateRequired.message ||
+      'هذه النسخة من المتصفح لم تعد مدعومة. يُرجى تحميل وتثبيت أحدث نسخة للمتابعة.';
+    $('update-current-version').textContent =
+      'النسخة الحالية: v' + (state.appVersion || '') + ' (#' + (state.updateRequired.currentVersionCode || state.appVersionCode || '') + ')';
+    $('update-min-version').textContent =
+      'المطلوب: #' + (state.updateRequired.minVersionCode || '');
+    $('btn-update-download').classList.toggle('hidden', !state.updateRequired.updateUrl);
+    return;
+  }
+  $('update-view').classList.add('hidden');
   if (state.authExpired && !wasAuthExpired) {
     showToast(state.sessionExpiredMessage || 'انتهت جلستك. سجّل الدخول من جديد.');
   }
@@ -258,6 +275,10 @@ function filteredProfiles(profiles) {
 function renderHome() {
   if (!state || !state.signedIn) return;
   $('account-email').textContent = state.email;
+  const verPill = $('app-version-pill');
+  if (verPill) {
+    verPill.textContent = 'v' + (state.appVersion || '0.7.0');
+  }
   renderPlanStrip();
   const profiles = state.profiles || [];
   const withState = profiles.filter((p) => p.windowsStateRevision > 0 || p.stateRevision > 0).length;
@@ -2011,10 +2032,49 @@ function wire() {
     }
   });
 
+  $('btn-update-download').addEventListener('click', async () => {
+    $('update-error').classList.add('hidden');
+    try {
+      await window.kun.portal.openUpdateUrl();
+    } catch (error) {
+      $('update-error').textContent = error.message;
+      $('update-error').classList.remove('hidden');
+    }
+  });
+  $('btn-update-recheck').addEventListener('click', async () => {
+    $('update-error').classList.add('hidden');
+    const btn = $('btn-update-recheck');
+    btn.disabled = true;
+    try {
+      const res = await window.kun.portal.checkUpdate();
+      if (res && res.state) render(res.state);
+      if (res && !res.required) showToast('أنت تستخدم نسخة مدعومة.');
+      else showToast('ما زال التحديث مطلوبًا للمتابعة.');
+    } catch (error) {
+      $('update-error').textContent = error.message;
+      $('update-error').classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  $('btn-check-update').addEventListener('click', async () => {
+    const btn = $('btn-check-update');
+    btn.disabled = true;
+    try {
+      const res = await window.kun.portal.checkUpdate();
+      if (res && res.state) render(res.state);
+      if (res && !res.required) showToast('نسختك محدّثة (v' + (state.appVersion || '') + ').');
+    } catch (error) {
+      showToast(error.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   window.kun.portal.onState((next) => {
     const editorOpen = !$('editor-view').classList.contains('hidden');
     state = next;
-    if (!editorOpen) {
+    if (!editorOpen || (next && next.updateRequired && next.updateRequired.required)) {
       render(next);
     } else {
       // Never clobber an in-progress edit with a background state push;

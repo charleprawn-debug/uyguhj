@@ -6,14 +6,32 @@ const {
 } = require('electron');
 const cryptoLib = require('../lib/crypto');
 const { Store } = require('./store');
-const { ApiClient } = require('./api');
+const { ApiClient, DESKTOP_APP_VERSION_CODE } = require('./api');
 const { SyncService } = require('./sync');
 const { ProfileService, windowsPresets } = require('./profiles');
 const { BrowserManager, STATE_DOWNLOAD_FAILED_MESSAGE } = require('./browserWindow');
 const { BillingService } = require('./billing');
 const sessionPolicy = require('./sessionPolicy');
 const { probeProxy } = require('./proxyCheck');
-const { isObject, str, cleanId, arabicError, shouldUseLegacyKunUserData } = require('./util');
+const {
+  isObject, str, cleanId, arabicError, shouldUseLegacyKunUserData, realDesktopUserAgent,
+} = require('./util');
+
+// Anti-detect Chromium engine flags: disable AutomationControlled blink
+// feature across all frames/workers/iframes and strip Electron/app tokens
+// from the global User-Agent fallback (critical for Google Sign-In).
+try {
+  app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
+  app.userAgentFallback = realDesktopUserAgent();
+} catch (_) {}
+
+// Production hardening: block debugger/inspection flags on packaged builds.
+if (app.isPackaged) {
+  const forbiddenFlag = /^--(inspect|inspect-brk|inspect-port|remote-debugging-port|remote-debugging-pipe|js-flags)(?:=|$)/i;
+  if (process.argv.some((arg) => forbiddenFlag.test(String(arg || '')))) {
+    app.exit(1);
+  }
+}
 
 // Display name is privA. The appId / AppUserModelId below deliberately keep
 // the original value so an upgrade replaces the existing installation (same
@@ -58,6 +76,9 @@ let syncStatus = { busy: false, message: '', lastSyncAt: '' };
 let quitting = false;
 let logoutInProgress = false;
 let authExpired = false;
+let updateRequired = null;
+let backgroundSyncTimer = null;
+let versionCheckTimer = null;
 const SESSION_EXPIRED_MESSAGE =
   'انتهت جلستك. سجّل الدخول من جديد لمتابعة المزامنة وفتح البروفايلات؛ ' +
   'بياناتك المحلية والسحابية لم تُمسح.';
@@ -124,8 +145,43 @@ function portalState() {
     },
     billing: email ? billing.publicState() : { overview: null, pendingTopup: null },
     appVersion: app.getVersion(),
+    appVersionCode: DESKTOP_APP_VERSION_CODE,
+    updateRequired: updateRequired && updateRequired.required ? updateRequired : null,
     chromeVersion: process.versions.chrome || '',
   };
+}
+
+function applyUpdateRequired(info) {
+  if (!info || !info.required) return;
+  const wasActive = Boolean(updateRequired && updateRequired.required);
+  updateRequired = {
+    required: true,
+    minVersionCode: Number(info.minVersionCode) || 0,
+    currentVersionCode: Number(info.currentVersionCode) || DESKTOP_APP_VERSION_CODE,
+    updateUrl: str(info.updateUrl, 1000),
+    message: str(info.message, 500) ||
+      'هذه النسخة من المتصفح لم تعد مدعومة. يُرجى تحميل وتثبيت أحدث نسخة للمتابعة.',
+  };
+  pushPortalState();
+  if (!wasActive && browserManager) {
+    browserManager.closeAll().catch(() => {});
+  }
+}
+
+async function checkAppVersion() {
+  if (!api) return { required: false };
+  try {
+    const status = await api.checkDesktopVersion(DESKTOP_APP_VERSION_CODE);
+    if (status.required) {
+      applyUpdateRequired(status);
+    } else if (updateRequired) {
+      updateRequired = null;
+      pushPortalState();
+    }
+    return status;
+  } catch (_) {
+    return updateRequired || { required: false, currentVersionCode: DESKTOP_APP_VERSION_CODE };
+  }
 }
 
 function pushPortalState() {
@@ -236,9 +292,15 @@ function createPortalWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      devTools: !app.isPackaged,
     },
   });
   portalWindow.setMenuBarVisibility(false);
+  if (app.isPackaged) {
+    portalWindow.webContents.on('devtools-opened', () => {
+      try { portalWindow.webContents.closeDevTools(); } catch (_) {}
+    });
+  }
   portalWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   portalWindow.webContents.on('will-navigate', (event, url) => {
     if (!url.startsWith('file://')) event.preventDefault();
@@ -296,6 +358,9 @@ async function openOneProfile(id) {
   for (;;) {
     if (quitting) throw new Error('جارٍ إغلاق التطبيق؛ لم يُفتح البروفايل.');
     if (logoutInProgress) throw new Error('جارٍ تسجيل الخروج؛ لم يُفتح البروفايل.');
+    if (updateRequired && updateRequired.required) {
+      throw new Error(updateRequired.message || 'يلزم تحديث التطبيق أولًا للمتابعة.');
+    }
     if (!isSignedIn()) throw new Error('سجّل الدخول أولًا لفتح البروفايل.');
     if (authExpired) throw new Error(SESSION_EXPIRED_MESSAGE);
     if (browserManager.focus(id)) return { alreadyOpen: true };
@@ -640,6 +705,21 @@ function registerIpc() {
     return portalState();
   });
 
+  handlePortal('portal:check-update', async () => {
+    const status = await checkAppVersion();
+    return Object.assign({}, status, { state: portalState() });
+  });
+
+  handlePortal('portal:open-update-url', async () => {
+    const raw = updateRequired && updateRequired.updateUrl ? String(updateRequired.updateUrl).trim() : '';
+    if (!raw) throw new Error('لا يوجد رابط تحديث محدد حاليًا. تواصل مع الدعم أو افتح صفحة التحميل.');
+    let parsed;
+    try { parsed = new URL(raw); } catch (_) { throw new Error('رابط التحديث غير صالح.'); }
+    if (parsed.protocol !== 'https:') throw new Error('يُسمح بفتح روابط التحديث الآمنة (HTTPS) فقط.');
+    await shell.openExternal(parsed.href);
+    return { opened: true };
+  });
+
   ipcMain.handle('browser:get-state', async (event) => {
     const ctx = browserManager.contextForWebContents(event.sender.id);
     if (!ctx) return { ok: false, error: 'نافذة غير معروفة.' };
@@ -674,6 +754,9 @@ async function init() {
       authExpired = true;
       setSyncStatus({ busy: false, message: SESSION_EXPIRED_MESSAGE });
       pushPortalState();
+    },
+    onUpdateRequired: (info) => {
+      applyUpdateRequired(info);
     },
   });
   sync = new SyncService({
@@ -715,10 +798,28 @@ async function init() {
   registerIpc();
   createPortalWindow();
 
+  checkAppVersion().catch(() => {});
+
   if (isSignedIn()) {
     runAccountSync('startup').then(() => refreshAccountProxies()).catch(() => {});
     billing.refresh().then(pushPortalState).catch(() => {});
   }
+
+  // Periodic background sync (5 min) and version policy check (15 min) so
+  // profiles stay up to date and forced updates take effect promptly.
+  backgroundSyncTimer = setInterval(() => {
+    if (quitting || logoutInProgress || authExpired || (updateRequired && updateRequired.required)) return;
+    if (isSignedIn() && !syncStatus.busy) {
+      runAccountSync('periodic').catch(() => {});
+    }
+  }, 5 * 60 * 1000);
+  if (backgroundSyncTimer.unref) backgroundSyncTimer.unref();
+
+  versionCheckTimer = setInterval(() => {
+    if (quitting) return;
+    checkAppVersion().catch(() => {});
+  }, 15 * 60 * 1000);
+  if (versionCheckTimer.unref) versionCheckTimer.unref();
 }
 
 if (singleInstance) {

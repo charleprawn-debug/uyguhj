@@ -263,8 +263,160 @@ function kunHelpers() {
   };
 }
 
-function kunBase(cfg, H) {
-  var nav = globalThis.navigator;
+function kunBase(cfg, H, win) {
+  var root = win || globalThis;
+  var nav = root.navigator;
+  // Realistic window.chrome object: standard Google Chrome desktop exposes
+  // chrome.app, chrome.csi, chrome.loadTimes, and chrome.runtime constants.
+  // Electron omits window.chrome, which is a primary signal used by Google
+  // Sign-In ("This browser or app may not be secure") to reject the browser.
+  H.safe(function () {
+    if (!root.chrome || typeof root.chrome !== 'object') {
+      var chromeObj = {};
+      Object.defineProperty(root, 'chrome', {
+        value: chromeObj, writable: true, enumerable: true, configurable: true,
+      });
+    }
+    var ch = root.chrome;
+    if (!ch.app) {
+      var getDetails = H.markNative(function getDetails() { return null; }, 'getDetails');
+      var getIsInstalled = H.markNative(function getIsInstalled() { return false; }, 'getIsInstalled');
+      var runningState = H.markNative(function runningState() { return 'cannot_run'; }, 'runningState');
+      ch.app = {
+        isInstalled: false,
+        InstallState: { DISABLED: 'disabled', INSTALLED: 'installed', NOT_INSTALLED: 'not_installed' },
+        RunningState: { CANNOT_RUN: 'cannot_run', READY_TO_RUN: 'ready_to_run', RUNNING: 'running' },
+        getDetails: getDetails,
+        getIsInstalled: getIsInstalled,
+        runningState: runningState,
+      };
+    }
+    if (typeof ch.csi !== 'function') {
+      ch.csi = H.markNative(function csi() {
+        var startE = Date.now() - Math.floor((root.performance && root.performance.now ? root.performance.now() : 100));
+        return { startE: startE, onloadT: startE + 120, pageT: 180.5, tran: 15 };
+      }, 'csi');
+    }
+    if (typeof ch.loadTimes !== 'function') {
+      ch.loadTimes = H.markNative(function loadTimes() {
+        var nowSec = Date.now() / 1000;
+        return {
+          commitLoadTime: nowSec - 0.12,
+          connectionInfo: 'h2',
+          finishDocumentLoadTime: nowSec - 0.04,
+          finishLoadTime: nowSec - 0.01,
+          firstPaintAfterLoadTime: 0,
+          firstPaintTime: nowSec - 0.08,
+          navigationType: 'Other',
+          npnNegotiatedProtocol: 'h2',
+          requestTime: nowSec - 0.2,
+          startLoadTime: nowSec - 0.18,
+          wasAlternateProtocolAvailable: false,
+          wasFetchedViaSpdy: true,
+          wasNpnNegotiated: true,
+        };
+      }, 'loadTimes');
+    }
+    if (!ch.runtime) {
+      ch.runtime = {
+        OnInstalledReason: {
+          CHROME_UPDATE: 'chrome_update', INSTALL: 'install',
+          SHARED_MODULE_UPDATE: 'shared_module_update', UPDATE: 'update',
+        },
+        OnRestartRequiredReason: { APP_UPDATE: 'app_update', OS_UPDATE: 'os_update', PERIODIC: 'periodic' },
+        PlatformArch: {
+          ARM: 'arm', ARM64: 'arm64', MIPS: 'mips', MIPS64: 'mips64',
+          X86_32: 'x86-32', X86_64: 'x86-64',
+        },
+        PlatformNaclArch: {
+          ARM: 'arm', MIPS: 'mips', MIPS64: 'mips64', X86_32: 'x86-32', X86_64: 'x86-64',
+        },
+        PlatformOs: {
+          ANDROID: 'android', CROS: 'cros', FUCHSIA: 'fuchsia',
+          LINUX: 'linux', MAC: 'mac', OPENBSD: 'openbsd', WIN: 'win',
+        },
+        RequestUpdateCheckStatus: {
+          NO_UPDATE: 'no_update', THROTTLED: 'throttled', UPDATE_AVAILABLE: 'update_available',
+        },
+      };
+    }
+  });
+  // Standard Chrome PDF Viewer plugins/mimeTypes when Electron reports none.
+  H.safe(function () {
+    if (!nav || (cfg.device && cfg.device.kind === 'mobile')) return;
+    if (nav.plugins && nav.plugins.length > 0) return;
+    var mimeSpecs = [
+      { type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format' },
+      { type: 'text/pdf', suffixes: 'pdf', description: 'Portable Document Format' },
+    ];
+    var pluginNames = [
+      'PDF Viewer', 'Chrome PDF Viewer', 'Chromium PDF Viewer',
+      'Microsoft Edge PDF Viewer', 'WebKit built-in PDF',
+    ];
+    var pluginsList = pluginNames.map(function (name) {
+      var plugin = H.fakeInstance(root.Plugin, {
+        name: name,
+        filename: 'internal-pdf-viewer',
+        description: 'Portable Document Format',
+        length: mimeSpecs.length,
+      });
+      mimeSpecs.forEach(function (spec, idx) {
+        var mt = H.fakeInstance(root.MimeType, {
+          type: spec.type,
+          suffixes: spec.suffixes,
+          description: spec.description,
+          enabledPlugin: plugin,
+        });
+        plugin[idx] = mt;
+        plugin[spec.type] = mt;
+      });
+      plugin.item = H.markNative(function item(i) { return plugin[i] || null; }, 'item');
+      plugin.namedItem = H.markNative(function namedItem(n) { return plugin[n] || null; }, 'namedItem');
+      plugin[Symbol.iterator] = function () {
+        var i = 0;
+        return { next: function () { return i < plugin.length ? { value: plugin[i++], done: false } : { done: true }; } };
+      };
+      return plugin;
+    });
+    var pluginArray = H.fakeInstance(root.PluginArray, { length: pluginsList.length });
+    pluginsList.forEach(function (p, i) {
+      pluginArray[i] = p;
+      pluginArray[p.name] = p;
+    });
+    pluginArray.item = H.markNative(function item(i) { return pluginsList[i] || null; }, 'item');
+    pluginArray.namedItem = H.markNative(function namedItem(n) {
+      return pluginsList.find(function (p) { return p.name === n; }) || null;
+    }, 'namedItem');
+    pluginArray.refresh = H.markNative(function refresh() {}, 'refresh');
+    pluginArray[Symbol.iterator] = function () {
+      var i = 0;
+      return { next: function () { return i < pluginsList.length ? { value: pluginsList[i++], done: false } : { done: true }; } };
+    };
+    var mimeList = mimeSpecs.map(function (spec) {
+      return H.fakeInstance(root.MimeType, {
+        type: spec.type,
+        suffixes: spec.suffixes,
+        description: spec.description,
+        enabledPlugin: pluginsList[0],
+      });
+    });
+    var mimeArray = H.fakeInstance(root.MimeTypeArray, { length: mimeList.length });
+    mimeList.forEach(function (m, i) {
+      mimeArray[i] = m;
+      mimeArray[m.type] = m;
+    });
+    mimeArray.item = H.markNative(function item(i) { return mimeList[i] || null; }, 'item');
+    mimeArray.namedItem = H.markNative(function namedItem(n) {
+      return mimeList.find(function (m) { return m.type === n; }) || null;
+    }, 'namedItem');
+    mimeArray[Symbol.iterator] = function () {
+      var i = 0;
+      return { next: function () { return i < mimeList.length ? { value: mimeList[i++], done: false } : { done: true }; } };
+    };
+    H.defineGetter(nav, 'plugins', function () { return pluginArray; });
+    H.defineGetter(nav, 'mimeTypes', function () { return mimeArray; });
+    H.defineGetter(nav, 'pdfViewerEnabled', function () { return true; });
+  });
   // Language (both modes: part of exit matching, not device spoofing).
   H.safe(function () {
     var languages = Object.freeze(cfg.languages.slice());
@@ -277,7 +429,7 @@ function kunBase(cfg, H) {
   // for most, 2 for DisplayNames — copied from the original, not guessed).
   H.safe(function () {
     function patchIntl(name, isDate) {
-      var Orig = globalThis.Intl && globalThis.Intl[name];
+      var Orig = root.Intl && root.Intl[name];
       if (typeof Orig !== 'function') return;
       var Wrapped = function (locales, options) {
         var opts = options;
@@ -292,7 +444,7 @@ function kunBase(cfg, H) {
       try { Object.defineProperty(Wrapped, 'length', { value: Orig.length, configurable: true }); } catch (e) {}
       H.markNative(Wrapped, name);
       try {
-        Object.defineProperty(globalThis.Intl, name, { value: Wrapped, writable: true, configurable: true });
+        Object.defineProperty(root.Intl, name, { value: Wrapped, writable: true, configurable: true });
       } catch (e) {}
     }
     ['DateTimeFormat', 'NumberFormat', 'Collator', 'PluralRules',
@@ -303,7 +455,7 @@ function kunBase(cfg, H) {
   });
   H.safe(function () {
     function tzOffsetMinutes(date) {
-      var parts = new globalThis.Intl.DateTimeFormat('en-US', {
+      var parts = new root.Intl.DateTimeFormat('en-US', {
         timeZone: cfg.timeZone, hourCycle: 'h23',
         year: 'numeric', month: '2-digit', day: '2-digit',
         hour: '2-digit', minute: '2-digit', second: '2-digit',
@@ -313,8 +465,8 @@ function kunBase(cfg, H) {
       var asUTC = Date.UTC(+m.year, +m.month - 1, +m.day, (+m.hour) % 24, +m.minute, +m.second);
       return Math.round((asUTC - Math.floor(date.getTime() / 1000) * 1000) / 60000);
     }
-    H.wrapMethod(Date.prototype, 'getTimezoneOffset', function (orig, args) {
-      if (!(this instanceof Date) || isNaN(this.getTime())) return Reflect.apply(orig, this, args);
+    H.wrapMethod(root.Date.prototype, 'getTimezoneOffset', function (orig, args) {
+      if (!(this instanceof root.Date) || isNaN(this.getTime())) return Reflect.apply(orig, this, args);
       try { return -tzOffsetMinutes(this); } catch (e) { return Reflect.apply(orig, this, args); }
     });
   });
@@ -331,9 +483,9 @@ function kunBase(cfg, H) {
   // WebRTC: only 'disabled' is enforceable from JS (see header limits).
   H.safe(function () {
     if (cfg.webrtcMode !== 'disabled') return;
-    H.defineValue(globalThis, 'RTCPeerConnection', undefined);
-    if ('webkitRTCPeerConnection' in globalThis) {
-      H.defineValue(globalThis, 'webkitRTCPeerConnection', undefined);
+    H.defineValue(root, 'RTCPeerConnection', undefined);
+    if ('webkitRTCPeerConnection' in root) {
+      H.defineValue(root, 'webkitRTCPeerConnection', undefined);
     }
   });
   // permissions.query coherence. Geolocation delegates to the native query
@@ -343,10 +495,10 @@ function kunBase(cfg, H) {
   H.safe(function () {
     if (!nav || !nav.permissions) return;
     function status(name, state) {
-      var obj = H.fakeInstance(globalThis.PermissionStatus, {
+      var obj = H.fakeInstance(root.PermissionStatus, {
         name: name, state: state, onchange: null,
       });
-      if (!globalThis.PermissionStatus) {
+      if (!root.PermissionStatus) {
         obj.addEventListener = function () {};
         obj.removeEventListener = function () {};
         obj.dispatchEvent = function () { return true; };
@@ -358,8 +510,8 @@ function kunBase(cfg, H) {
       if (name === 'geolocation' && cfg.locationMode === 'off') {
         return Promise.resolve(status(name, 'denied'));
       }
-      if (name === 'notifications' && typeof globalThis.Notification !== 'undefined') {
-        var p = globalThis.Notification.permission;
+      if (name === 'notifications' && typeof root.Notification !== 'undefined') {
+        var p = root.Notification.permission;
         return Promise.resolve(status(name, p === 'granted' ? 'granted' : p === 'denied' ? 'denied' : 'prompt'));
       }
       return Reflect.apply(orig, this, args);
@@ -367,8 +519,9 @@ function kunBase(cfg, H) {
   });
 }
 
-function kunIsolation(cfg, H) {
-  var nav = globalThis.navigator;
+function kunIsolation(cfg, H, win) {
+  var root = win || globalThis;
+  var nav = root.navigator;
   var dev = cfg.device;
   if (dev) {
     H.safe(function () {
@@ -416,13 +569,13 @@ function kunIsolation(cfg, H) {
       };
       try { Object.defineProperty(getHighEntropyValues, 'length', { value: 1, configurable: true }); } catch (e) {}
       H.markNative(getHighEntropyValues, 'getHighEntropyValues');
-      var uaData = H.fakeInstance(globalThis.NavigatorUAData, {
+      var uaData = H.fakeInstance(root.NavigatorUAData, {
         brands: frozenBrands(hints.brands),
         mobile: hints.mobile,
         platform: hints.platform,
         getHighEntropyValues: getHighEntropyValues,
       });
-      if (!globalThis.NavigatorUAData) {
+      if (!root.NavigatorUAData) {
         uaData.toJSON = function () {
           return { brands: frozenBrands(hints.brands), mobile: hints.mobile, platform: hints.platform };
         };
@@ -430,7 +583,7 @@ function kunIsolation(cfg, H) {
       H.defineGetter(nav, 'userAgentData', function () { return uaData; });
     });
     H.safe(function () {
-      var scr = globalThis.screen;
+      var scr = root.screen;
       var geo = dev.geometry;
       H.defineGetter(scr, 'width', function () { return dev.width; });
       H.defineGetter(scr, 'height', function () { return dev.height; });
@@ -440,22 +593,11 @@ function kunIsolation(cfg, H) {
       H.defineGetter(scr, 'availTop', function () { return geo.availTop; });
       H.defineGetter(scr, 'colorDepth', function () { return 24; });
       H.defineGetter(scr, 'pixelDepth', function () { return 24; });
-      // devicePixelRatio stays NATIVE too: the CDP deviceScaleFactor
-      // override already makes it the claimed ratio at 100% zoom, and
-      // zoom then scales it exactly like real Chrome.
-      // innerWidth/innerHeight/outerWidth/outerHeight stay NATIVE. The CDP
-      // device-metrics viewport follows the real window size (see
-      // sessionPolicy.applyDeviceMetrics), so the layout viewport, media
-      // queries, scrolling and these values all agree with what the user
-      // actually sees and resize with the window — exactly like AdsPower,
-      // where the claimed screen is the fingerprint but the window is a
-      // real, resizable window on that screen. Pinning inner* to the
-      // preset made sites render at e.g. 1920x944 inside a 1280x770 view:
-      // clipped, wrongly scaled, and scrolling against a phantom page.
-      H.defineGetter(globalThis, 'screenX', function () { return geo.screenX; });
-      H.defineGetter(globalThis, 'screenY', function () { return geo.screenY; });
-      H.defineGetter(globalThis, 'screenLeft', function () { return geo.screenX; });
-      H.defineGetter(globalThis, 'screenTop', function () { return geo.screenY; });
+      // devicePixelRatio stays NATIVE: CDP deviceScaleFactor sets the claimed ratio.
+      H.defineGetter(root, 'screenX', function () { return geo.screenX; });
+      H.defineGetter(root, 'screenY', function () { return geo.screenY; });
+      H.defineGetter(root, 'screenLeft', function () { return geo.screenX; });
+      H.defineGetter(root, 'screenTop', function () { return geo.screenY; });
       if (scr && scr.orientation) {
         var mobile = dev.kind === 'mobile';
         H.defineGetter(scr.orientation, 'type', function () {
@@ -464,21 +606,16 @@ function kunIsolation(cfg, H) {
         H.defineGetter(scr.orientation, 'angle', function () { return 0; });
       }
     });
-    // WebGPU adapter.info spoofed to the claimed GPU family; the real
-    // adapter/device keep working. Features/limits stay real (documented
-    // limit — faking them breaks WebGPU sites).
     H.safe(function () {
       var gpu = nav && nav.gpu;
       if (!gpu || !dev.webgpu) return;
-      // wrapMethod walks the prototype chain and patches the owner
-      // (GPU.prototype in Chrome).
       H.wrapMethod(gpu, 'requestAdapter', function (orig, args) {
         var promise = Reflect.apply(orig, this, args);
         if (!promise || typeof promise.then !== 'function') return promise;
         return promise.then(function (adapter) {
           if (!adapter) return adapter;
           H.safe(function () {
-            var info = H.fakeInstance(globalThis.GPUAdapterInfo, {
+            var info = H.fakeInstance(root.GPUAdapterInfo, {
               vendor: dev.webgpu.vendor,
               architecture: dev.webgpu.architecture,
               device: dev.webgpu.device,
@@ -495,15 +632,13 @@ function kunIsolation(cfg, H) {
         });
       });
     });
-    // document.fonts.check whitelist (see header limits for metrics).
     H.safe(function () {
-      var doc = globalThis.document;
+      var doc = root.document;
       if (!doc || !doc.fonts || typeof doc.fonts.check !== 'function') return;
       var whitelist = {};
       dev.coreFonts.forEach(function (f) { whitelist[f] = true; });
       function familiesOf(font) {
         var text = String(font || '');
-        // CSS font shorthand: [style variant weight stretch] size[/lh] family[, family]*
         var match = /(?:^|\s)(?:\d+(?:\.\d+)?(?:px|pt|em|rem|%|vw|vh|vmin|vmax|cm|mm|in|pc|ex|ch|q)|xx-small|x-small|small|medium|large|x-large|xx-large|smaller|larger)(?:\/\S+)?\s+(.+)$/i.exec(text);
         var familyPart = match ? match[1] : text;
         return familyPart.split(',').map(function (part) {
@@ -513,7 +648,6 @@ function kunIsolation(cfg, H) {
       H.wrapMethod(doc.fonts, 'check', function (orig, args) {
         var families = familiesOf(args[0]);
         if (!families.length) return Reflect.apply(orig, this, args);
-        // Fonts actually loaded via @font-face are answered natively.
         var loaded = {};
         H.safe(function () {
           doc.fonts.forEach(function (face) {
@@ -527,11 +661,8 @@ function kunIsolation(cfg, H) {
         return whitelist[first] === true;
       });
     });
-    // Speech voices renamed/filtered to a generic set for the claimed OS.
-    // Real voice objects are reused (utterance.voice accepts them) with
-    // name/lang/voiceURI shadowed; count is capped like a stock install.
     H.safe(function () {
-      var synth = globalThis.speechSynthesis;
+      var synth = root.speechSynthesis;
       if (!synth || typeof synth.getVoices !== 'function') return;
       var renamed = new WeakMap();
       var genericNames = dev.kind === 'mobile'
@@ -577,8 +708,6 @@ function kunIsolation(cfg, H) {
       H.wrapMethod(proto, 'getImageData', function (orig, args) {
         var imageData = Reflect.apply(orig, this, args);
         try {
-          // Absolute offset so sub-rect reads match full-canvas reads.
-          // Negative/flipped rects: ImageData starts at min(x, x+w).
           var sx = args.length >= 4 ? Math.min(args[0] | 0, (args[0] | 0) + (args[2] | 0)) : 0;
           var sy = args.length >= 4 ? Math.min(args[1] | 0, (args[1] | 0) + (args[3] | 0)) : 0;
           H.perturbRgba(imageData.data, imageData.width, imageData.height, seed, sx, sy, 4);
@@ -586,15 +715,15 @@ function kunIsolation(cfg, H) {
         return imageData;
       });
     }
-    hookGetImageData(globalThis.CanvasRenderingContext2D &&
-      globalThis.CanvasRenderingContext2D.prototype);
-    hookGetImageData(globalThis.OffscreenCanvasRenderingContext2D &&
-      globalThis.OffscreenCanvasRenderingContext2D.prototype);
+    hookGetImageData(root.CanvasRenderingContext2D &&
+      root.CanvasRenderingContext2D.prototype);
+    hookGetImageData(root.OffscreenCanvasRenderingContext2D &&
+      root.OffscreenCanvasRenderingContext2D.prototype);
     function cloneWithNoise(source) {
       var w = source.width | 0;
       var h = source.height | 0;
       if (w < 2 || h < 2) return null;
-      var doc = globalThis.document;
+      var doc = root.document;
       if (!doc || typeof doc.createElement !== 'function') return null;
       var clone = doc.createElement('canvas');
       clone.width = w;
@@ -602,11 +731,11 @@ function kunIsolation(cfg, H) {
       var ctx = clone.getContext('2d');
       if (!ctx) return null;
       ctx.drawImage(source, 0, 0);
-      var imageData = ctx.getImageData(0, 0, w, h); // already noised by the hook above
+      var imageData = ctx.getImageData(0, 0, w, h);
       ctx.putImageData(imageData, 0, 0);
       return clone;
     }
-    var canvasProto = globalThis.HTMLCanvasElement && globalThis.HTMLCanvasElement.prototype;
+    var canvasProto = root.HTMLCanvasElement && root.HTMLCanvasElement.prototype;
     H.wrapMethod(canvasProto, 'toDataURL', function (orig, args) {
       try {
         var noisy = cloneWithNoise(this);
@@ -621,13 +750,13 @@ function kunIsolation(cfg, H) {
       } catch (e) {}
       return Reflect.apply(orig, this, args);
     });
-    var offProto = globalThis.OffscreenCanvas && globalThis.OffscreenCanvas.prototype;
+    var offProto = root.OffscreenCanvas && root.OffscreenCanvas.prototype;
     H.wrapMethod(offProto, 'convertToBlob', function (orig, args) {
       try {
         var w = this.width | 0;
         var h = this.height | 0;
-        if (w >= 2 && h >= 2 && typeof globalThis.OffscreenCanvas === 'function') {
-          var clone = new globalThis.OffscreenCanvas(w, h);
+        if (w >= 2 && h >= 2 && typeof root.OffscreenCanvas === 'function') {
+          var clone = new root.OffscreenCanvas(w, h);
           var ctx = clone.getContext('2d');
           if (ctx) {
             ctx.drawImage(this, 0, 0);
@@ -642,7 +771,7 @@ function kunIsolation(cfg, H) {
   });
   // WebGL vendor/renderer + readPixels noise.
   H.safe(function () {
-    [globalThis.WebGLRenderingContext, globalThis.WebGL2RenderingContext].forEach(function (Ctor) {
+    [root.WebGLRenderingContext, root.WebGL2RenderingContext].forEach(function (Ctor) {
       if (!Ctor || !Ctor.prototype) return;
       if (dev) {
         H.wrapMethod(Ctor.prototype, 'getParameter', function (orig, args) {
@@ -655,11 +784,10 @@ function kunIsolation(cfg, H) {
         H.wrapMethod(Ctor.prototype, 'readPixels', function (orig, args) {
           var result = Reflect.apply(orig, this, args);
           try {
-            // readPixels(x, y, width, height, format, type, pixels[, ...])
             var pixels = args[6];
             var format = args[4];
             var type = args[5];
-            var stride = format === 6407 ? 3 : format === 6408 ? 4 : 0; // RGB / RGBA
+            var stride = format === 6407 ? 3 : format === 6408 ? 4 : 0;
             if (stride && type === 5121 && pixels &&
                 typeof pixels.length === 'number' && pixels.BYTES_PER_ELEMENT === 1) {
               H.perturbRgba(pixels, args[2] || 0, args[3] || 0, cfg.noise.webgl,
@@ -675,7 +803,7 @@ function kunIsolation(cfg, H) {
   H.safe(function () {
     var seed = cfg.noise.audio;
     if (!seed) return;
-    var proto = globalThis.AudioBuffer && globalThis.AudioBuffer.prototype;
+    var proto = root.AudioBuffer && root.AudioBuffer.prototype;
     if (!proto) return;
     var perturbed = new WeakSet();
     function perturbSamples(samples, channel, seedLength) {
@@ -720,31 +848,27 @@ function kunIsolation(cfg, H) {
     });
   });
   // Generic media devices: no real device labels/ids in isolation.
-  // Objects carry the real MediaDeviceInfo prototype.
   H.safe(function () {
     if (!nav || !nav.mediaDevices) return;
     function device(kind) {
-      var obj = H.fakeInstance(globalThis.MediaDeviceInfo, {
+      var obj = H.fakeInstance(root.MediaDeviceInfo, {
         deviceId: '', kind: kind, label: '', groupId: '',
       });
-      if (!globalThis.MediaDeviceInfo) {
+      if (!root.MediaDeviceInfo) {
         obj.toJSON = function () { return { deviceId: '', kind: kind, label: '', groupId: '' }; };
       }
       return obj;
     }
-    var kinds = dev && dev.kind === 'mobile'
-      ? ['audioinput', 'videoinput', 'audiooutput']
-      : ['audioinput', 'videoinput', 'audiooutput'];
+    var kinds = ['audioinput', 'videoinput', 'audiooutput'];
     var devices = kinds.map(device);
     H.wrapMethod(nav.mediaDevices, 'enumerateDevices', function () {
       return Promise.resolve(devices.slice());
     });
   });
-  // Stable battery: plugged-in desktop / typical phone charge. Real
-  // BatteryManager prototype; same object on every getBattery() call.
+  // Stable battery: plugged-in desktop / typical phone charge.
   H.safe(function () {
     var mobile = dev && dev.kind === 'mobile';
-    var battery = H.fakeInstance(globalThis.BatteryManager, {
+    var battery = H.fakeInstance(root.BatteryManager, {
       charging: !mobile,
       chargingTime: mobile ? Infinity : 0,
       dischargingTime: mobile ? 28800 : Infinity,
@@ -752,12 +876,97 @@ function kunIsolation(cfg, H) {
       onchargingchange: null, onchargingtimechange: null,
       ondischargingtimechange: null, onlevelchange: null,
     });
-    if (!globalThis.BatteryManager) {
+    if (!root.BatteryManager) {
       battery.addEventListener = function () {};
       battery.removeEventListener = function () {};
       battery.dispatchEvent = function () { return true; };
     }
     H.wrapMethod(nav, 'getBattery', function () { return Promise.resolve(battery); });
+  });
+  // Blob Web Worker coherence: when a page spawns a blob: Worker to probe
+  // self.navigator (CreepJS / BrowserLeaks / anti-bot scripts), bootstrap the
+  // worker with matching navigator properties before executing the blob.
+  H.safe(function () {
+    if (!dev || typeof root.Worker !== 'function' || typeof root.Blob !== 'function' ||
+        !root.URL || typeof root.URL.createObjectURL !== 'function') return;
+    var OrigWorker = root.Worker;
+    var workerCfg = JSON.stringify({
+      userAgent: dev.userAgent,
+      appVersion: dev.userAgent.replace(/^Mozilla\//, ''),
+      platform: dev.platform,
+      hardwareConcurrency: dev.hardwareConcurrency,
+      deviceMemory: dev.deviceMemory,
+      languages: cfg.languages,
+      uaCh: dev.uaCh,
+    });
+    function buildWorkerBootstrap(targetUrl, isModule) {
+      var shim = 'try{(function(c){' +
+        'var n=self.navigator;if(!n)return;' +
+        'var def=function(p,v){try{var o=Object.getPrototypeOf(n)||n;var d=Object.getOwnPropertyDescriptor(o,p);' +
+        'if(d&&d.configurable)Object.defineProperty(o,p,{configurable:true,enumerable:d.enumerable,get:function(){return v;}});}catch(e){}};' +
+        'def("userAgent",c.userAgent);def("appVersion",c.appVersion);def("platform",c.platform);' +
+        'def("hardwareConcurrency",c.hardwareConcurrency);def("deviceMemory",c.deviceMemory);' +
+        'def("language",c.languages[0]);def("languages",Object.freeze(c.languages.slice()));def("webdriver",false);' +
+        'if(c.uaCh&&n.userAgentData){try{var u=c.uaCh;def("userAgentData",{' +
+        'brands:Object.freeze(u.brands.map(function(b){return Object.freeze({brand:b.brand,version:b.version});})),' +
+        'mobile:u.mobile,platform:u.platform,' +
+        'getHighEntropyValues:function(req){var r={brands:u.brands,mobile:u.mobile,platform:u.platform};' +
+        'if(Array.isArray(req)){req.forEach(function(k){if(k in u)r[k]=u[k];if(k==="uaFullVersion")r.uaFullVersion=u.fullVersion;});}' +
+        'return Promise.resolve(r);},toJSON:function(){return{brands:u.brands,mobile:u.mobile,platform:u.platform};}});' +
+        '}catch(e){}}' +
+        '})(' + workerCfg + ');}catch(e){}\n';
+      var loader = isModule
+        ? 'import(' + JSON.stringify(targetUrl) + ');'
+        : 'importScripts(' + JSON.stringify(targetUrl) + ');';
+      return root.URL.createObjectURL(new root.Blob([shim + loader], { type: 'application/javascript' }));
+    }
+    var WrappedWorker = function Worker(scriptURL, options) {
+      var urlStr = String(scriptURL || '');
+      if (urlStr.indexOf('blob:') === 0) {
+        try {
+          var isModule = Boolean(options && options.type === 'module');
+          var wrappedUrl = buildWorkerBootstrap(urlStr, isModule);
+          return new OrigWorker(wrappedUrl, options);
+        } catch (e) {}
+      }
+      return new OrigWorker(scriptURL, options);
+    };
+    WrappedWorker.prototype = OrigWorker.prototype;
+    try { Object.defineProperty(WrappedWorker, 'length', { value: OrigWorker.length, configurable: true }); } catch (e) {}
+    H.markNative(WrappedWorker, 'Worker');
+    H.defineValue(root, 'Worker', WrappedWorker);
+  });
+}
+
+function kunPatchIframes(H, applyToWindow, win) {
+  var root = win || globalThis;
+  H.safe(function () {
+    var proto = root.HTMLIFrameElement && root.HTMLIFrameElement.prototype;
+    if (!proto) return;
+    var cwDesc = Object.getOwnPropertyDescriptor(proto, 'contentWindow');
+    if (cwDesc && typeof cwDesc.get === 'function') {
+      var origCw = cwDesc.get;
+      var wrappedCw = H.markNative(function () {
+        var child = Reflect.apply(origCw, this, []);
+        if (child) { try { applyToWindow(child); } catch (e) {} }
+        return child;
+      }, origCw.name || 'get contentWindow');
+      Object.defineProperty(proto, 'contentWindow', {
+        configurable: true, enumerable: cwDesc.enumerable, get: wrappedCw, set: cwDesc.set,
+      });
+    }
+    var cdDesc = Object.getOwnPropertyDescriptor(proto, 'contentDocument');
+    if (cdDesc && typeof cdDesc.get === 'function') {
+      var origCd = cdDesc.get;
+      var wrappedCd = H.markNative(function () {
+        var doc = Reflect.apply(origCd, this, []);
+        if (doc && doc.defaultView) { try { applyToWindow(doc.defaultView); } catch (e) {} }
+        return doc;
+      }, origCd.name || 'get contentDocument');
+      Object.defineProperty(proto, 'contentDocument', {
+        configurable: true, enumerable: cdDesc.enumerable, get: wrappedCd, set: cdDesc.set,
+      });
+    }
   });
 }
 
@@ -912,12 +1121,20 @@ function buildInjectionScript(env) {
     `(() => {`,
     `const H = (${kunHelpers.toString()})();`,
     `const cfg = ${cfgJson};`,
-    `try { (${kunBase.toString()})(cfg, H); } catch (e) {}`,
+    `const applyBase = ${kunBase.toString()};`,
+    isolation ? `const applyIsolation = ${kunIsolation.toString()};` : `const applyIsolation = null;`,
+    `const patchIframes = ${kunPatchIframes.toString()};`,
+    `const patchedWindows = new WeakSet();`,
+    `function applyToWindow(win) {`,
+    `  if (!win || patchedWindows.has(win)) return;`,
+    `  patchedWindows.add(win);`,
+    `  try { applyBase(cfg, H, win); } catch (e) {}`,
+    `  if (applyIsolation) { try { applyIsolation(cfg, H, win); } catch (e) {} }`,
+    `  try { patchIframes(H, applyToWindow, win); } catch (e) {}`,
+    `}`,
+    `applyToWindow(globalThis);`,
+    `})();`,
   ];
-  if (isolation) {
-    parts.push(`try { (${kunIsolation.toString()})(cfg, H); } catch (e) {}`);
-  }
-  parts.push(`})();`);
   return parts.join('\n');
 }
 

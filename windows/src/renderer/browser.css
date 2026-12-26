@@ -133,8 +133,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, .tab:focus-visi
   background: var(--surface);
   color: var(--text);
   border-color: var(--line);
-  box-shadow: var(--shadow-sm);
-  z-index: 1;
+  box-shadow: 0 -1px 0 var(--primary) inset, var(--shadow-sm);
+  margin-bottom: -1px;
+  padding-bottom: 1px;
+  z-index: 2;
 }
 .tab.pinned {
   flex: 0 0 46px;
@@ -223,15 +225,28 @@ button:focus-visible, input:focus-visible, select:focus-visible, .tab:focus-visi
 .profile-badge {
   background: var(--primary-soft);
   color: var(--primary);
-  border-radius: 10px;
-  padding: 6px 10px;
-  font-size: 12.5px;
+  border: 1px solid color-mix(in srgb, var(--primary) 26%, transparent);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
   margin-bottom: 5px;
   max-width: 300px;
   overflow: hidden;
   text-overflow: ellipsis;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.profile-badge::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 25%, transparent);
   flex: none;
 }
 /* ---------- Toolbar ---------- */

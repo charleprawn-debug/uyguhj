@@ -121,8 +121,8 @@ test('attachInjection desktop: refreshed Chrome, UA-CH, geometry, geo accuracy',
   const env = baseEnv({ webrtcMode: 'public' }); // proxied: must not expose
   const { userAgent } = await sessionPolicy.attachInjection(wc, env, { desktopMode: true });
   assert.equal(wc.webrtcPolicy, 'disable_non_proxied_udp');
-  // Stored fp was Chrome 130; running Chrome 131 wins everywhere.
-  assert.ok(userAgent.includes('Chrome/' + CHROME), userAgent);
+  // Stored fp was Chrome 130; running Chrome 131 wins everywhere (reduced UA format).
+  assert.ok(userAgent.includes('Chrome/131.0.0.0'), userAgent);
   const uaOverride = callParams(wc, 'Network.setUserAgentOverride');
   assert.equal(uaOverride.userAgent, userAgent);
   assert.equal(uaOverride.platform, 'Win32');
@@ -210,7 +210,7 @@ test('attachInjection: stale script removal tolerated only for unknown identifie
 test('attachInjection mobile: one consistent Android identity, no Windows hybrid', async () => {
   const wc = fakeWebContents();
   const { userAgent } = await sessionPolicy.attachInjection(wc, baseEnv(), { desktopMode: false });
-  assert.match(userAgent, /\(Linux; Android 14; Pixel 8\).*Chrome\/131\.0\.6778\.86 Mobile Safari/);
+  assert.match(userAgent, /\(Linux; Android 14; Pixel 8\).*Chrome\/131\.0\.0\.0 Mobile Safari/);
   const uaOverride = callParams(wc, 'Network.setUserAgentOverride');
   assert.equal(uaOverride.platform, 'Linux armv8l');
   assert.equal(uaOverride.userAgentMetadata.platform, 'Android');
@@ -296,8 +296,8 @@ test('configureSession: protocol is the direct source, env normalized, UA failur
   assert.equal(env.direct, true);
   assert.deepEqual(env.languages, ['de-DE', 'de', 'en-US', 'en']);
   assert.equal(captured.langs, 'de-DE,de;q=0.9,en-US;q=0.8,en;q=0.7');
-  assert.ok(captured.ua.includes('Chrome/' + CHROME), 'stale fp Chrome refreshed');
-  assert.ok(env.windowsFingerprint.userAgent.includes('Chrome/' + CHROME));
+  assert.ok(captured.ua.includes('Chrome/131.0.0.0'), 'stale fp Chrome refreshed');
+  assert.ok(env.windowsFingerprint.userAgent.includes('Chrome/131.0.0.0'));
 
   const failingSes = {
     ...ses,
@@ -345,7 +345,7 @@ test('refreshWindowsFingerprint heals stale Chrome and corrected preset, rejects
   const refreshed = fingerprint.refreshWindowsFingerprint(staleScaled, CHROME);
   assert.equal(refreshed.width, 1707);
   assert.equal(refreshed.height, 960);
-  assert.ok(refreshed.userAgent.includes('Chrome/' + CHROME));
+  assert.ok(refreshed.userAgent.includes('Chrome/131.0.0.0'));
   assert.deepEqual(fingerprint.validateWindowsFingerprint(refreshed, CHROME), []);
   assert.throws(() => fingerprint.refreshWindowsFingerprint(
     { ...windowsFp, presetId: 'nope', width: 1234, height: 777 }, CHROME));

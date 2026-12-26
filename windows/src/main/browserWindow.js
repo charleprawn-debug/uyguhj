@@ -2,8 +2,32 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {
-  BrowserWindow, WebContentsView, Menu, clipboard, shell, dialog, nativeTheme, screen,
+  app, BrowserWindow, WebContentsView, Menu, clipboard, shell, dialog, nativeTheme, screen,
 } = require('electron');
+
+function isPackagedBuild() {
+  return Boolean(app && app.isPackaged);
+}
+
+function isAuthPopupRequest(url, disposition, features) {
+  if (disposition === 'new-window') return true;
+  if (features && /\b(width|height)\s*=/.test(String(features))) return true;
+  try {
+    const parsed = new URL(String(url || ''));
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'accounts.google.com' ||
+        host === 'appleid.apple.com' ||
+        host === 'login.microsoftonline.com' ||
+        host === 'login.live.com' ||
+        host.endsWith('.auth0.com')) {
+      return true;
+    }
+    if (/\/(oauth|oauth2|authorize|signin|sign-in|auth\/)/i.test(parsed.pathname)) {
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
 const libraryLib = require('../lib/library');
 const proxyLib = require('../lib/proxy');
 const sessionPolicy = require('./sessionPolicy');
@@ -270,6 +294,7 @@ class BrowserManager {
       win: null,
       tabs: new Map(),
       tabOrder: [],
+      popups: new Set(),
       activeTabId: null,
       library: normalizeLibrary(this.store.getLibrary(email, profile.id)),
       downloads: new Map(),
@@ -414,10 +439,16 @@ class BrowserManager {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
+        devTools: !isPackagedBuild(),
       },
     });
     ctx.win = win;
     win.setMenuBarVisibility(false);
+    if (isPackagedBuild()) {
+      win.webContents.on('devtools-opened', () => {
+        try { win.webContents.closeDevTools(); } catch (_) {}
+      });
+    }
     win.on('resize', () => this.layout(ctx));
     win.on('maximize', () => this.layout(ctx));
     win.on('unmaximize', () => this.layout(ctx));
@@ -609,6 +640,10 @@ class BrowserManager {
         arabicError(error, 'تحقق من الاتصال') + ').';
       this.store.saveSyncMeta(ctx.email, ctx.profile.id, { lastError: message });
     }
+    for (const popup of ctx.popups) {
+      try { if (!popup.isDestroyed()) popup.destroy(); } catch (_) {}
+    }
+    ctx.popups.clear();
     for (const tab of ctx.tabs.values()) {
       try { tab.view.webContents.close(); } catch (_) {}
     }
@@ -744,6 +779,7 @@ class BrowserManager {
         sandbox: true,
         webSecurity: true,
         allowRunningInsecureContent: false,
+        devTools: !isPackagedBuild(),
       },
     });
     const tab = {
@@ -828,8 +864,37 @@ class BrowserManager {
 
   wireTab(ctx, tab) {
     const wc = tab.view.webContents;
-    wc.setWindowOpenHandler(({ url }) => {
+    if (isPackagedBuild()) {
+      wc.on('devtools-opened', () => {
+        try { wc.closeDevTools(); } catch (_) {}
+      });
+    }
+    wc.setWindowOpenHandler(({ url, disposition, features }) => {
       if (isSafeWebUrl(url)) {
+        if (isAuthPopupRequest(url, disposition, features) && ctx.popups.size < 4) {
+          return {
+            action: 'allow',
+            overrideBrowserWindowOptions: {
+              width: 540,
+              height: 680,
+              minWidth: 380,
+              minHeight: 460,
+              autoHideMenuBar: true,
+              icon: this.iconPath,
+              title: ctx.profile.name + ' — privA',
+              backgroundColor: nativeTheme.shouldUseDarkColors ? '#191d24' : '#ffffff',
+              webPreferences: {
+                session: tab.privateMode ? ctx.privateSession : ctx.session,
+                contextIsolation: true,
+                nodeIntegration: false,
+                sandbox: true,
+                webSecurity: true,
+                allowRunningInsecureContent: false,
+                devTools: !isPackagedBuild(),
+              },
+            },
+          };
+        }
         this.createTab(ctx, {
           url: stripUrlCredentials(url), privateMode: tab.privateMode,
         }).catch(() => {});
@@ -837,6 +902,46 @@ class BrowserManager {
         this.confirmExternal(ctx, url);
       }
       return { action: 'deny' };
+    });
+    wc.on('did-create-window', (popupWin) => {
+      ctx.popups.add(popupWin);
+      popupWin.setMenuBarVisibility(false);
+      popupWin.on('closed', () => { ctx.popups.delete(popupWin); });
+      const pwc = popupWin.webContents;
+      if (isPackagedBuild()) {
+        pwc.on('devtools-opened', () => {
+          try { pwc.closeDevTools(); } catch (_) {}
+        });
+      }
+      pwc.setWindowOpenHandler(({ url }) => {
+        if (isSafeWebUrl(url)) {
+          this.createTab(ctx, {
+            url: stripUrlCredentials(url), privateMode: tab.privateMode,
+          }).catch(() => {});
+        }
+        return { action: 'deny' };
+      });
+      pwc.on('will-navigate', (event, navUrl) => {
+        if (!isSafeWebUrl(navUrl) && navUrl !== 'about:blank') event.preventDefault();
+      });
+      pwc.on('certificate-error', (event) => { event.preventDefault(); });
+      pwc.on('login', (event, request, authInfo, callback) => {
+        if (authInfo && authInfo.isProxy) {
+          event.preventDefault();
+          if (proxyLib.proxyAuthMatchesProfile(ctx.profile, authInfo)) {
+            callback(ctx.profile.username || '', ctx.profile.password || '');
+          } else {
+            callback();
+          }
+        }
+      });
+      sessionPolicy.attachInjection(pwc, ctx.env, {
+        desktopMode: tab.desktopMode,
+        androidUserAgent: androidUserAgent(),
+        viewport: { width: 540, height: 680 },
+      }).catch(() => {
+        try { if (!popupWin.isDestroyed()) popupWin.destroy(); } catch (_) {}
+      });
     });
     const guardNavigation = (event, url) => {
       if (isSafeWebUrl(url) || url === 'about:blank') return;

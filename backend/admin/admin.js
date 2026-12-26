@@ -38,13 +38,13 @@ function bindFeatureCards(root) { root.querySelectorAll('input[name="features"]'
 
 async function load() {
   try {
-    const [overview, users, plans, methods, topups, variables, androidVersion, appDownloads] = await Promise.all([api('/overview'), api('/users'), api('/subscription-plans'), api('/top-up-methods'), api('/top-up-requests?status=pending'), api('/variables'), api('/android-browser-version'), api('/app-downloads')]);
+    const [overview, users, plans, methods, topups, variables, androidVersion, desktopVersion, appDownloads] = await Promise.all([api('/overview'), api('/users'), api('/subscription-plans'), api('/top-up-methods'), api('/top-up-requests?status=pending'), api('/variables'), api('/android-browser-version'), api('/desktop-browser-version'), api('/app-downloads')]);
     state = { users: users.data || [], plans: plans.data || [] };
     const counts = overview.data.counts || {};
     $('#stats').innerHTML = [
       ['👥', 'إجمالي المستخدمين', counts.users], ['✓', 'الاشتراكات النشطة', overview.data.activeSubscriptions], ['◆', 'خطط الاشتراك', state.plans.length], ['₿', 'طلبات الشحن المعلقة', (topups.data || []).length], ['↗', 'جلسات الاتصال', counts.connection_sessions],
     ].map(([icon, label, value]) => `<article class="stat"><div class="icon">${icon}</div><b>${value ?? 0}</b><span>${label}</span></article>`).join('');
-    renderUsers(); renderSubscriptionPlans(); renderTopupMethods(methods.data || []); renderTopups(topups.data || []); renderVariables(variables.data || {}); renderAndroidVersion(androidVersion.data || {}); renderAppDownloads(appDownloads.data || {});
+    renderUsers(); renderSubscriptionPlans(); renderTopupMethods(methods.data || []); renderTopups(topups.data || []); renderVariables(variables.data || {}); renderAndroidVersion(androidVersion.data || {}); renderDesktopVersion(desktopVersion.data || {}); renderAppDownloads(appDownloads.data || {});
   } catch (error) { if ([401, 403].includes(error.status)) { localStorage.removeItem(tokenKey); location.reload(); return; } toast('تعذر تحميل بيانات اللوحة', true); }
 }
 
@@ -116,6 +116,33 @@ function renderAndroidVersion(values) {
         }),
       });
       toast('تم تحديث رقم الإصدار المقبول بنجاح');
+      await load();
+    });
+  };
+}
+
+function renderDesktopVersion(values) {
+  const minCode = Number(values.minVersionCode || 1);
+  $('#desktopVersion').innerHTML = `<div class="toolbar"><div><h2>إصدار متصفح اللابتوب المقبول (Windows & Linux)</h2><span class="muted">تحكّم بالحد الأدنى لرقم الإصدار (versionCode) لتعطيل النسخ القديمة فورًا</span></div><span class="pill">الحد الحالي: versionCode ${esc(minCode)}</span></div>
+    <form id="desktopVersionForm" class="form-grid">
+      <label class="field">الحد الأدنى لرقم الإصدار (versionCode)<input class="input" name="minVersionCode" type="number" min="1" max="2147483647" step="1" value="${esc(minCode)}" dir="ltr" required><small class="muted">أي نسخة لابتوب تحمل versionCode أصغر من هذا الرقم ستتوقف عن العمل فورًا ولن يقبلها الخادم.</small></label>
+      <label class="field">رابط تحميل النسخة الحديثة (اختياري)<input class="input" name="updateUrl" type="url" value="${esc(values.updateUrl || '')}" placeholder="https://..." spellcheck="false" dir="ltr"><small class="muted">يظهر كزر تحميل مباشر للمستخدم على شاشة التحديث الإجباري (HTTPS فقط). إذا تُرك فارغًا يُستخدم رابط صفحة الهبوط.</small></label>
+      <label class="field full">رسالة التحديث الإجباري للمستخدم (اختياري)<textarea name="updateMessage" maxlength="500" placeholder="اتركها فارغة لاستخدام الرسالة الافتراضية">${esc(values.updateMessage || '')}</textarea></label>
+      <div class="field full"><div class="section-note">عند رفع رقم الإصدار المقبول لنسخة اللابتوب، يتم حظر جميع النسخ الأقدم تلقائيًا على مستوى التطبيق والخادم (HTTP 426) فورًا دون الحاجة لإعادة تشغيل الخادم.</div><button class="btn" type="submit">حفظ إعدادات إصدار اللابتوب</button></div>
+    </form>`;
+  $('#desktopVersionForm').onsubmit = (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    action(async () => {
+      await api('/desktop-browser-version', {
+        method: 'PUT',
+        body: JSON.stringify({
+          minVersionCode: Number(form.get('minVersionCode')),
+          updateUrl: String(form.get('updateUrl') || '').trim(),
+          updateMessage: String(form.get('updateMessage') || '').trim(),
+        }),
+      });
+      toast('تم تحديث رقم إصدار اللابتوب المقبول بنجاح');
       await load();
     });
   };

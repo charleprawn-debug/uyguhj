@@ -88,7 +88,7 @@ test('generateWindowsFingerprint is deterministic with a real Chrome UA', () => 
   assert.equal(a.version, 1);
   assert.equal(a.platform, 'Win32');
   assert.equal(a.userAgent,
-    `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME} Safari/537.36`);
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36');
   assert.deepEqual(validateWindowsFingerprint(a, CHROME), []);
   // Same seed as Android identity for the same profile.
   assert.equal(a.seed, generateAndroidFingerprint({ profileId: 'profile-42' }).seed);

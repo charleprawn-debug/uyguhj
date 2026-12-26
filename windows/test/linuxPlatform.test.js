@@ -28,16 +28,16 @@ const CHROME = '130.0.6723.92';
 test('realDesktopUserAgent follows the host OS (no-isolation shows the real device)', () => {
   assert.equal(
     realDesktopUserAgent({ platform: 'linux', arch: 'x64', chromeVersion: CHROME }),
-    `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME} Safari/537.36`,
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
   );
   assert.match(
     realDesktopUserAgent({ platform: 'linux', arch: 'arm64', chromeVersion: CHROME }),
     /\(X11; Linux aarch64\)/,
   );
-  // Windows output is unchanged from the pre-Linux build.
+  // Windows output uses Chrome 110+ reduced UA format.
   assert.equal(
     realDesktopUserAgent({ platform: 'win32', chromeVersion: CHROME }),
-    `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME} Safari/537.36`,
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
   );
   assert.match(realWindowsUserAgent(), /\(Windows NT 10\.0; Win64; x64\)/);
   // A malformed chrome version can never break out of the UA token.
