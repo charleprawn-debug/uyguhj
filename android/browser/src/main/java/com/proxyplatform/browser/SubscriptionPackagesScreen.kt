@@ -63,7 +63,7 @@ internal fun SubscriptionPackagesScreen(
         scope.launch {
             runCatching { withContext(Dispatchers.IO) { api.loadSubscriptionOverview() } }
                 .onSuccess { overview = it; onPurchased(it); error = null }
-                .onFailure { error = it.message ?: "تعذر تحميل الباقات. تحقق من اتصالك وحاول مجددًا." }
+                .onFailure { error = it.message ?: tr("تعذر تحميل الباقات. تحقق من اتصالك وحاول مجددًا.") }
             loading = false
         }
     }
@@ -71,26 +71,26 @@ internal fun SubscriptionPackagesScreen(
 
     Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null); Text("رجوع") }
-            Text("الباقات", Modifier.weight(1f), textAlign = TextAlign.Center, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold)
-            TextButton(onClick = ::refresh, enabled = !loading && !busy) { Text("تحديث") }
+            TextButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null); Text(tr("رجوع")) }
+            Text(tr("الباقات"), Modifier.weight(1f), textAlign = TextAlign.Center, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold)
+            TextButton(onClick = ::refresh, enabled = !loading && !busy) { Text(tr("تحديث")) }
         }
         Spacer(Modifier.height(8.dp))
         Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
             Row(Modifier.fillMaxWidth().padding(17.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("رصيد المحفظة", style = MaterialTheme.typography.labelLarge)
+                    Text(tr("رصيد المحفظة"), style = MaterialTheme.typography.labelLarge)
                     Text("${overview?.walletBalance ?: "—"} USD", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
                 }
                 val plan = overview?.activePlan
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(if (plan != null) "الباقة الحالية" else "لا توجد باقة نشطة", style = MaterialTheme.typography.labelMedium)
-                    Text(plan?.name ?: "اختر باقتك", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    if (plan != null) Text("${overview?.profileCount ?: 0} / ${plan.profileLimit} ملف", style = MaterialTheme.typography.bodySmall)
+                    Text(if (plan != null) tr("الباقة الحالية") else tr("لا توجد باقة نشطة"), style = MaterialTheme.typography.labelMedium)
+                    Text(plan?.name ?: tr("اختر باقتك"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    if (plan != null) Text(tr("{0} / {1} ملف", overview?.profileCount ?: 0, plan.profileLimit), style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
-        Text("اختر الباقة المناسبة لعدد ملفاتك ومدة الاستخدام. يتم الدفع مباشرةً من رصيد المحفظة.", Modifier.padding(vertical = 13.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(tr("اختر الباقة المناسبة لعدد ملفاتك ومدة الاستخدام. يتم الدفع مباشرةً من رصيد المحفظة."), Modifier.padding(vertical = 13.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         message?.let { Text(it, Modifier.fillMaxWidth().padding(bottom = 8.dp), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall) }
         error?.let { Text(it, Modifier.fillMaxWidth().padding(bottom = 8.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
 
@@ -98,12 +98,12 @@ internal fun SubscriptionPackagesScreen(
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 CircularProgressIndicator()
                 Spacer(Modifier.height(12.dp))
-                Text("جارٍ تحميل الباقات…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(tr("جارٍ تحميل الباقات…"), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else if (overview?.plans.isNullOrEmpty()) {
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                Text("لا توجد باقات متاحة حاليًا", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text("عد لاحقًا أو تواصل مع الدعم.", Modifier.padding(top = 6.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(tr("لا توجد باقات متاحة حاليًا"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(tr("عد لاحقًا أو تواصل مع الدعم."), Modifier.padding(top = 6.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 20.dp)) {
@@ -123,13 +123,13 @@ internal fun SubscriptionPackagesScreen(
     selectedPlan?.let { plan ->
         AlertDialog(
             onDismissRequest = { if (!busy) selectedPlan = null },
-            title = { Text("تأكيد الاشتراك", fontWeight = FontWeight.Bold) },
+            title = { Text(tr("تأكيد الاشتراك"), fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("${plan.name} · ${plan.price} ${plan.currency}")
-                    Text("${durationLabel(plan.durationDays)} · حتى ${plan.profileLimit} ملف نشط")
-                    Text("رصيدك الحالي: ${overview?.walletBalance ?: "—"} USD")
-                    Text("سيُخصم السعر من رصيد المحفظة. عند اختيار باقة أخرى، تحل محل باقتك الحالية.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    Text(tr("{0} · حتى {1} ملف نشط", durationLabel(plan.durationDays), plan.profileLimit))
+                    Text(tr("رصيدك الحالي: {0} USD", overview?.walletBalance ?: "—"))
+                    Text(tr("سيُخصم السعر من رصيد المحفظة. عند اختيار باقة أخرى، تحل محل باقتك الحالية."), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
             },
             confirmButton = {
@@ -146,13 +146,13 @@ internal fun SubscriptionPackagesScreen(
                         result.onSuccess { updated ->
                             overview = updated
                             onPurchased(updated)
-                            message = "تم تفعيل باقة ${plan.name} بنجاح."
+                            message = tr("تم تفعيل باقة {0} بنجاح.", plan.name)
                             selectedPlan = null
-                        }.onFailure { error = it.message ?: "تعذر شراء الباقة. تحقق من رصيد المحفظة وحاول مجددًا." }
+                        }.onFailure { error = it.message ?: tr("تعذر شراء الباقة. تحقق من رصيد المحفظة وحاول مجددًا.") }
                     }
-                }) { if (busy) CircularProgressIndicator() else Text("تأكيد والدفع") }
+                }) { if (busy) CircularProgressIndicator() else Text(tr("تأكيد والدفع")) }
             },
-            dismissButton = { TextButton(onClick = { if (!busy) selectedPlan = null }, enabled = !busy) { Text("إلغاء") } },
+            dismissButton = { TextButton(onClick = { if (!busy) selectedPlan = null }, enabled = !busy) { Text(tr("إلغاء")) } },
         )
     }
 }
@@ -181,7 +181,7 @@ private fun PackageCard(
                 if (plan.featured) Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary) {
                     Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Star, null, tint = MaterialTheme.colorScheme.onPrimary)
-                        Text("مميزة", Modifier.padding(start = 4.dp), color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        Text(tr("مميزة"), Modifier.padding(start = 4.dp), color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -194,22 +194,22 @@ private fun PackageCard(
                 )
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FeaturePill("${plan.profileLimit} ملف نشط")
+                FeaturePill(tr("{0} ملف نشط", plan.profileLimit))
                 FeaturePill(durationLabel(plan.durationDays))
             }
             if (selected) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Default.CheckCircle, null, tint = MaterialTheme.colorScheme.primary)
-                    Text("هذه باقتك الحالية", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                    Text(tr("هذه باقتك الحالية"), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                 }
             }
             if (activePlanId == null || activePlanId != plan.id) {
                 Button(onClick = onChoose, enabled = !busy, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
-                    Text(if (activePlanId == null) "اختيار الباقة" else "تغيير الباقة", fontWeight = FontWeight.Bold)
+                    Text(if (activePlanId == null) tr("اختيار الباقة") else tr("تغيير الباقة"), fontWeight = FontWeight.Bold)
                 }
             } else {
                 OutlinedButton(onClick = onChoose, enabled = !busy, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
-                    Text("تجديد هذه الباقة", fontWeight = FontWeight.Bold)
+                    Text(tr("تجديد هذه الباقة"), fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -224,10 +224,10 @@ private fun FeaturePill(text: String) {
 }
 
 private fun durationLabel(days: Int): String = when {
-    days == 30 -> "شهر واحد"
-    days == 60 -> "شهران"
-    days == 90 -> "3 أشهر"
-    days == 180 -> "6 أشهر"
-    days == 365 -> "سنة"
-    else -> "$days يوم"
+    days == 30 -> tr("شهر واحد")
+    days == 60 -> tr("شهران")
+    days == 90 -> tr("3 أشهر")
+    days == 180 -> tr("6 أشهر")
+    days == 365 -> tr("سنة")
+    else -> tr("{0} يوم", days)
 }

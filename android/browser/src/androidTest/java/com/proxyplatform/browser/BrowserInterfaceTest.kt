@@ -28,6 +28,40 @@ import org.junit.runner.RunWith
 class BrowserInterfaceTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun languageDropdownTranslatesSignInAndFlipsDirection() {
+        val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        AppLanguage.select(context, AppLanguage.ARABIC)
+        try {
+            compose.setContent {
+                BrowserTheme("light") {
+                    CompositionLocalProvider(LocalLayoutDirection provides AppLanguage.current.direction) {
+                        Surface {
+                            androidx.compose.foundation.layout.Column {
+                                LanguageBar { AppLanguage.select(context, it) }
+                                AuthPortal(false, "", "", "", false, null, {}, {}, {}, {}, {})
+                            }
+                        }
+                    }
+                }
+            }
+            val selector = "Language / اللغة / भाषा"
+            compose.onNodeWithText("البريد الإلكتروني").assertExists()
+            compose.onNodeWithContentDescription(selector).performClick()
+            compose.onNodeWithText("English").performClick()
+            compose.onNodeWithText("Email").assertExists()
+            compose.onNodeWithText("Welcome back").assertExists()
+            screenshot("language-english")
+            compose.onNodeWithContentDescription(selector).performClick()
+            compose.onNodeWithText("हिन्दी").performClick()
+            compose.onNodeWithText("ईमेल").assertExists()
+            screenshot("language-hindi")
+            AppLanguage.load(context)
+            compose.runOnIdle { assertEquals(AppLanguage.HINDI, AppLanguage.current) }
+        } finally {
+            AppLanguage.select(context, AppLanguage.ARABIC)
+        }
+    }
+
     private fun screenshot(name: String) {
         compose.waitForIdle()
         val context = InstrumentationRegistry.getInstrumentation().targetContext

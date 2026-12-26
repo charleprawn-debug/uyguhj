@@ -49,13 +49,13 @@ import org.json.JSONObject
 internal fun AccountScreen(email: String, onBack: () -> Unit, onWallet: () -> Unit, onLogout: () -> Unit) {
     Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null); Text("رجوع") }
-            Text("حسابي", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            TextButton(onClick = onLogout) { Text("خروج") }
+            TextButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null); Text(tr("رجوع")) }
+            Text(tr("حسابي"), Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            TextButton(onClick = onLogout) { Text(tr("خروج")) }
         }
         Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                Text("بيانات الحساب", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(tr("بيانات الحساب"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(email, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -63,14 +63,14 @@ internal fun AccountScreen(email: String, onBack: () -> Unit, onWallet: () -> Un
             Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Icon(Icons.Default.AccountCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Column(Modifier.weight(1f)) {
-                    Text("المحفظة", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text("عرض الرصيد وشحنه عبر USDT BEP20", style = MaterialTheme.typography.bodySmall)
+                    Text(tr("المحفظة"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(tr("عرض الرصيد وشحنه عبر USDT BEP20"), style = MaterialTheme.typography.bodySmall)
                 }
                 Text("›", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
             }
         }
         Spacer(Modifier.height(8.dp))
-        Text("إدارة جلساتك وبيانات حسابك من مكان واحد.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(tr("إدارة جلساتك وبيانات حسابك من مكان واحد."), color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -93,76 +93,76 @@ internal fun WalletScreen(api: BrowserApi, onBack: () -> Unit) {
                     val row = response.optJSONObject("data")
                     balance = row?.optString("balance")?.takeIf(String::isNotBlank) ?: "0.00"
                 }
-                .onFailure { error = it.message ?: "تعذر تحميل الرصيد." }
+                .onFailure { error = it.message ?: tr("تعذر تحميل الرصيد.") }
         }
     }
     androidx.compose.runtime.LaunchedEffect(Unit) { refreshBalance() }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null); Text("رجوع") }
-            Text("المحفظة", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            TextButton(onClick = ::refreshBalance) { Icon(Icons.Default.Refresh, null); Text("تحديث") }
+            TextButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null); Text(tr("رجوع")) }
+            Text(tr("المحفظة"), Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            TextButton(onClick = ::refreshBalance) { Icon(Icons.Default.Refresh, null); Text(tr("تحديث")) }
         }
         Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
             Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text("رصيدك", style = MaterialTheme.typography.labelLarge)
+                Text(tr("رصيدك"), style = MaterialTheme.typography.labelLarge)
                 Text("$balance USD", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold)
             }
         }
         Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("شحن المحفظة", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(tr("شحن المحفظة"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
                     Text("USDT · BEP20", Modifier.fillMaxWidth().padding(13.dp), fontWeight = FontWeight.Bold)
                 }
                 if (data == null) {
-                    Text("أدخل مبلغ الشحن المطلوب بعملة USDT.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(tr("أدخل مبلغ الشحن المطلوب بعملة USDT."), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     OutlinedTextField(amount, { amount = it.filter { ch -> ch.isDigit() || ch == '.' }.take(18); error = null },
-                        Modifier.fillMaxWidth(), label = { Text("المبلغ (USDT)") }, singleLine = true,
+                        Modifier.fillMaxWidth(), label = { Text(tr("المبلغ (USDT)")) }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), shape = RoundedCornerShape(14.dp))
                     Button(onClick = {
                         val value = amount.toBigDecimalOrNull()
-                        if (value == null || value <= java.math.BigDecimal.ZERO) { error = "أدخل مبلغًا صحيحًا أكبر من صفر."; return@Button }
+                        if (value == null || value <= java.math.BigDecimal.ZERO) { error = tr("أدخل مبلغًا صحيحًا أكبر من صفر."); return@Button }
                         busy = true; error = null
                         scope.launch {
                             runCatching { withContext(Dispatchers.IO) { api.createWalletTopup(value.toPlainString()) } }
-                                .onSuccess { response -> data = response.optJSONObject("data"); if (data == null) error = "تعذر إنشاء طلب الشحن." }
-                                .onFailure { error = it.message ?: "تعذر إنشاء طلب الشحن." }
+                                .onSuccess { response -> data = response.optJSONObject("data"); if (data == null) error = tr("تعذر إنشاء طلب الشحن.") }
+                                .onFailure { error = it.message ?: tr("تعذر إنشاء طلب الشحن.") }
                             busy = false
                         }
                     }, enabled = !busy, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
-                        if (busy) CircularProgressIndicator() else Text("متابعة إلى الدفع", fontWeight = FontWeight.Bold)
+                        if (busy) CircularProgressIndicator() else Text(tr("متابعة إلى الدفع"), fontWeight = FontWeight.Bold)
                     }
                 } else {
                     val payment = data?.optJSONObject("payment")
                     val method = data?.optJSONObject("method")
                     val address = payment?.optString("address")?.takeIf(String::isNotBlank) ?: method?.optString("address").orEmpty()
-                    Text("حوّل ${payment?.optString("payAmount")?.takeIf(String::isNotBlank) ?: amount} USDT على شبكة BEP20 إلى العنوان التالي فقط:", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(tr("حوّل {0} USDT على شبكة BEP20 إلى العنوان التالي فقط:", payment?.optString("payAmount")?.takeIf(String::isNotBlank) ?: amount), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(address.ifBlank { "العنوان غير مهيأ. تواصل مع الدعم." }, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                            TextButton(onClick = { if (address.isNotBlank()) clipboard.setText(AnnotatedString(address)) }, enabled = address.isNotBlank()) { Text("نسخ") }
+                            Text(address.ifBlank { tr("العنوان غير مهيأ. تواصل مع الدعم.") }, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            TextButton(onClick = { if (address.isNotBlank()) clipboard.setText(AnnotatedString(address)) }, enabled = address.isNotBlank()) { Text(tr("نسخ")) }
                         }
                     }
-                    Text("بعد إتمام التحويل، أدخل TXID للتحقق من وصول المبلغ إلى العنوان الصحيح.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                    OutlinedTextField(txid, { txid = it.trim(); error = null }, Modifier.fillMaxWidth(), label = { Text("TXID / رقم المعاملة") }, singleLine = true, shape = RoundedCornerShape(14.dp))
+                    Text(tr("بعد إتمام التحويل، أدخل TXID للتحقق من وصول المبلغ إلى العنوان الصحيح."), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(txid, { txid = it.trim(); error = null }, Modifier.fillMaxWidth(), label = { Text(tr("TXID / رقم المعاملة")) }, singleLine = true, shape = RoundedCornerShape(14.dp))
                     Button(onClick = {
-                        if (txid.length !in 20..255) { error = "أدخل TXID صالحًا."; return@Button }
+                        if (txid.length !in 20..255) { error = tr("أدخل TXID صالحًا."); return@Button }
                         busy = true; error = null; message = null
                         scope.launch {
                             runCatching { withContext(Dispatchers.IO) { api.verifyWalletTopup(data!!.optString("id"), txid) } }
                                 .onSuccess { response ->
-                                    message = response.optString("message").ifBlank { "تم إرسال الطلب للتحقق. سيظهر الرصيد بعد تأكيد المعاملة." }
+                                    message = response.optString("message").ifBlank { tr("تم إرسال الطلب للتحقق. سيظهر الرصيد بعد تأكيد المعاملة.") }
                                     if (response.optJSONObject("data")?.optString("status") == "verified") refreshBalance()
                                 }
-                                .onFailure { error = it.message ?: "تعذر التحقق من المعاملة." }
+                                .onFailure { error = it.message ?: tr("تعذر التحقق من المعاملة.") }
                             busy = false
                         }
                     }, enabled = !busy, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
-                        if (busy) CircularProgressIndicator() else Text("تأكيد الطلب والتحقق", fontWeight = FontWeight.Bold)
+                        if (busy) CircularProgressIndicator() else Text(tr("تأكيد الطلب والتحقق"), fontWeight = FontWeight.Bold)
                     }
-                    OutlinedButton(onClick = { data = null; txid = ""; message = null }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("إلغاء الطلب") }
+                    OutlinedButton(onClick = { data = null; txid = ""; message = null }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(tr("إلغاء الطلب")) }
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 message?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall) }

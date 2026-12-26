@@ -27,7 +27,7 @@ internal object BrowserEngineLauncher {
     fun launch(activity: Activity, intent: Intent, onFailure: (String) -> Unit,
                onLaunch: (() -> Unit)? = null) {
         if (opening) {
-            onFailure("انتظر حتى ينتهي فتح الملف الحالي.")
+            onFailure(tr("انتظر حتى ينتهي فتح الملف الحالي."))
             return
         }
         opening = true
@@ -49,7 +49,7 @@ internal object BrowserEngineLauncher {
             completed = true
             opening = false
             unbind()
-            onFailure("تعذّر إغلاق جلسة المتصفح السابقة بأمان. حاول فتح الملف مجددًا.")
+            onFailure(tr("تعذّر إغلاق جلسة المتصفح السابقة بأمان. حاول فتح الملف مجددًا."))
         }
         fun exited() {
             main.post {

@@ -207,10 +207,10 @@ internal object BrowserCloudSync {
     ): Pair<BrowserProfile, String> {
         if (profile.needsCloudDownload) {
             val updated = prepareProfileForLaunch(context, api, store, profile)
-            return updated to "تمت استعادة الكوكيز والبيانات من السحابة."
+            return updated to tr("تمت استعادة الكوكيز والبيانات من السحابة.")
         }
         val (updated, uploaded) = uploadProfileState(context, api, store, profile, force = false)
-        return updated to if (uploaded) "تم رفع الكوكيز والبصمة والبيانات إلى السحابة." else "الملف متزامن مسبقًا مع السحابة."
+        return updated to if (uploaded) tr("تم رفع الكوكيز والبصمة والبيانات إلى السحابة.") else tr("الملف متزامن مسبقًا مع السحابة.")
     }
 
     /** Full account sync: reconciles profile list, downloads newer states, and uploads local changes. */

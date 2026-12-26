@@ -112,7 +112,7 @@ internal object SyncCrypto {
 
     private fun decryptionFailure(cause: Throwable?): IllegalStateException =
         IllegalStateException(
-            "تعذّر فك تشفير بيانات المزامنة. قد تكون كلمة المرور مختلفة أو البيانات تالفة.",
+            tr("تعذّر فك تشفير بيانات المزامنة. قد تكون كلمة المرور مختلفة أو البيانات تالفة."),
             cause,
         )
 }
