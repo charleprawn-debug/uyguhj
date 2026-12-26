@@ -98,12 +98,6 @@ export async function saveAndroidBrowserVersionPolicy(
     savePlatformSetting(UPDATE_MESSAGE_SETTING_KEY, updateMessage, false, adminId),
   ]);
 
-  const policy: AndroidBrowserVersionPolicy = {
-    platform: ANDROID_BROWSER_PLATFORM,
-    minVersionCode,
-    updateUrl,
-    updateMessage,
-  };
-  cachedPolicy = { value: policy, expiresAt: Date.now() + CACHE_TTL_MS };
-  return policy;
+  invalidateAndroidBrowserVersionCache();
+  return getAndroidBrowserVersionPolicy({ bypassCache: true });
 }
