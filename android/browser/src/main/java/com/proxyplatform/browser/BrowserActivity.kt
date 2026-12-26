@@ -1748,6 +1748,11 @@ class BrowserActivity : ComponentActivity() {
             clearDiskProfile()
             return
         }
+        if (!AppSecurityGuard.verifyRuntime(this) || AppVersionGate.loadCachedBlock(this) != null) {
+            startActivity(Intent(this, BrowserHomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
+            finish()
+            return
+        }
         controller = (lastCustomNonConfigurationInstance as? BrowserController)?.also { it.attach(this) }
             ?: BrowserController(this)
         BrowserEngineService.beforeExit = { controller.shutdown() }

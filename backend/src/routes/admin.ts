@@ -3,6 +3,12 @@ import { requireAuth, requireRole } from '../middleware/auth';
 import { supabaseAdmin } from '../utils/supabase';
 import config from '../config';
 import { getPlatformSetting, savePlatformSetting } from '../services/platformSettings';
+import {
+  getAndroidBrowserVersionPolicy,
+  isValidUpdateUrl,
+  parseVersionCode,
+  saveAndroidBrowserVersionPolicy,
+} from '../services/appVersionPolicy';
 
 const router = Router();
 router.use(requireAuth, requireRole('admin'));
@@ -228,6 +234,38 @@ router.put('/variables', async (req, res) => {
     if (error) return res.status(400).json({ error: { code: 'VARIABLES_SAVE_FAILED', message: 'تعذر حفظ عنوان الشحن. طبّق ترحيل قاعدة البيانات أولًا.' } });
   }
   return res.json({ data: { saved: true } });
+});
+
+router.get('/android-browser-version', async (_req, res) => {
+  try {
+    const policy = await getAndroidBrowserVersionPolicy({ bypassCache: true });
+    return res.json({ data: policy });
+  } catch {
+    return res.status(500).json({ error: { code: 'VERSION_POLICY_UNAVAILABLE', message: 'تعذر تحميل إعدادات إصدار متصفح الأندرويد.' } });
+  }
+});
+
+router.put('/android-browser-version', async (req, res) => {
+  const body = req.body ?? {};
+  const minVersionCode = parseVersionCode(body.minVersionCode);
+  if (minVersionCode === null) {
+    return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'رقم الإصدار المقبول (versionCode) يجب أن يكون عددًا صحيحًا موجبًا (1 أو أكبر).' } });
+  }
+  const updateUrl = typeof body.updateUrl === 'string' ? body.updateUrl.trim() : '';
+  if (!isValidUpdateUrl(updateUrl)) {
+    return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'رابط تحميل النسخة الحديثة يجب أن يكون رابط HTTPS صالحًا.' } });
+  }
+  const updateMessage = typeof body.updateMessage === 'string' ? body.updateMessage.trim() : '';
+  if (updateMessage.length > 500) {
+    return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'رسالة التحديث طويلة جدًا (الحد الأقصى 500 حرف).' } });
+  }
+  try {
+    const saved = await saveAndroidBrowserVersionPolicy({ minVersionCode, updateUrl, updateMessage }, req.user!.id);
+    return res.json({ data: saved });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'تعذر حفظ إعدادات إصدار المتصفح.';
+    return res.status(400).json({ error: { code: 'VERSION_POLICY_SAVE_FAILED', message } });
+  }
 });
 
 router.get('/top-up-requests', async (req, res) => {

@@ -93,6 +93,7 @@ class BrowserHomeActivity : ComponentActivity() {
     private var profileCleanupResult: ((Boolean) -> Unit)? = null
     private var pendingAutoSyncProfileId by mutableStateOf<String?>(null)
     private var lastOpenedProfileId: String? = null
+    private var versionCheckNonce by mutableStateOf(0)
 
     private val cleanupLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         profileCleanupResult?.invoke(result.resultCode == android.app.Activity.RESULT_OK)
@@ -101,6 +102,9 @@ class BrowserHomeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppSecurityGuard.hardenWindow(this)
+        AppSecurityGuard.verifyRuntime(this)
+        AppVersionGate.loadCachedBlock(this)
         AppLanguage.load(this)
         enableEdgeToEdge()
         intent.getStringExtra(EXTRA_SYNC_PROFILE_ID)?.takeIf(String::isNotBlank)?.let {
@@ -109,11 +113,45 @@ class BrowserHomeActivity : ComponentActivity() {
         setContent {
             BrowserTheme("light") {
                 androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides AppLanguage.current.direction) {
+                    val scope = rememberCoroutineScope()
+                    var versionChecking by remember { mutableStateOf(false) }
+
+                    LaunchedEffect(versionCheckNonce) {
+                        if (!AppSecurityGuard.compromised) {
+                            versionChecking = true
+                            val blocked = withContext(Dispatchers.IO) {
+                                AppVersionGate.checkNow(this@BrowserHomeActivity)
+                            }
+                            versionChecking = false
+                            if (blocked != null) {
+                                BrowserEngineLauncher.stopEngine(this@BrowserHomeActivity) {}
+                            }
+                        }
+                    }
+
                     Surface(Modifier.fillMaxSize(), color = Canvas) {
                     Column(Modifier.safeDrawingPadding()) {
                     LanguageBar { AppLanguage.select(this@BrowserHomeActivity, it) }
                     Box(Modifier.weight(1f)) {
-                    BrowserPortalApp(
+                    val blockedUpdate = AppVersionGate.requiredUpdate
+                    when {
+                        AppSecurityGuard.compromised -> SecurityBlockedScreen()
+                        blockedUpdate != null -> ForceUpdateScreen(
+                            info = blockedUpdate,
+                            checking = versionChecking,
+                            onRetry = {
+                                if (!versionChecking) {
+                                    versionChecking = true
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            AppVersionGate.checkNow(this@BrowserHomeActivity)
+                                        }
+                                        versionChecking = false
+                                    }
+                                }
+                            },
+                        )
+                        else -> BrowserPortalApp(
                         pendingAutoSyncProfileId = pendingAutoSyncProfileId,
                         onConsumeAutoSync = { pendingAutoSyncProfileId = null },
                         onStopEngine = { afterStop ->
@@ -135,6 +173,7 @@ class BrowserHomeActivity : ComponentActivity() {
                     }
                     }
                     }
+                    }
                 }
             }
         }
@@ -151,6 +190,9 @@ class BrowserHomeActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        AppSecurityGuard.verifyRuntime(this)
+        AppVersionGate.loadCachedBlock(this)
+        versionCheckNonce++
         val recentlyOpened = lastOpenedProfileId
         if (!recentlyOpened.isNullOrBlank()) {
             lastOpenedProfileId = null
@@ -159,6 +201,7 @@ class BrowserHomeActivity : ComponentActivity() {
     }
 
     private fun openProfile(profile: BrowserProfile) {
+        if (!AppSecurityGuard.verifyRuntime(this) || AppVersionGate.requiredUpdate != null) return
         val direct = profile.proxyId == "direct"
         val language = if (profile.languageMode == "custom") {
             BrowserEnvironment.normalizeAcceptLanguages(profile.language) ?: "en-US"

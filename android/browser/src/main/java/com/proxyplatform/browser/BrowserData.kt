@@ -140,6 +140,7 @@ internal data class CloudStateDownload(
 
 /** Auth, account proxy, and cloud browser-profile sync calls share KUN's production API. */
 internal class BrowserApi(context: Context) {
+    private val appContext = context.applicationContext
     private val prefs = context.getSharedPreferences("kun_browser_account", Context.MODE_PRIVATE)
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -492,14 +493,29 @@ internal class BrowserApi(context: Context) {
     }
 
     private fun request(path: String, method: String = "GET", body: JSONObject? = null, authenticated: Boolean = true, allowRefresh: Boolean = true): JSONObject {
+        if (!AppSecurityGuard.verifyRuntime(appContext)) {
+            throw ApiHttpException(403, tr("تعذّر التحقق من سلامة بيئة التشغيل"))
+        }
         val url = BuildConfig.API_BASE_URL.trimEnd('/') + path
-        val builder = Request.Builder().url(url).header("Accept", "application/json")
+        val builder = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("X-Client-Platform", AppVersionGate.CLIENT_PLATFORM)
+            .header("X-App-Version-Code", BuildConfig.VERSION_CODE.toString())
+            .header("X-App-Version-Name", BuildConfig.VERSION_NAME)
         if (authenticated) accessToken()?.let { builder.header("Authorization", "Bearer $it") }
         if (body == null) builder.method(method, null) else builder.method(method, body.toString().toRequestBody(jsonType))
         val result = client.newCall(builder.build()).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             val json = if (raw.isBlank()) JSONObject() else runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
             Triple(response.code, response.isSuccessful, json)
+        }
+        if (result.first == 426) {
+            val update = AppVersionGate.recordServerRejection(appContext, result.third)
+            throw ApiHttpException(
+                426,
+                update.message.ifBlank { tr("هذه النسخة من المتصفح لم تعد مدعومة. يُرجى تحميل وتثبيت أحدث نسخة للمتابعة.") },
+            )
         }
         if (result.first == 401 && authenticated && allowRefresh && refreshSession()) {
             return request(path, method, body, authenticated = true, allowRefresh = false)

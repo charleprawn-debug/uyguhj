@@ -50,6 +50,15 @@ android {
             "API_BASE_URL",
             "\"${providers.gradleProperty("API_BASE_URL").orElse("https://uyguhj.onrender.com/api/v1").get()}\"",
         )
+        val expectedSigningCertSha256 =
+            providers.gradleProperty("ANDROID_SIGNING_CERT_SHA256").orNull
+                ?: System.getenv("ANDROID_SIGNING_CERT_SHA256")
+                ?: ""
+        buildConfigField(
+            "String",
+            "EXPECTED_SIGNING_CERT_SHA256",
+            "\"${expectedSigningCertSha256.trim()}\"",
+        )
     }
 
     splits {
@@ -84,6 +93,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             isDebuggable = false
+            isJniDebuggable = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
@@ -100,7 +110,14 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+    packaging {
+        resources.excludes += setOf(
+            "/META-INF/{AL2.0,LGPL2.1}",
+            "/META-INF/*.kotlin_module",
+            "/META-INF/com.android.tools/**",
+            "DebugProbesKt.bin",
+        )
+    }
 }
 
 kotlin {

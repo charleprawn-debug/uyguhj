@@ -11,6 +11,8 @@ import meRoutes from './routes/me';
 import browserProfileRoutes from './routes/browserProfiles';
 import adminRoutes from './routes/admin';
 import paymentRoutes from './routes/payments';
+import appVersionRoutes from './routes/appVersion';
+import { requireSupportedAndroidBrowserVersion } from './middleware/appVersion';
 
 export function createApp() {
   const app = express();
@@ -33,12 +35,13 @@ export function createApp() {
   app.get('/livez', (_req, res) => res.json({ status: 'ok' }));
   app.get('/readyz', async (_req, res) => { const ready = await testSupabaseConnection(); return res.status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'not_ready' }); });
   app.get('/api/health', (_req, res) => res.json({ status: 'ok', version: '1.0.0', environment: config.env, timestamp: new Date().toISOString() }));
-  app.use('/api/v1/auth', authRoutes);
-  app.use('/api/v1/products', productRoutes);
-  app.use('/api/v1/me/browser-profiles', browserProfileRoutes);
-  app.use('/api/v1/me', meRoutes);
+  app.use('/api/v1/app', appVersionRoutes);
+  app.use('/api/v1/auth', requireSupportedAndroidBrowserVersion, authRoutes);
+  app.use('/api/v1/products', requireSupportedAndroidBrowserVersion, productRoutes);
+  app.use('/api/v1/me/browser-profiles', requireSupportedAndroidBrowserVersion, browserProfileRoutes);
+  app.use('/api/v1/me', requireSupportedAndroidBrowserVersion, meRoutes);
   app.use('/api/v1/admin', adminRoutes);
-  app.use('/api/v1/payments', paymentRoutes);
+  app.use('/api/v1/payments', requireSupportedAndroidBrowserVersion, paymentRoutes);
   app.get('/admin', (_req, res) => res.sendFile('index.html', { root: 'admin' }));
   app.use((_req, res) => res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Endpoint not found' } }));
   const errors: ErrorRequestHandler = (error, _req, res, _next) => {

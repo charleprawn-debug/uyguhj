@@ -38,13 +38,13 @@ function bindFeatureCards(root) { root.querySelectorAll('input[name="features"]'
 
 async function load() {
   try {
-    const [overview, users, plans, methods, topups, variables] = await Promise.all([api('/overview'), api('/users'), api('/subscription-plans'), api('/top-up-methods'), api('/top-up-requests?status=pending'), api('/variables')]);
+    const [overview, users, plans, methods, topups, variables, androidVersion] = await Promise.all([api('/overview'), api('/users'), api('/subscription-plans'), api('/top-up-methods'), api('/top-up-requests?status=pending'), api('/variables'), api('/android-browser-version')]);
     state = { users: users.data || [], plans: plans.data || [] };
     const counts = overview.data.counts || {};
     $('#stats').innerHTML = [
       ['👥', 'إجمالي المستخدمين', counts.users], ['✓', 'الاشتراكات النشطة', overview.data.activeSubscriptions], ['◆', 'خطط الاشتراك', state.plans.length], ['₿', 'طلبات الشحن المعلقة', (topups.data || []).length], ['↗', 'جلسات الاتصال', counts.connection_sessions],
     ].map(([icon, label, value]) => `<article class="stat"><div class="icon">${icon}</div><b>${value ?? 0}</b><span>${label}</span></article>`).join('');
-    renderUsers(); renderSubscriptionPlans(); renderTopupMethods(methods.data || []); renderTopups(topups.data || []); renderVariables(variables.data || {});
+    renderUsers(); renderSubscriptionPlans(); renderTopupMethods(methods.data || []); renderTopups(topups.data || []); renderVariables(variables.data || {}); renderAndroidVersion(androidVersion.data || {});
   } catch (error) { if ([401, 403].includes(error.status)) { localStorage.removeItem(tokenKey); location.reload(); return; } toast('تعذر تحميل بيانات اللوحة', true); }
 }
 
@@ -92,6 +92,33 @@ function renderVariables(values) {
       <div class="field full"><div class="section-note">لن تتم إضافة الرصيد لمجرد إدخال TXID. الخادم يتحقق من رقم العملية والمبلغ والعنوان والشبكة وحالة التأكيد عبر API Syria. لا تفعّل الشحن قبل حفظ بيانات المزود والتحقق من عقد API في حسابك.</div><button class="btn" type="submit">حفظ المتغيرات</button></div>
     </form>`;
   $('#variablesForm').onsubmit = (event) => { event.preventDefault(); const form = new FormData(event.currentTarget); action(async () => { await api('/variables', { method: 'PUT', body: JSON.stringify({ syriaApiBaseUrl: form.get('syriaApiBaseUrl'), syriaApiKey: form.get('syriaApiKey'), usdtBep20Address: form.get('usdtBep20Address'), usdtBep20Enabled: form.get('usdtBep20Enabled') === 'on' }) }); toast('تم حفظ المتغيرات بأمان'); await load(); }); };
+}
+
+function renderAndroidVersion(values) {
+  const minCode = Number(values.minVersionCode || 1);
+  $('#androidVersion').innerHTML = `<div class="toolbar"><div><h2>إصدار متصفح الأندرويد المقبول</h2><span class="muted">تحكّم بالحد الأدنى لرقم الإصدار (versionCode) لتعطيل النسخ القديمة فورًا</span></div><span class="pill">الحد الحالي: versionCode ${esc(minCode)}</span></div>
+    <form id="androidVersionForm" class="form-grid">
+      <label class="field">الحد الأدنى لرقم الإصدار (versionCode)<input class="input" name="minVersionCode" type="number" min="1" max="2147483647" step="1" value="${esc(minCode)}" dir="ltr" required><small class="muted">أي نسخة APK تحمل versionCode أصغر من هذا الرقم ستتوقف عن العمل فورًا ولن يقبلها الخادم.</small></label>
+      <label class="field">رابط تحميل النسخة الحديثة (اختياري)<input class="input" name="updateUrl" type="url" value="${esc(values.updateUrl || '')}" placeholder="https://..." spellcheck="false" dir="ltr"><small class="muted">يظهر كزر تحميل مباشر للمستخدم على شاشة التحديث الإجباري (HTTPS فقط).</small></label>
+      <label class="field full">رسالة التحديث الإجباري للمستخدم (اختياري)<textarea name="updateMessage" maxlength="500" placeholder="اتركها فارغة لاستخدام الرسالة الافتراضية">${esc(values.updateMessage || '')}</textarea></label>
+      <div class="field full"><div class="section-note">عند رفع رقم الإصدار المقبول، يتم حظر جميع النسخ الأقدم تلقائيًا على مستوى التطبيق والخادم (HTTP 426) فورًا دون الحاجة لإعادة تشغيل الخادم.</div><button class="btn" type="submit">حفظ إعدادات الإصدار</button></div>
+    </form>`;
+  $('#androidVersionForm').onsubmit = (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    action(async () => {
+      await api('/android-browser-version', {
+        method: 'PUT',
+        body: JSON.stringify({
+          minVersionCode: Number(form.get('minVersionCode')),
+          updateUrl: String(form.get('updateUrl') || '').trim(),
+          updateMessage: String(form.get('updateMessage') || '').trim(),
+        }),
+      });
+      toast('تم تحديث رقم الإصدار المقبول بنجاح');
+      await load();
+    });
+  };
 }
 
 function renderTopups(rows) { $('#topups').innerHTML = `<div class="toolbar"><div><h2>طلبات الشحن المعلقة</h2><span class="muted">راجع الطلبات قبل إضافة الرصيد</span></div><button class="btn secondary" id="refreshTopups">تحديث</button></div>${rows.length ? `<div class="table-wrap"><table><thead><tr><th>المستخدم</th><th>الطريقة</th><th>المبلغ</th><th>رقم العملية</th><th>القيمة</th><th>إجراء</th></tr></thead><tbody>${rows.map((row) => `<tr><td>${esc(row.users?.email || row.user_id)}</td><td>${esc(row.method_code)}</td><td>${esc(row.submitted_amount)} ${esc(row.submitted_currency)}</td><td>${esc(row.transaction_reference)}</td><td>${esc(row.expected_usd)} USD</td><td><div class="actions"><button class="btn small topup-approve" data-id="${row.id}">موافقة</button><button class="btn small danger topup-reject" data-id="${row.id}">رفض</button></div></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">لا توجد طلبات شحن معلقة.</div>'}`; $('#refreshTopups').onclick = load; $('#topups').querySelectorAll('.topup-approve').forEach((button) => button.onclick = () => reviewTopup(button.dataset.id, 'approve')); $('#topups').querySelectorAll('.topup-reject').forEach((button) => button.onclick = () => reviewTopup(button.dataset.id, 'reject')); }

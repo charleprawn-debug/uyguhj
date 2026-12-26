@@ -1182,6 +1182,38 @@ private fun translations2(): Map<String, Translation> = mapOf(
         "Could not close the previous browser session safely. Try opening the profile again.",
         "पिछला ब्राउज़र सत्र सुरक्षित रूप से बंद नहीं हो सका। प्रोफ़ाइल फिर खोलें।",
     ),
+    "يلزم تحديث المتصفح" to Translation(
+        "Browser update required",
+        "ब्राउज़र अपडेट आवश्यक है",
+    ),
+    "هذه النسخة من المتصفح لم تعد مدعومة. يُرجى تحميل وتثبيت أحدث نسخة للمتابعة." to Translation(
+        "This browser version is no longer supported. Please download and install the latest version to continue.",
+        "यह ब्राउज़र संस्करण अब समर्थित नहीं है। जारी रखने के लिए कृपया नवीनतम संस्करण डाउनलोड और इंस्टॉल करें।",
+    ),
+    "إصدارك الحالي: {0} (رقم {1})" to Translation(
+        "Your current version: {0} (code {1})",
+        "आपका वर्तमान संस्करण: {0} (कोड {1})",
+    ),
+    "الحد الأدنى المطلوب: رقم {0}" to Translation(
+        "Minimum required: code {0}",
+        "न्यूनतम आवश्यक: कोड {0}",
+    ),
+    "تحميل النسخة الحديثة" to Translation(
+        "Download latest version",
+        "नवीनतम संस्करण डाउनलोड करें",
+    ),
+    "التحقق مجددًا" to Translation(
+        "Check again",
+        "फिर से जाँचें",
+    ),
+    "تعذّر التحقق من سلامة بيئة التشغيل" to Translation(
+        "Runtime integrity check failed",
+        "रनटाइम सुरक्षा जाँच विफल रही",
+    ),
+    "لأسباب أمنية، لا يمكن تشغيل هذا التطبيق في بيئة معدّلة أو غير موثوقة." to Translation(
+        "For security reasons, this app cannot run in a modified or untrusted environment.",
+        "सुरक्षा कारणों से, यह ऐप संशोधित या अविश्वसनीय वातावरण में नहीं चल सकता।",
+    ),
 )
 
 internal val TRANSLATIONS: Map<String, Translation> by lazy { translations0() + translations1() + translations2() }
