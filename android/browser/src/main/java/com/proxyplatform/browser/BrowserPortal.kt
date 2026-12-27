@@ -48,6 +48,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -82,7 +84,7 @@ import kotlinx.coroutines.withContext
 
 private val Ink: Color @Composable get() = MaterialTheme.colorScheme.onSurface
 private val Muted: Color @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
-private val Canvas: Color @Composable get() = MaterialTheme.colorScheme.background
+private val Canvas: Color @Composable get() = MaterialTheme.colorScheme.surfaceVariant
 private val Primary: Color @Composable get() = MaterialTheme.colorScheme.primary
 private val Secondary: Color @Composable get() = MaterialTheme.colorScheme.secondary
 private val Line: Color @Composable get() = MaterialTheme.colorScheme.outlineVariant
@@ -753,22 +755,24 @@ internal fun AuthPortal(
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Canvas, MaterialTheme.colorScheme.primaryContainer, Canvas)))) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 22.dp, vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.height(18.dp))
-            Surface(Modifier.size(72.dp), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+            Surface(Modifier.size(88.dp), shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surface, shadowElevation = 10.dp) {
                 Image(painterResource(R.drawable.priva_icon), contentDescription = null, modifier = Modifier.fillMaxSize())
             }
-            Spacer(Modifier.height(10.dp))
-            Text(stringResource(R.string.app_name), color = Ink, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold)
-            Text(tr("متصفح ملفات معزولة ومزامنة سحابية كاملة"), color = Muted, style = MaterialTheme.typography.bodyMedium)
-            Spacer(Modifier.height(26.dp))
+            Spacer(Modifier.height(14.dp))
+            Text(stringResource(R.string.app_name), color = Ink, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold)
+            Text(tr("متصفح ملفات معزولة ومزامنة سحابية كاملة"), color = Muted, style = MaterialTheme.typography.bodyMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Spacer(Modifier.height(24.dp))
             Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, Line)) {
+                border = BorderStroke(1.dp, Line), elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)) {
                 Column(Modifier.fillMaxWidth().padding(22.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
+                    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                        Row(Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            AuthTab(tr("تسجيل الدخول"), !register, !busy, Modifier.weight(1f)) { onToggle(false) }
+                            AuthTab(tr("حساب جديد"), register, !busy, Modifier.weight(1f)) { onToggle(true) }
+                        }
+                    }
                     Text(if (register) tr("إنشاء حساب") else tr("أهلًا بعودتك"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Ink)
                     Text(tr("سجّل دخولك لاستعادة جميع ملفاتك وكوكيزك وبصماتك على أي هاتف."), color = Muted, style = MaterialTheme.typography.bodyMedium)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = !register, onClick = { onToggle(false) }, enabled = !busy, label = { Text(tr("تسجيل الدخول")) })
-                        FilterChip(selected = register, onClick = { onToggle(true) }, enabled = !busy, label = { Text(tr("حساب جديد")) })
-                    }
                     if (register) OutlinedTextField(value = fullName, onValueChange = onName, enabled = !busy, modifier = Modifier.fillMaxWidth(), label = { Text(tr("الاسم الكامل")) }, singleLine = true, shape = RoundedCornerShape(16.dp))
                     OutlinedTextField(value = email, onValueChange = onEmail, enabled = !busy, modifier = Modifier.fillMaxWidth(), label = { Text(tr("البريد الإلكتروني")) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), shape = RoundedCornerShape(16.dp))
                     OutlinedTextField(value = password, onValueChange = onPassword, enabled = !busy, modifier = Modifier.fillMaxWidth(), label = { Text(tr("كلمة المرور")) }, singleLine = true,
@@ -784,6 +788,20 @@ internal fun AuthPortal(
             }
             Spacer(Modifier.height(18.dp))
             Text(tr("حسابك يتصل بخدمات التطبيق عبر اتصال مشفّر."), color = Muted, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun AuthTab(label: String, selected: Boolean, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 42.dp),
+        shape = RoundedCornerShape(13.dp),
+        color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+        shadowElevation = if (selected) 2.dp else 0.dp,
+    ) {
+        Box(Modifier.padding(horizontal = 8.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
+            Text(label, color = if (selected) Primary else Muted, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
         }
     }
 }
@@ -827,46 +845,55 @@ private fun BrowserDashboard(
     }
     val syncedWithStateCount = profiles.count { it.stateRevision > 0L }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(tr("مساحاتك السحابية"), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold, color = Ink)
-                Text(email, style = MaterialTheme.typography.bodySmall, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            TextButton(onClick = onOpenAccount) { Text(tr("حسابي")) }
-            TextButton(onClick = onLogout) { Text(tr("خروج")) }
-        }
-        Spacer(Modifier.height(12.dp))
-        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, Line),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-            Column(
-                Modifier.fillMaxWidth().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(tr("مزامنة سحابية كاملة"), color = Ink, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            if (activePlanName != null) tr("{0} · {1} / {2} ملف نشط · {3} بنسخة كوكيز وجلسات محفوظة", activePlanName, profiles.size, profileLimit, syncedWithStateCount)
-                            else tr("لا توجد باقة نشطة · اختر باقة لإنشاء ملفات · {0} ملفًا متزامنًا", syncedWithStateCount),
-                            color = Muted,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Surface(Modifier.size(46.dp), shape = RoundedCornerShape(15.dp), color = MaterialTheme.colorScheme.primaryContainer) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text("${profiles.size}", color = Primary, fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleMedium)
-                        }
-                    }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "header") {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                PortalAvatar(email, 46.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(tr("مساحاتك السحابية"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(email, style = MaterialTheme.typography.bodySmall, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                TextButton(onClick = onOpenAccount) { Text(tr("حسابي")) }
+                TextButton(onClick = onLogout) { Text(tr("خروج")) }
+            }
+        }
+        item(key = "summary") {
+            PortalHero {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("مزامنة سحابية كاملة"), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (activePlanName != null) "${profiles.size} / $profileLimit" else "${profiles.size}",
+                        style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold,
+                    )
+                }
+                if (activePlanName != null && profileLimit > 0) {
+                    LinearProgressIndicator(
+                        progress = { (profiles.size.toFloat() / profileLimit).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(7.dp),
+                        color = Color.White, trackColor = Color.White.copy(alpha = 0.25f),
+                    )
+                }
+                Text(
+                    if (activePlanName != null) tr("{0} · {1} / {2} ملف نشط · {3} بنسخة كوكيز وجلسات محفوظة", activePlanName, profiles.size, profileLimit, syncedWithStateCount)
+                    else tr("لا توجد باقة نشطة · اختر باقة لإنشاء ملفات · {0} ملفًا متزامنًا", syncedWithStateCount),
+                    color = Color.White.copy(alpha = 0.85f),
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = onCreate,
                         enabled = !subscriptionLoading,
-                        modifier = Modifier.weight(1.15f).height(46.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Primary),
+                        modifier = Modifier.weight(1.15f).heightIn(min = 48.dp),
+                        shape = PortalButtonShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.White, contentColor = PortalBrandDeep,
+                            disabledContainerColor = Color.White.copy(alpha = 0.5f), disabledContentColor = PortalBrandDeep,
+                        ),
                     ) {
                         Icon(Icons.Default.Add, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -875,11 +902,13 @@ private fun BrowserDashboard(
                     OutlinedButton(
                         onClick = onSyncAll,
                         enabled = !cloudSyncing && syncingProfileId == null,
-                        modifier = Modifier.weight(1f).height(46.dp),
-                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        shape = PortalButtonShape,
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.6f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White, disabledContentColor = Color.White.copy(alpha = 0.6f)),
                     ) {
                         if (cloudSyncing) {
-                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
                             Spacer(Modifier.width(6.dp))
                             Text(tr("مزامنة…"))
                         } else {
@@ -891,19 +920,23 @@ private fun BrowserDashboard(
                 }
             }
         }
-        OutlinedTextField(
-            query, { query = it },
-            Modifier.fillMaxWidth().padding(top = 10.dp),
-            placeholder = { Text(tr("ابحث بالاسم أو المجموعة أو البروكسي")) },
-            leadingIcon = { Icon(Icons.Default.Search, null) },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-        )
-        if (groups.isNotEmpty()) {
-            LazyRow(
-                Modifier.fillMaxWidth().padding(top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
+        item(key = "search") {
+            OutlinedTextField(
+                query, { query = it },
+                Modifier.fillMaxWidth(),
+                placeholder = { Text(tr("ابحث بالاسم أو المجموعة أو البروكسي")) },
+                leadingIcon = { Icon(Icons.Default.Search, null) },
+                singleLine = true,
+                shape = RoundedCornerShape(18.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                    unfocusedBorderColor = Line,
+                ),
+            )
+        }
+        if (groups.isNotEmpty()) item(key = "groups") {
+            LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 item {
                     FilterChip(
                         selected = selectedGroup.isBlank(),
@@ -920,23 +953,24 @@ private fun BrowserDashboard(
                 }
             }
         }
-        if (loadingProxies) {
-            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (loadingProxies) item(key = "loading") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
                 Spacer(Modifier.width(8.dp))
                 Text(tr("جارٍ تحديث البروكسيات والملفات السحابية…"), color = Muted, style = MaterialTheme.typography.bodySmall)
             }
         }
-        if (notice != null) {
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(notice, Modifier.weight(1f), color = Muted, style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = onReloadProxies) { Text(tr("تحديث")) }
+        if (notice != null) item(key = "notice") {
+            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(notice, Modifier.weight(1f).padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onPrimaryContainer, style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = onReloadProxies) { Text(tr("تحديث")) }
+                }
             }
         }
-        Spacer(Modifier.height(10.dp))
-        if (filtered.isEmpty()) {
-            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, Line)) {
-                Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (filtered.isEmpty()) item(key = "empty") {
+            PortalCard {
+                Column(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (profiles.isEmpty()) tr("مساحتك الأولى بانتظارك") else tr("لا توجد نتائج مطابقة"), color = Ink, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                     Text(
                         if (profiles.isEmpty()) tr("أنشئ ملف تصفح مع بروكسي وبصمة مستقلة، وستُحفظ بياناته وكوكيزه في حسابك السحابي.")
@@ -945,21 +979,18 @@ private fun BrowserDashboard(
                     )
                 }
             }
-        } else {
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(filtered, key = { it.id }) { profile ->
-                    ProfileCard(
-                        profile = profile,
-                        isSyncing = syncingProfileId == profile.id,
-                        anyBusy = cloudSyncing || syncingProfileId != null,
-                        onDetails = onDetails,
-                        onEdit = onEdit,
-                        onDelete = onDelete,
-                        onOpen = onOpen,
-                        onSync = onSyncProfile,
-                    )
-                }
-            }
+        }
+        items(filtered, key = { it.id }) { profile ->
+            ProfileCard(
+                profile = profile,
+                isSyncing = syncingProfileId == profile.id,
+                anyBusy = cloudSyncing || syncingProfileId != null,
+                onDetails = onDetails,
+                onEdit = onEdit,
+                onDelete = onDelete,
+                onOpen = onOpen,
+                onSync = onSyncProfile,
+            )
         }
     }
 }
@@ -976,76 +1007,48 @@ private fun ProfileCard(
     onSync: (BrowserProfile) -> Unit,
 ) {
     val fp = profile.resolvedFingerprint
-    Card(
-        Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, Line),
-    ) {
-        Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Surface(Modifier.size(46.dp), shape = RoundedCornerShape(15.dp), color = MaterialTheme.colorScheme.primaryContainer) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(profile.name.take(1), color = Primary, fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleLarge)
-                    }
-                }
-                Spacer(Modifier.width(11.dp))
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(profile.name, color = Ink, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                        if (profile.groupName.isNotBlank()) {
-                            Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.primaryContainer) {
-                                Text(tr(profile.groupName), Modifier.padding(horizontal = 7.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall, color = Primary, maxLines = 1)
-                            }
+    PortalCard {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            PortalAvatar(profile.name, 50.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(profile.name, color = Ink, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    if (profile.groupName.isNotBlank()) {
+                        Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                            Text(tr(profile.groupName), Modifier.padding(horizontal = 7.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall, color = Primary, maxLines = 1)
                         }
                     }
-                    Text(
-                        if (profile.proxyId == "direct") tr("مباشر · بدون بروكسي") else "${profile.protocol.uppercase()} · ${profile.host}:${profile.port}",
-                        color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
                 }
-                TextButton(onClick = { onDetails(profile) }) { Text(tr("التفاصيل")) }
+                Text(
+                    if (profile.proxyId == "direct") tr("مباشر · بدون بروكسي") else "${profile.protocol.uppercase()} · ${profile.host}:${profile.port}",
+                    color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
             }
-            ProfileInfoPills(profile, fp)
-            if (profile.notes.isNotBlank()) {
-                Text(profile.notes, color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        ProfileInfoPills(profile, fp)
+        if (profile.notes.isNotBlank()) {
+            Text(profile.notes, color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Button(
+            onClick = { onOpen(profile) },
+            enabled = !anyBusy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+            shape = PortalButtonShape,
+        ) {
+            Text(if (profile.needsCloudDownload) tr("استعادة وفتح") else tr("ابدأ التصفح"), fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            val action = Modifier.weight(1f).heightIn(min = 44.dp)
+            val tight = PaddingValues(horizontal = 4.dp)
+            TextButton(onClick = { onDetails(profile) }, modifier = action, contentPadding = tight) { Text(tr("التفاصيل"), maxLines = 1) }
+            TextButton(onClick = { onSync(profile) }, enabled = !anyBusy, modifier = action, contentPadding = tight) {
+                if (isSyncing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                else Icon(Icons.Default.Refresh, contentDescription = tr("مزامنة الملف"), modifier = Modifier.size(20.dp))
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(
-                    onClick = { onOpen(profile) },
-                    enabled = !anyBusy,
-                    modifier = Modifier.weight(1.3f).heightIn(min = 46.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Text(if (profile.needsCloudDownload) tr("استعادة وفتح") else tr("ابدأ التصفح"), fontWeight = FontWeight.Bold, maxLines = 1)
-                }
-                OutlinedButton(
-                    onClick = { onSync(profile) },
-                    enabled = !anyBusy,
-                    modifier = Modifier.heightIn(min = 46.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                ) {
-                    if (isSyncing) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Default.Refresh, contentDescription = tr("مزامنة الملف"), modifier = Modifier.size(18.dp))
-                    }
-                }
-                OutlinedButton(
-                    onClick = { onEdit(profile) },
-                    enabled = !anyBusy,
-                    modifier = Modifier.heightIn(min = 46.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                ) { Text(tr("تعديل")) }
-                TextButton(
-                    onClick = { onDelete(profile) },
-                    enabled = !anyBusy,
-                    modifier = Modifier.heightIn(min = 46.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                ) { Text(tr("حذف"), color = MaterialTheme.colorScheme.error) }
-            }
+            TextButton(onClick = { onEdit(profile) }, enabled = !anyBusy, modifier = action, contentPadding = tight) { Text(tr("تعديل"), maxLines = 1) }
+            TextButton(onClick = { onDelete(profile) }, enabled = !anyBusy, modifier = action, contentPadding = tight) { Text(tr("حذف"), color = MaterialTheme.colorScheme.error, maxLines = 1) }
         }
     }
 }
@@ -1152,11 +1155,7 @@ private fun BrowserProfileEditor(
     )
 
     Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 18.dp, vertical = 10.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = ::cancel, enabled = !saving) { Text(tr("رجوع")) }
-            Text(if (initial == null) tr("إنشاء ملف احترافي") else tr("تعديل الملف"), Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center, color = Ink, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
-            Spacer(Modifier.width(54.dp))
-        }
+        PortalTopBar(if (initial == null) tr("إنشاء ملف احترافي") else tr("تعديل الملف"), onBack = ::cancel)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
             OutlinedTextField(value = name, onValueChange = { name = it; formError = null }, modifier = Modifier.fillMaxWidth(), label = { Text(tr("اسم الملف")) }, placeholder = { Text(tr("مثال: حساب إعلانات 1، متجر أمريكا")) }, singleLine = true, shape = RoundedCornerShape(14.dp))
             OutlinedTextField(value = groupName, onValueChange = { groupName = it.take(60) }, modifier = Modifier.fillMaxWidth(), label = { Text(tr("المجموعة (اختياري)")) }, placeholder = { Text(tr("مثال: إعلانات، عمل، متجر، شخصي")) }, singleLine = true, shape = RoundedCornerShape(14.dp))
@@ -1423,8 +1422,10 @@ private fun BrowserProfileEditor(
 
 @Composable
 private fun SectionRule(title: String) {
-    Row(Modifier.fillMaxWidth().padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, color = Ink, fontWeight = FontWeight.Bold)
+    Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(4.dp).height(18.dp).background(Primary, RoundedCornerShape(2.dp)))
+        Spacer(Modifier.width(8.dp))
+        Text(title, color = Ink, fontWeight = FontWeight.ExtraBold)
         Spacer(Modifier.width(8.dp))
         Box(Modifier.weight(1f).height(1.dp).background(Line))
     }

@@ -4,15 +4,16 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
@@ -47,30 +48,25 @@ import org.json.JSONObject
 
 @Composable
 internal fun AccountScreen(email: String, onBack: () -> Unit, onWallet: () -> Unit, onLogout: () -> Unit) {
-    Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null); Text(tr("رجوع")) }
-            Text(tr("حسابي"), Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            TextButton(onClick = onLogout) { Text(tr("خروج")) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        PortalTopBar(tr("حسابي"), onBack) { TextButton(onClick = onLogout) { Text(tr("خروج")) } }
+        PortalHero {
+            Text(tr("بيانات الحساب"), style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.85f))
+            Text(email, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-            Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                Text(tr("بيانات الحساب"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(email, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        Card(onClick = onWallet, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+        Card(onClick = onWallet, modifier = Modifier.fillMaxWidth(), shape = PortalCardShape,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Icon(Icons.Default.AccountCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Column(Modifier.weight(1f)) {
-                    Text(tr("المحفظة"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text(tr("عرض الرصيد وشحنه عبر USDT BEP20"), style = MaterialTheme.typography.bodySmall)
+                    Text(tr("المحفظة"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(tr("عرض الرصيد وشحنه عبر USDT BEP20"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Text("›", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Text(tr("إدارة جلساتك وبيانات حسابك من مكان واحد."), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(tr("إدارة جلساتك وبيانات حسابك من مكان واحد."), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -98,20 +94,16 @@ internal fun WalletScreen(api: BrowserApi, onBack: () -> Unit) {
     }
     androidx.compose.runtime.LaunchedEffect(Unit) { refreshBalance() }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null); Text(tr("رجوع")) }
-            Text(tr("المحفظة"), Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        PortalTopBar(tr("المحفظة"), onBack) {
             TextButton(onClick = ::refreshBalance) { Icon(Icons.Default.Refresh, null); Text(tr("تحديث")) }
         }
-        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-            Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(tr("رصيدك"), style = MaterialTheme.typography.labelLarge)
-                Text("$balance USD", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold)
-            }
+        PortalHero {
+            Text(tr("رصيدك"), style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.85f))
+            Text("$balance USD", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.ExtraBold)
+            Text("USDT · BEP20", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.85f))
         }
-        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-            Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        PortalCard {
                 Text(tr("شحن المحفظة"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
                     Text("USDT · BEP20", Modifier.fillMaxWidth().padding(13.dp), fontWeight = FontWeight.Bold)
@@ -166,7 +158,6 @@ internal fun WalletScreen(api: BrowserApi, onBack: () -> Unit) {
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 message?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall) }
-            }
         }
     }
 }
