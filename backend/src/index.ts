@@ -11,6 +11,7 @@ import meRoutes from './routes/me';
 import browserProfileRoutes from './routes/browserProfiles';
 import adminRoutes from './routes/admin';
 import paymentRoutes from './routes/payments';
+import referralRoutes from './routes/referrals';
 import appVersionRoutes from './routes/appVersion';
 import { requireSupportedAndroidBrowserVersion } from './middleware/appVersion';
 
@@ -46,6 +47,7 @@ export function createApp() {
   app.use('/api/v1/auth', requireSupportedAndroidBrowserVersion, authRoutes);
   app.use('/api/v1/products', requireSupportedAndroidBrowserVersion, productRoutes);
   app.use('/api/v1/me/browser-profiles', requireSupportedAndroidBrowserVersion, browserProfileRoutes);
+  app.use('/api/v1/me/referrals', requireSupportedAndroidBrowserVersion, referralRoutes);
   app.use('/api/v1/me', requireSupportedAndroidBrowserVersion, meRoutes);
   app.use('/api/v1/admin', adminRoutes);
   app.use('/api/v1/payments', requireSupportedAndroidBrowserVersion, paymentRoutes);

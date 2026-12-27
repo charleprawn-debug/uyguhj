@@ -89,7 +89,7 @@ private val Primary: Color @Composable get() = MaterialTheme.colorScheme.primary
 private val Secondary: Color @Composable get() = MaterialTheme.colorScheme.secondary
 private val Line: Color @Composable get() = MaterialTheme.colorScheme.outlineVariant
 
-private enum class PortalPage { AUTH, HOME, EDIT, ACCOUNT, WALLET, PACKAGES }
+private enum class PortalPage { AUTH, HOME, EDIT, ACCOUNT, WALLET, REFERRALS, PACKAGES }
 
 class BrowserHomeActivity : ComponentActivity() {
     private var profileCleanupResult: ((Boolean) -> Unit)? = null
@@ -265,6 +265,7 @@ private fun BrowserPortalApp(
     var fullName by remember { mutableStateOf("") }
     var email by remember { mutableStateOf(api.email) }
     var password by remember { mutableStateOf("") }
+    var referralCode by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -510,6 +511,8 @@ private fun BrowserPortalApp(
                 onEmail = { email = it; error = null },
                 onPassword = { password = it; error = null },
                 onToggle = { isRegister = it; error = null },
+                referralCode = referralCode,
+                onReferralCode = { referralCode = it; error = null },
                 onSubmit = {
                     if (busy) return@AuthPortal
                     error = null
@@ -522,7 +525,7 @@ private fun BrowserPortalApp(
                         scope.launch {
                             val result = runCatching {
                                 withContext(Dispatchers.IO) {
-                                    if (isRegister) api.signUp(fullName, email, password) else api.signIn(email, password)
+                                    if (isRegister) api.signUp(fullName, email, password, referralCode) else api.signIn(email, password)
                                 }
                             }
                             busy = false
@@ -530,6 +533,7 @@ private fun BrowserPortalApp(
                                 error = null
                                 page = PortalPage.HOME
                                 password = ""
+                                referralCode = ""
                             }.onFailure { error = it.message ?: tr("تعذر تسجيل الدخول. تحقق من اتصالك وحاول مجددًا.") }
                         }
                     }
@@ -568,9 +572,11 @@ private fun BrowserPortalApp(
             )
             PortalPage.ACCOUNT -> AccountScreen(
                 email = api.email, onBack = { page = PortalPage.HOME },
-                onWallet = { page = PortalPage.WALLET }, onLogout = { logoutConfirmation = true },
+                onWallet = { page = PortalPage.WALLET },
+                onReferrals = { page = PortalPage.REFERRALS }, onLogout = { logoutConfirmation = true },
             )
             PortalPage.WALLET -> WalletScreen(api = api, onBack = { page = PortalPage.ACCOUNT })
+            PortalPage.REFERRALS -> ReferralScreen(api = api, onBack = { page = PortalPage.ACCOUNT })
             PortalPage.PACKAGES -> SubscriptionPackagesScreen(
                 api = api,
                 current = subscriptionOverview,
@@ -752,6 +758,7 @@ internal fun AuthPortal(
     register: Boolean, fullName: String, email: String, password: String, busy: Boolean, error: String?,
     onName: (String) -> Unit, onEmail: (String) -> Unit, onPassword: (String) -> Unit,
     onToggle: (Boolean) -> Unit, onSubmit: () -> Unit,
+    referralCode: String = "", onReferralCode: (String) -> Unit = {},
 ) {
     var revealPassword by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Canvas, MaterialTheme.colorScheme.primaryContainer, Canvas)))) {

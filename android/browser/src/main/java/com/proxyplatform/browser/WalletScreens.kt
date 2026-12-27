@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -47,7 +48,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 @Composable
-internal fun AccountScreen(email: String, onBack: () -> Unit, onWallet: () -> Unit, onLogout: () -> Unit) {
+internal fun AccountScreen(email: String, onBack: () -> Unit, onWallet: () -> Unit, onReferrals: () -> Unit, onLogout: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         PortalTopBar(tr("حسابي"), onBack) { TextButton(onClick = onLogout) { Text(tr("خروج")) } }
         PortalHero {
@@ -62,6 +63,18 @@ internal fun AccountScreen(email: String, onBack: () -> Unit, onWallet: () -> Un
                 Column(Modifier.weight(1f)) {
                     Text(tr("المحفظة"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(tr("عرض الرصيد وشحنه عبر USDT BEP20"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text("›", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+        Card(onClick = onReferrals, modifier = Modifier.fillMaxWidth(), shape = PortalCardShape,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+            Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                Icon(Icons.Default.Share, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Column(Modifier.weight(1f)) {
+                    Text(tr("الإحالات"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(tr("كود الدعوة والأرباح وطلبات السحب"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Text("›", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
             }

@@ -212,8 +212,10 @@ internal class BrowserApi(context: Context) {
         tr("يلزم تسجيل الدخول من جديد لتفعيل التشفير الطرف-لطرف للمزامنة."),
     )
 
-    fun signUp(name: String, email: String, password: String) {
-        request("/auth/register", "POST", JSONObject().put("email", email.trim()).put("password", password).put("fullName", name.trim()), authenticated = false)
+    fun signUp(name: String, email: String, password: String, referralCode: String = "") {
+        val body = JSONObject().put("email", email.trim()).put("password", password).put("fullName", name.trim())
+        if (referralCode.isNotBlank()) body.put("referralCode", referralCode.trim())
+        request("/auth/register", "POST", body, authenticated = false)
         // The KUN API confirms new accounts at creation, then exposes access tokens from /auth/login.
         signIn(email, password)
     }
@@ -402,6 +404,17 @@ internal class BrowserApi(context: Context) {
         "/me/wallet/top-up/requests/${encodeSegment(requestId)}/verify", "POST",
         JSONObject().put("transactionReference", txid.trim()),
     )
+
+    fun loadReferrals(): JSONObject = request("/me/referrals").getJSONObject("data")
+
+    /** [clientRequestId] makes a retry after a lost reply return the same request instead of deducting twice. */
+    fun requestWithdrawal(methodId: String, amount: String, address: String, clientRequestId: String) {
+        request(
+            "/me/referrals/withdrawals", "POST",
+            JSONObject().put("methodId", methodId).put("amount", amount).put("address", address.trim())
+                .put("clientRequestId", clientRequestId),
+        )
+    }
 
     fun loadSubscriptionOverview(): SubscriptionOverview {
         val data = request("/me/subscription-overview").getJSONObject("data")
