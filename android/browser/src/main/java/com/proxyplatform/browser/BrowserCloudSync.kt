@@ -44,13 +44,10 @@ internal object BrowserCloudSync {
         // 1. Merge cloud profiles (cloud is authoritative for metadata, fingerprint, and state revision).
         for (remote in cloud.profiles) {
             val local = localById[remote.id]
-            // stateSha256 is the server-reported wire-payload checksum (ciphertext
-            // under v2); equality means this device already holds that exact blob.
-            val localRev = if (local != null && local.stateSha256 == remote.stateSha256 && remote.stateSha256.isNotBlank()) {
-                remote.stateRevision
-            } else {
-                local?.localStateRevision ?: 0L
-            }
+            // Only a real download or upload advances this. The stored cloud
+            // checksum is copied from the server, so it proves nothing about
+            // what is on this device.
+            val localRev = local?.localStateRevision ?: 0L
             val sameProxy = local != null &&
                 local.host == remote.host &&
                 local.port == remote.port &&
@@ -100,11 +97,17 @@ internal object BrowserCloudSync {
     ): BrowserProfile {
         val dir = profileDirectory(context, profile.id)
         val hasLocalState = File(dir, "cookies.sqlite").exists() || File(dir, "privacy-identity-v2.properties").exists()
-        val needsPull = profile.needsCloudDownload || (profile.stateRevision > 0L && !hasLocalState)
-        if (!needsPull) return profile
+        val mustPull = profile.needsCloudDownload || (profile.stateRevision > 0L && !hasLocalState)
 
+        // Always ask: another phone may have uploaded since the list was loaded.
         val knownRev = if (hasLocalState) profile.localStateRevision else 0L
-        val download = api.downloadProfileState(profile.id, knownRevision = knownRev) ?: return profile
+        val download = try {
+            api.downloadProfileState(profile.id, knownRevision = knownRev)
+        } catch (failure: Exception) {
+            // Offline with a usable local copy: open it.
+            if (mustPull) throw failure
+            null
+        } ?: return profile
         if (download.unchanged || download.archiveBytes == null) {
             val updated = profile.copy(
                 stateRevision = download.revision,
@@ -113,6 +116,14 @@ internal object BrowserCloudSync {
             )
             store.save(updated)
             return updated
+        }
+
+        if (!SyncRules.mayReplaceLocal(download.cookieCount, File(dir, "cookies.sqlite").exists())) {
+            // Keep this device's logins and let the next upload repair the cloud.
+            forgetSyncedPlaintextSha(context, profile.id)
+            val kept = profile.copy(stateRevision = download.revision, localStateRevision = download.revision)
+            store.save(kept)
+            return kept
         }
 
         // archiveBytes is already decrypted; download.checksumSha256 covers the
@@ -155,13 +166,20 @@ internal object BrowserCloudSync {
         val library = if (dir.isDirectory) runCatching { BrowserLibraryStore(dir, profile.id).load() }.getOrNull() else null
         val packed = ProfileStateArchive.pack(dir, profile.id, library)
 
-        if (!force && packed.fileCount == 0 && library == null) {
+        if (!force && packed.fileCount == 0) {
             return profile to false
         }
         if (!force && profile.stateRevision > 0L &&
             packed.sha256.equals(lastSyncedPlaintextSha(context, profile.id), ignoreCase = true)
         ) {
             return profile to false
+        }
+
+        // Ask the server, not the cached list, which revision is current.
+        val cloudRevision = api.fetchBrowserProfiles().profiles
+            .firstOrNull { it.id == profile.id }?.stateRevision ?: 0L
+        check(SyncRules.mayUpload(cloudRevision, profile.localStateRevision, File(dir, "cookies.sqlite").exists())) {
+            tr("توجد نسخة أحدث في السحابة من جهاز آخر، فلم نستبدلها. افتح الملف لتحميلها.")
         }
 
         // Make sure the profile record exists on the server before uploading its state blob.
@@ -195,6 +213,13 @@ internal object BrowserCloudSync {
         context.getSharedPreferences(LOCAL_SYNC_PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString(profileId, sha256)
+            .apply()
+    }
+
+    private fun forgetSyncedPlaintextSha(context: Context, profileId: String) {
+        context.getSharedPreferences(LOCAL_SYNC_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove(profileId)
             .apply()
     }
 

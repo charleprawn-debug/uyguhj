@@ -395,13 +395,15 @@ private fun BrowserPortalApp(
                 (profile.resolvedFingerprint.normalizedWebrtcMode == "public" && profile.detectedIp.isBlank())) &&
             profile.host.isNotBlank() &&
             profile.port in 1..65535
-        if (!needsRestore && !needsAutoProbe) {
+        if (!needsRestore && !needsAutoProbe && !api.isSignedIn) {
             onOpen(profile)
             return
         }
         val owner = api.email
         launchOverlayMessage = if (needsRestore) {
             tr("جارٍ استعادة الكوكيز والبيانات والبصمة لملف «{0}» من السحابة…", profile.name)
+        } else if (!needsAutoProbe) {
+            tr("جارٍ التحقق من أحدث نسخة سحابية لملف «{0}»…", profile.name)
         } else {
             tr("جارٍ فحص البروكسي ومطابقة المنطقة الزمنية واللغة لملف «{0}» تلقائيًا…", profile.name)
         }
@@ -409,7 +411,7 @@ private fun BrowserPortalApp(
             scope.launch {
                 val result = runCatching {
                     withContext(Dispatchers.IO) {
-                        var ready = if (needsRestore) {
+                        var ready = if (api.isSignedIn) {
                             BrowserCloudSync.prepareProfileForLaunch(context, api, store, profile)
                         } else {
                             profile
@@ -445,7 +447,7 @@ private fun BrowserPortalApp(
                     replaceProfilesUi(store.load())
                     onOpen(readyProfile)
                 }.onFailure {
-                    notice = if (needsRestore) {
+                    notice = if (needsRestore || !needsAutoProbe) {
                         tr("تعذرت استعادة النسخة السحابية لملف {0}: {1}.", profile.name, it.message ?: tr("خطأ في الاتصال"))
                     } else {
                         tr("تعذّر فحص البروكسي قبل الفتح لملف {0}: {1}.", profile.name, it.message ?: tr("تحقق من البروكسي لمنع فتح الملف بتوقيت UTC"))

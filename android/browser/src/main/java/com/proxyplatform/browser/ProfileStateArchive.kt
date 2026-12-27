@@ -129,7 +129,6 @@ internal object ProfileStateArchive {
                 .put("fileCount", collected.size)
                 .put("uncompressedBytes", uncompressed)
                 .put("hasCookies", hasCookies)
-                .put("createdAt", System.currentTimeMillis())
                 .toString()
                 .toByteArray(Charsets.UTF_8)
             zip.putNextEntry(ZipEntry(MANIFEST_ENTRY).apply { time = 0L })

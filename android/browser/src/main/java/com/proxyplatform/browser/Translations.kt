@@ -44,6 +44,14 @@ private fun translations0(): Map<String, Translation> = mapOf(
         "Cloud sync failed. Check your connection and try again.",
         "क्लाउड सिंक विफल रहा। कनेक्शन जाँचें और फिर कोशिश करें।",
     ),
+    "توجد نسخة أحدث في السحابة من جهاز آخر، فلم نستبدلها. افتح الملف لتحميلها." to Translation(
+        "Another device saved a newer copy, so it was not overwritten. Open the profile to download it.",
+        "किसी दूसरे डिवाइस ने नया संस्करण सहेजा है, इसलिए उसे बदला नहीं गया। डाउनलोड करने के लिए प्रोफ़ाइल खोलें।",
+    ),
+    "جارٍ التحقق من أحدث نسخة سحابية لملف «{0}»…" to Translation(
+        "Checking for the latest cloud copy of “{0}”…",
+        "“{0}” का नवीनतम क्लाउड संस्करण जाँचा जा रहा है…",
+    ),
     "تعذرت مزامنة هذا الملف." to Translation(
         "Could not sync this profile.",
         "यह प्रोफ़ाइल सिंक नहीं हो सकी।",

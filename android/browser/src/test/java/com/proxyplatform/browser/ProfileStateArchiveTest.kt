@@ -77,6 +77,16 @@ class ProfileStateArchiveTest {
         }
     }
 
+    @Test fun unchangedStatePacksToTheSameBytes() {
+        val dir = Files.createTempDirectory("priva-stable").toFile()
+        try {
+            dir.resolve("cookies.sqlite").writeText("cookie")
+            val first = ProfileStateArchive.pack(dir, "prof-1", BrowserLibrary())
+            Thread.sleep(20)
+            assertEquals(first.sha256, ProfileStateArchive.pack(dir, "prof-1", BrowserLibrary()).sha256)
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun rejectsTamperedSha256() {
         val dir = Files.createTempDirectory("priva-tamper").toFile()
