@@ -99,7 +99,13 @@ internal object BrowserCloudSync {
         val hasLocalState = File(dir, "cookies.sqlite").exists() || File(dir, "privacy-identity-v2.properties").exists()
         val mustPull = profile.needsCloudDownload || (profile.stateRevision > 0L && !hasLocalState)
 
-        // Always ask: another phone may have uploaded since the list was loaded.
+        // Another phone may have uploaded since the list was loaded. Ask only for the
+        // revision number, and open the local copy if the server is slow or offline.
+        if (!mustPull) {
+            val cloudRevision = runCatching { api.cloudStateRevision(profile.id, quick = true) }.getOrNull()
+                ?: return profile
+            if (cloudRevision <= profile.localStateRevision) return profile
+        }
         val knownRev = if (hasLocalState) profile.localStateRevision else 0L
         val download = try {
             api.downloadProfileState(profile.id, knownRevision = knownRev)
@@ -176,14 +182,13 @@ internal object BrowserCloudSync {
         }
 
         // Ask the server, not the cached list, which revision is current.
-        val cloudRevision = api.fetchBrowserProfiles().profiles
-            .firstOrNull { it.id == profile.id }?.stateRevision ?: 0L
+        val cloudRevision = api.cloudStateRevision(profile.id)
         check(SyncRules.mayUpload(cloudRevision, profile.localStateRevision, File(dir, "cookies.sqlite").exists())) {
             tr("توجد نسخة أحدث في السحابة من جهاز آخر، فلم نستبدلها. افتح الملف لتحميلها.")
         }
 
         // Make sure the profile record exists on the server before uploading its state blob.
-        val syncedMeta = runCatching { api.upsertBrowserProfile(profile, library) }.getOrElse { profile }
+        val syncedMeta = runCatching { api.upsertBrowserProfile(profile) }.getOrElse { profile }
         val receipt = api.uploadProfileState(profile.id, packed, library)
         val updated = syncedMeta.copy(
             stateRevision = receipt.revision,

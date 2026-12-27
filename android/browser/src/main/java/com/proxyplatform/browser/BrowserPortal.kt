@@ -272,6 +272,7 @@ private fun BrowserPortalApp(
     var proxiesLoading by remember { mutableStateOf(false) }
     var cloudSyncing by remember { mutableStateOf(false) }
     var syncingProfileId by remember { mutableStateOf<String?>(null) }
+    val uploadingIds = remember { mutableStateListOf<String>() }
     var launchOverlayMessage by remember { mutableStateOf<String?>(null) }
     var profileStore by remember { mutableStateOf<BrowserProfileStore?>(null) }
     val profiles = remember { mutableStateListOf<BrowserProfile>() }
@@ -336,7 +337,7 @@ private fun BrowserPortalApp(
 
     fun syncAllNow() {
         val store = profileStore ?: return
-        if (cloudSyncing || syncingProfileId != null) return
+        if (cloudSyncing || syncingProfileId != null || uploadingIds.isNotEmpty()) return
         val owner = api.email
         cloudSyncing = true
         notice = tr("جارٍ مزامنة جميع الملفات والكوكيز والبصمات مع السحابة…")
@@ -364,7 +365,7 @@ private fun BrowserPortalApp(
 
     fun syncSingleProfileNow(profile: BrowserProfile) {
         val store = profileStore ?: return
-        if (cloudSyncing || syncingProfileId != null) return
+        if (cloudSyncing || syncingProfileId != null || profile.id in uploadingIds) return
         val owner = api.email
         syncingProfileId = profile.id
         onStopEngine {
@@ -474,7 +475,7 @@ private fun BrowserPortalApp(
         onConsumeAutoSync()
         val target = profiles.firstOrNull { it.id == targetId } ?: return@LaunchedEffect
         val owner = api.email
-        syncingProfileId = target.id
+        uploadingIds.add(target.id)
         onStopEngine {
             scope.launch {
                 val result = runCatching {
@@ -482,8 +483,8 @@ private fun BrowserPortalApp(
                         BrowserCloudSync.uploadProfileState(context, api, store, target, force = false)
                     }
                 }
+                uploadingIds.remove(target.id)
                 if (!api.isSignedIn || api.email != owner) return@launch
-                syncingProfileId = null
                 result.onSuccess { (_, uploaded) ->
                     replaceProfilesUi(store.load())
                     if (uploaded) {
@@ -544,6 +545,7 @@ private fun BrowserPortalApp(
                 subscriptionLoading = subscriptionLoading,
                 onPackages = { page = PortalPage.PACKAGES },
                 syncingProfileId = syncingProfileId,
+                uploadingIds = uploadingIds,
                 notice = notice,
                 onCreate = {
                     val plan = subscriptionOverview?.activePlan
@@ -817,6 +819,7 @@ private fun BrowserDashboard(
     subscriptionLoading: Boolean,
     onPackages: () -> Unit,
     syncingProfileId: String?,
+    uploadingIds: List<String>,
     notice: String?,
     onCreate: () -> Unit,
     onDetails: (BrowserProfile) -> Unit,
@@ -901,7 +904,7 @@ private fun BrowserDashboard(
                     }
                     OutlinedButton(
                         onClick = onSyncAll,
-                        enabled = !cloudSyncing && syncingProfileId == null,
+                        enabled = !cloudSyncing && syncingProfileId == null && uploadingIds.isEmpty(),
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         shape = PortalButtonShape,
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.6f)),
@@ -983,8 +986,9 @@ private fun BrowserDashboard(
         items(filtered, key = { it.id }) { profile ->
             ProfileCard(
                 profile = profile,
-                isSyncing = syncingProfileId == profile.id,
-                anyBusy = cloudSyncing || syncingProfileId != null,
+                isSyncing = syncingProfileId == profile.id || profile.id in uploadingIds,
+                anyBusy = cloudSyncing || syncingProfileId == profile.id || profile.id in uploadingIds,
+                otherSyncRunning = syncingProfileId != null,
                 onDetails = onDetails,
                 onEdit = onEdit,
                 onDelete = onDelete,
@@ -1000,6 +1004,7 @@ private fun ProfileCard(
     profile: BrowserProfile,
     isSyncing: Boolean,
     anyBusy: Boolean,
+    otherSyncRunning: Boolean,
     onDetails: (BrowserProfile) -> Unit,
     onEdit: (BrowserProfile) -> Unit,
     onDelete: (BrowserProfile) -> Unit,
@@ -1043,7 +1048,7 @@ private fun ProfileCard(
             val action = Modifier.weight(1f).heightIn(min = 44.dp)
             val tight = PaddingValues(horizontal = 4.dp)
             TextButton(onClick = { onDetails(profile) }, modifier = action, contentPadding = tight) { Text(tr("التفاصيل"), maxLines = 1) }
-            TextButton(onClick = { onSync(profile) }, enabled = !anyBusy, modifier = action, contentPadding = tight) {
+            TextButton(onClick = { onSync(profile) }, enabled = !anyBusy && !otherSyncRunning, modifier = action, contentPadding = tight) {
                 if (isSyncing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                 else Icon(Icons.Default.Refresh, contentDescription = tr("مزامنة الملف"), modifier = Modifier.size(20.dp))
             }

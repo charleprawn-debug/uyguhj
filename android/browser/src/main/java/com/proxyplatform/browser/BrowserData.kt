@@ -148,6 +148,21 @@ internal class BrowserApi(context: Context) {
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
     private val jsonType = "application/json; charset=utf-8".toMediaType()
+    /** For checks that must not hold up opening a profile that is already on the device. */
+    private val quickClient = client.newBuilder().callTimeout(8, TimeUnit.SECONDS).build()
+
+    /**
+     * Current cloud revision without downloading anything: claiming to know the
+     * highest possible revision makes the server answer with metadata only.
+     */
+    fun cloudStateRevision(profileId: String, quick: Boolean = false): Long = try {
+        request(
+            "/me/browser-profiles/${encodeSegment(profileId)}/state?knownRevision=${Long.MAX_VALUE}",
+            quick = quick,
+        ).getJSONObject("data").optLong("revision", 0L)
+    } catch (error: ApiHttpException) {
+        if (error.statusCode == 404) 0L else throw error
+    }
 
     private companion object {
         /** Profile-state wire format for E2E-encrypted (protocol v2) uploads. */
@@ -324,7 +339,8 @@ internal class BrowserApi(context: Context) {
         if (library != null) {
             body.put("library", encryptLibrary(profileId, library, key))
         }
-        val data = request("/me/browser-profiles/${encodeSegment(profileId)}/state", "PUT", body)
+        // Base64 ciphertext shrinks by about a quarter on the wire; the server inflates it.
+        val data = request("/me/browser-profiles/${encodeSegment(profileId)}/state", "PUT", body, compress = true)
             .getJSONObject("data")
         return CloudStateReceipt(
             profileId = data.optString("profileId", profileId),
@@ -492,7 +508,7 @@ internal class BrowserApi(context: Context) {
         return legacy
     }
 
-    private fun request(path: String, method: String = "GET", body: JSONObject? = null, authenticated: Boolean = true, allowRefresh: Boolean = true): JSONObject {
+    private fun request(path: String, method: String = "GET", body: JSONObject? = null, authenticated: Boolean = true, allowRefresh: Boolean = true, quick: Boolean = false, compress: Boolean = false): JSONObject {
         if (!AppSecurityGuard.verifyRuntime(appContext)) {
             throw ApiHttpException(403, tr("تعذّر التحقق من سلامة بيئة التشغيل"))
         }
@@ -504,8 +520,16 @@ internal class BrowserApi(context: Context) {
             .header("X-App-Version-Code", BuildConfig.VERSION_CODE.toString())
             .header("X-App-Version-Name", BuildConfig.VERSION_NAME)
         if (authenticated) accessToken()?.let { builder.header("Authorization", "Bearer $it") }
-        if (body == null) builder.method(method, null) else builder.method(method, body.toString().toRequestBody(jsonType))
-        val result = client.newCall(builder.build()).execute().use { response ->
+        if (body == null) {
+            builder.method(method, null)
+        } else if (compress) {
+            val packed = java.io.ByteArrayOutputStream()
+            java.util.zip.GZIPOutputStream(packed).use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            builder.header("Content-Encoding", "gzip").method(method, packed.toByteArray().toRequestBody(jsonType))
+        } else {
+            builder.method(method, body.toString().toRequestBody(jsonType))
+        }
+        val result = (if (quick) quickClient else client).newCall(builder.build()).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             val json = if (raw.isBlank()) JSONObject() else runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
             Triple(response.code, response.isSuccessful, json)
@@ -518,7 +542,7 @@ internal class BrowserApi(context: Context) {
             )
         }
         if (result.first == 401 && authenticated && allowRefresh && refreshSession()) {
-            return request(path, method, body, authenticated = true, allowRefresh = false)
+            return request(path, method, body, authenticated = true, allowRefresh = false, quick = quick, compress = compress)
         }
         if (!result.second) {
             val serverMessage = result.third.optJSONObject("error")?.optString("message").orEmpty()
