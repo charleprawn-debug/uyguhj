@@ -5,6 +5,7 @@ import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -18,6 +19,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -30,6 +32,7 @@ internal class Socks5ProxyBridge(
     private val upstreamPort: Int,
     private val username: String,
     private val password: String,
+    private val idleTimeoutMs: Int = IDLE_TIMEOUT_MS,
 ) : AutoCloseable {
     enum class Failure { UPSTREAM, AUTHENTICATION, DESTINATION, PROTOCOL }
 
@@ -48,7 +51,7 @@ internal class Socks5ProxyBridge(
         check(server == null && !io.isShutdown) { "SOCKS5 bridge already started or closed" }
         val listener = ServerSocket().apply {
             reuseAddress = true
-            bind(InetSocketAddress("127.0.0.1", 0), 32)
+            bind(InetSocketAddress("127.0.0.1", 0), ACCEPT_BACKLOG)
         }
         server = listener
         running.set(true)
@@ -218,12 +221,13 @@ internal class Socks5ProxyBridge(
             }
 
             normalizeHost(destinationHost)?.let(failuresByHost::remove)
-            client.soTimeout = IDLE_TIMEOUT_MS
-            upstream.soTimeout = IDLE_TIMEOUT_MS
-            currentFailure = Failure.DESTINATION
+            client.soTimeout = idleTimeoutMs
+            upstream.soTimeout = idleTimeoutMs
             // Reuse the buffered readers: CONNECT packets may contain the
             // beginning of the TLS/application stream in the very same packet.
-            relay(client, upstream, clientIn, upstreamIn)
+            // The site was reached, so a later idle close or reset is not a
+            // rejection and must not be reported as one.
+            runCatching { relay(client, upstream, clientIn, upstreamIn) }
         } catch (_: Exception) {
             recordFailure(destinationHost, currentFailure)
             if (localNegotiated && !localReplySent) {
@@ -388,13 +392,37 @@ internal class Socks5ProxyBridge(
     }
 
     private fun relay(client: Socket, upstream: Socket, clientIn: InputStream, upstreamIn: InputStream) {
+        val lastActivity = AtomicLong(System.nanoTime())
         val reverse = io.submit {
-            upstreamIn.copyTo(client.getOutputStream())
-            runCatching { client.shutdownOutput() }
+            try {
+                pump(upstreamIn, client.getOutputStream(), lastActivity)
+                client.shutdownOutput()
+            } catch (_: Exception) {
+                // Unblock the forward direction so the connection slot is freed now.
+                runCatching { client.close() }
+                runCatching { upstream.close() }
+            }
         }
-        clientIn.copyTo(upstream.getOutputStream())
+        pump(clientIn, upstream.getOutputStream(), lastActivity)
         runCatching { upstream.shutdownOutput() }
         runCatching { reverse.get() }
+    }
+
+    /** Copies until EOF. A quiet direction is only idle if the other one is quiet too. */
+    private fun pump(input: InputStream, output: OutputStream, lastActivity: AtomicLong) {
+        val buffer = ByteArray(8 * 1024)
+        while (true) {
+            val count = try {
+                input.read(buffer)
+            } catch (timeout: SocketTimeoutException) {
+                if (System.nanoTime() - lastActivity.get() >= idleTimeoutMs * 1_000_000L) throw timeout
+                continue
+            }
+            if (count < 0) return
+            output.write(buffer, 0, count)
+            output.flush()
+            lastActivity.set(System.nanoTime())
+        }
     }
 
     override fun close() {
@@ -430,6 +458,9 @@ internal class Socks5ProxyBridge(
         const val CONNECT_TIMEOUT_MS = 12_000
         const val HANDSHAKE_TIMEOUT_MS = 20_000
         const val IDLE_TIMEOUT_MS = 300_000
-        const val MAX_CONNECTIONS = 32
+        // Gecko keeps many connections alive across tabs; a low cap shows up as
+        // "connection refused" on every new site once it is reached.
+        const val MAX_CONNECTIONS = 256
+        const val ACCEPT_BACKLOG = 128
     }
 }
