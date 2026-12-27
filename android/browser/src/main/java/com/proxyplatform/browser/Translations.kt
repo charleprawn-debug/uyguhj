@@ -44,6 +44,14 @@ private fun translations0(): Map<String, Translation> = mapOf(
         "Cloud sync failed. Check your connection and try again.",
         "क्लाउड सिंक विफल रहा। कनेक्शन जाँचें और फिर कोशिश करें।",
     ),
+    "توجد نسخة أحدث في السحابة من جهاز آخر، فلم نستبدلها. افتح الملف لتحميلها." to Translation(
+        "Another device saved a newer copy, so it was not overwritten. Open the profile to download it.",
+        "किसी दूसरे डिवाइस ने नया संस्करण सहेजा है, इसलिए उसे बदला नहीं गया। डाउनलोड करने के लिए प्रोफ़ाइल खोलें।",
+    ),
+    "جارٍ التحقق من أحدث نسخة سحابية لملف «{0}»…" to Translation(
+        "Checking for the latest cloud copy of “{0}”…",
+        "“{0}” का नवीनतम क्लाउड संस्करण जाँचा जा रहा है…",
+    ),
     "تعذرت مزامنة هذا الملف." to Translation(
         "Could not sync this profile.",
         "यह प्रोफ़ाइल सिंक नहीं हो सकी।",
@@ -1220,4 +1228,163 @@ private fun translations2(): Map<String, Translation> = mapOf(
     ),
 )
 
-internal val TRANSLATIONS: Map<String, Translation> by lazy { translations0() + translations1() + translations2() }
+private fun translationsReferrals(): Map<String, Translation> = mapOf(
+    "الإحالات" to Translation(
+        "Referrals",
+        "रेफ़रल",
+    ),
+    "كود الدعوة والأرباح وطلبات السحب" to Translation(
+        "Invite code, earnings and withdrawals",
+        "आमंत्रण कोड, कमाई और निकासी",
+    ),
+    "كود الدعوة (اختياري)" to Translation(
+        "Invite code (optional)",
+        "आमंत्रण कोड (वैकल्पिक)",
+    ),
+    "تعذر تحميل بيانات الإحالات." to Translation(
+        "Could not load referral data.",
+        "रेफ़रल डेटा लोड नहीं हो सका।",
+    ),
+    "رصيد الإحالة" to Translation(
+        "Referral balance",
+        "रेफ़रल शेष",
+    ),
+    "المسجلون بكودك: {0}" to Translation(
+        "Signed up with your code: {0}",
+        "आपके कोड से जुड़े लोग: {0}",
+    ),
+    "إجمالي الأرباح: {0} USD" to Translation(
+        "Total earned: {0} USD",
+        "कुल कमाई: {0} USD",
+    ),
+    "إجمالي المسحوب: {0} USD" to Translation(
+        "Total withdrawn: {0} USD",
+        "कुल निकासी: {0} USD",
+    ),
+    "كود الدعوة الخاص بك" to Translation(
+        "Your invite code",
+        "आपका आमंत्रण कोड",
+    ),
+    "تم نسخ الكود." to Translation(
+        "Code copied.",
+        "कोड कॉपी हो गया।",
+    ),
+    "تربح {0}% من كل شحن رصيد يقوم به من أنشأ حسابه بكودك." to Translation(
+        "You earn {0}% of every wallet top-up made by people who signed up with your code.",
+        "आपके कोड से साइन अप करने वालों के हर वॉलेट टॉप-अप का {0}% आपको मिलता है।",
+    ),
+    "سحب الأرباح" to Translation(
+        "Withdraw earnings",
+        "कमाई निकालें",
+    ),
+    "لا توجد طرق سحب متاحة حاليًا." to Translation(
+        "No withdrawal methods are available right now.",
+        "अभी निकासी का कोई तरीका उपलब्ध नहीं है।",
+    ),
+    "الحد الأدنى للسحب {0} USD." to Translation(
+        "Minimum withdrawal is {0} USD.",
+        "न्यूनतम निकासी {0} USD है।",
+    ),
+    "طلب سحب" to Translation(
+        "Request withdrawal",
+        "निकासी अनुरोध",
+    ),
+    "المبلغ (USD)" to Translation(
+        "Amount (USD)",
+        "राशि (USD)",
+    ),
+    "عنوان الاستلام" to Translation(
+        "Receiving address",
+        "प्राप्ति पता",
+    ),
+    "اختر طريقة السحب." to Translation(
+        "Choose a withdrawal method.",
+        "निकासी का तरीका चुनें।",
+    ),
+    "أدخل مبلغًا صالحًا." to Translation(
+        "Enter a valid amount.",
+        "सही राशि दर्ज करें।",
+    ),
+    "رصيد الإحالة لا يكفي." to Translation(
+        "Not enough referral balance.",
+        "रेफ़रल शेष पर्याप्त नहीं है।",
+    ),
+    "أدخل عنوان الاستلام." to Translation(
+        "Enter the receiving address.",
+        "प्राप्ति पता दर्ज करें।",
+    ),
+    "تأكيد طلب السحب" to Translation(
+        "Confirm withdrawal",
+        "निकासी की पुष्टि करें",
+    ),
+    "سجل طلبات السحب" to Translation(
+        "Withdrawal history",
+        "निकासी इतिहास",
+    ),
+    "لا توجد طلبات سحب بعد." to Translation(
+        "No withdrawal requests yet.",
+        "अभी कोई निकासी अनुरोध नहीं।",
+    ),
+    "تم التحويل" to Translation(
+        "Sent",
+        "भेज दिया गया",
+    ),
+    "مرفوض" to Translation(
+        "Rejected",
+        "अस्वीकृत",
+    ),
+    "قيد المراجعة" to Translation(
+        "Under review",
+        "समीक्षा में",
+    ),
+    "سبب الرفض: {0}" to Translation(
+        "Rejection reason: {0}",
+        "अस्वीकृति का कारण: {0}",
+    ),
+    "ملاحظة الإدارة: {0}" to Translation(
+        "Admin note: {0}",
+        "एडमिन टिप्पणी: {0}",
+    ),
+    "أُعيد المبلغ إلى رصيد الإحالة." to Translation(
+        "The amount was returned to your referral balance.",
+        "राशि आपके रेफ़रल शेष में लौटा दी गई।",
+    ),
+    "سجل الأرباح" to Translation(
+        "Earnings history",
+        "कमाई इतिहास",
+    ),
+    "لا توجد أرباح بعد. شارك كودك لتبدأ." to Translation(
+        "No earnings yet. Share your code to start.",
+        "अभी कोई कमाई नहीं। शुरू करने के लिए कोड साझा करें।",
+    ),
+    "من شحن {0} USD · {1}" to Translation(
+        "From a {0} USD top-up · {1}",
+        "{0} USD के टॉप-अप से · {1}",
+    ),
+    "سيُخصم {0} USD من رصيد الإحالة ويُرسل الطلب للإدارة." to Translation(
+        "{0} USD will be deducted from your referral balance and sent to the admin.",
+        "{0} USD आपके रेफ़रल शेष से काटकर एडमिन को भेजा जाएगा।",
+    ),
+    "تأكد من صحة العنوان." to Translation(
+        "Check that the address is correct.",
+        "जाँच लें कि पता सही है।",
+    ),
+    "تم إرسال طلب السحب." to Translation(
+        "Withdrawal request sent.",
+        "निकासी अनुरोध भेज दिया गया।",
+    ),
+    "تعذر إرسال طلب السحب." to Translation(
+        "Could not send the withdrawal request.",
+        "निकासी अनुरोध नहीं भेजा जा सका।",
+    ),
+    "تأكيد" to Translation(
+        "Confirm",
+        "पुष्टि करें",
+    ),
+    "إعادة المحاولة" to Translation(
+        "Retry",
+        "फिर कोशिश करें",
+    ),
+)
+
+internal val TRANSLATIONS: Map<String, Translation> by lazy { translations0() + translations1() + translations2() + translationsReferrals() }

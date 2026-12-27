@@ -5,6 +5,7 @@ import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -14,10 +15,13 @@ import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -30,17 +34,22 @@ internal class Socks5ProxyBridge(
     private val upstreamPort: Int,
     private val username: String,
     private val password: String,
+    private val idleTimeoutMs: Int = IDLE_TIMEOUT_MS,
+    private val lingerTimeoutMs: Int = LINGER_TIMEOUT_MS,
 ) : AutoCloseable {
     enum class Failure { UPSTREAM, AUTHENTICATION, DESTINATION, PROTOCOL }
 
     private val running = AtomicBoolean(false)
     private val lifecycle = Any()
-    private val io = Executors.newCachedThreadPool()
+    // Two threads per tunnel that only shuffle heap buffers: small stacks suffice.
+    private val io = Executors.newCachedThreadPool { task -> Thread(null, task, "socks5-bridge", THREAD_STACK_BYTES) }
     private val connections = Semaphore(MAX_CONNECTIONS)
     private val sockets = ConcurrentHashMap.newKeySet<Socket>()
     private val datagramSockets = ConcurrentHashMap.newKeySet<DatagramSocket>()
     private val failuresByHost = ConcurrentHashMap<String, Failure>()
     @Volatile private var server: ServerSocket? = null
+
+    val activeConnections: Int get() = MAX_CONNECTIONS - connections.availablePermits()
 
     val localPort: Int get() = server?.localPort ?: 0
 
@@ -48,7 +57,7 @@ internal class Socks5ProxyBridge(
         check(server == null && !io.isShutdown) { "SOCKS5 bridge already started or closed" }
         val listener = ServerSocket().apply {
             reuseAddress = true
-            bind(InetSocketAddress("127.0.0.1", 0), 32)
+            bind(InetSocketAddress("127.0.0.1", 0), ACCEPT_BACKLOG)
         }
         server = listener
         running.set(true)
@@ -81,6 +90,11 @@ internal class Socks5ProxyBridge(
                         try {
                             io.execute { handleClient(client) }
                         } catch (_: RejectedExecutionException) {
+                            connections.release()
+                            sockets.remove(client)
+                            runCatching { client.close() }
+                        } catch (_: OutOfMemoryError) {
+                            // No thread available: drop this tunnel, keep accepting.
                             connections.release()
                             sockets.remove(client)
                             runCatching { client.close() }
@@ -218,12 +232,13 @@ internal class Socks5ProxyBridge(
             }
 
             normalizeHost(destinationHost)?.let(failuresByHost::remove)
-            client.soTimeout = IDLE_TIMEOUT_MS
-            upstream.soTimeout = IDLE_TIMEOUT_MS
-            currentFailure = Failure.DESTINATION
+            client.soTimeout = idleTimeoutMs
+            upstream.soTimeout = idleTimeoutMs
             // Reuse the buffered readers: CONNECT packets may contain the
             // beginning of the TLS/application stream in the very same packet.
-            relay(client, upstream, clientIn, upstreamIn)
+            // The site was reached, so a later idle close or reset is not a
+            // rejection and must not be reported as one.
+            runCatching { relay(client, upstream, clientIn, upstreamIn) }
         } catch (_: Exception) {
             recordFailure(destinationHost, currentFailure)
             if (localNegotiated && !localReplySent) {
@@ -388,13 +403,49 @@ internal class Socks5ProxyBridge(
     }
 
     private fun relay(client: Socket, upstream: Socket, clientIn: InputStream, upstreamIn: InputStream) {
+        val lastActivity = AtomicLong(System.nanoTime())
+        val forwardDone = CountDownLatch(1)
         val reverse = io.submit {
-            upstreamIn.copyTo(client.getOutputStream())
-            runCatching { client.shutdownOutput() }
+            try {
+                pump(upstreamIn, client.getOutputStream(), lastActivity)
+                client.shutdownOutput()
+                // The site hung up: give the browser a moment to do the same.
+                if (!forwardDone.await(lingerTimeoutMs.toLong(), TimeUnit.MILLISECONDS)) {
+                    client.close()
+                    upstream.close()
+                }
+            } catch (_: Exception) {
+                // Unblock the forward direction so the connection slot is freed now.
+                runCatching { client.close() }
+                runCatching { upstream.close() }
+            }
         }
-        clientIn.copyTo(upstream.getOutputStream())
+        try {
+            pump(clientIn, upstream.getOutputStream(), lastActivity)
+        } finally {
+            forwardDone.countDown()
+        }
+        // The browser hung up (e.g. a closed tab): drain briefly, then let the
+        // caller close both sockets even if the proxy ignores the half-close.
         runCatching { upstream.shutdownOutput() }
-        runCatching { reverse.get() }
+        runCatching { reverse.get(lingerTimeoutMs.toLong(), TimeUnit.MILLISECONDS) }
+    }
+
+    /** Copies until EOF. A quiet direction is only idle if the other one is quiet too. */
+    private fun pump(input: InputStream, output: OutputStream, lastActivity: AtomicLong) {
+        val buffer = ByteArray(8 * 1024)
+        while (true) {
+            val count = try {
+                input.read(buffer)
+            } catch (timeout: SocketTimeoutException) {
+                if (System.nanoTime() - lastActivity.get() >= idleTimeoutMs * 1_000_000L) throw timeout
+                continue
+            }
+            if (count < 0) return
+            output.write(buffer, 0, count)
+            output.flush()
+            lastActivity.set(System.nanoTime())
+        }
     }
 
     override fun close() {
@@ -430,6 +481,11 @@ internal class Socks5ProxyBridge(
         const val CONNECT_TIMEOUT_MS = 12_000
         const val HANDSHAKE_TIMEOUT_MS = 20_000
         const val IDLE_TIMEOUT_MS = 300_000
-        const val MAX_CONNECTIONS = 32
+        const val LINGER_TIMEOUT_MS = 5_000
+        // Gecko keeps many connections alive across tabs; a low cap shows up as
+        // "connection refused" on every new site once it is reached.
+        const val MAX_CONNECTIONS = 512
+        const val THREAD_STACK_BYTES = 256L * 1024
+        const val ACCEPT_BACKLOG = 128
     }
 }

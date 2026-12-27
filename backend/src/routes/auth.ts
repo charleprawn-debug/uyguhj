@@ -17,6 +17,19 @@ router.post('/register', async (req, res) => {
     return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Valid email and password of at least 8 characters are required' } });
   }
 
+  // Optional invite code. A wrong code stops registration instead of being
+  // dropped silently, because the inviter can only be set here.
+  const referralCode = String(req.body?.referralCode ?? '').trim().toUpperCase();
+  let referredBy: string | null = null;
+  if (referralCode) {
+    const inviter = /^[0-9A-Z]{4,16}$/.test(referralCode)
+      ? await supabaseAdmin.from('users').select('id').eq('referral_code', referralCode).maybeSingle()
+      : { data: null, error: null };
+    if (inviter.error) return res.status(503).json({ error: { code: 'REFERRAL_UNAVAILABLE', message: 'تعذر التحقق من رمز الدعوة الآن.' } });
+    if (!inviter.data) return res.status(422).json({ error: { code: 'INVALID_REFERRAL_CODE', message: 'رمز الدعوة غير صحيح. صححه أو اتركه فارغًا.' } });
+    referredBy = inviter.data.id;
+  }
+
   // This application does not expose an email-verification flow. Confirm the
   // Auth user at creation time so the account can sign in immediately after
   // the app reports successful registration.
@@ -30,7 +43,7 @@ router.post('/register', async (req, res) => {
 
   const profile = await supabaseAdmin
     .from('users')
-    .insert({ auth_id: created.data.user.id, email, full_name: fullName ?? null, is_email_verified: true, role: adminEmails.has(email) ? 'admin' : 'user' })
+    .insert({ auth_id: created.data.user.id, email, full_name: fullName ?? null, is_email_verified: true, role: adminEmails.has(email) ? 'admin' : 'user', ...(referredBy ? { referred_by: referredBy } : {}) })
     .select('id,email,full_name,role')
     .single();
   if (profile.error) {

@@ -205,4 +205,134 @@ class Socks5ProxyBridgeTest {
             upstreamThread.join(1_000)
         }
     }
+
+    @Test
+    fun manySimultaneousTunnelsAreAllAccepted() {
+        // Several tabs with offer walls easily hold more than 32 keep-alive connections.
+        FakeUpstream { _, _ -> }.use { upstream ->
+            Socks5ProxyBridge("127.0.0.1", upstream.port, "", "").use { bridge ->
+                val port = bridge.start()
+                val clients = mutableListOf<Socket>()
+                try {
+                    repeat(300) { clients += openTunnel(port) }
+                    assertEquals(300, bridge.activeConnections)
+                } finally {
+                    clients.forEach { runCatching { it.close() } }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun oneWayTransferOutlivesTheIdleTimeout() {
+        FakeUpstream { _, output ->
+            repeat(10) {
+                Thread.sleep(100)
+                output.write('x'.code)
+                output.flush()
+            }
+        }.use { upstream ->
+            Socks5ProxyBridge("127.0.0.1", upstream.port, "", "", idleTimeoutMs = 300).use { bridge ->
+                openTunnel(bridge.start()).use { client ->
+                    val received = ByteArray(10).also(DataInputStream(client.getInputStream())::readFully)
+                    assertEquals("xxxxxxxxxx", received.toString(Charsets.US_ASCII))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun idleTunnelClosesWithoutBlamingTheSite() {
+        FakeUpstream { _, _ -> }.use { upstream ->
+            Socks5ProxyBridge("127.0.0.1", upstream.port, "", "", idleTimeoutMs = 200).use { bridge ->
+                openTunnel(bridge.start()).use { client ->
+                    assertEquals(-1, client.getInputStream().read())
+                }
+                assertNull(bridge.failureMessageFor("example.com"))
+            }
+        }
+    }
+
+    @Test
+    fun browserHangUpFreesTheSlotEvenIfTheProxyStaysOpen() {
+        FakeUpstream { _, _ -> }.use { upstream ->
+            Socks5ProxyBridge("127.0.0.1", upstream.port, "", "", lingerTimeoutMs = 200).use { bridge ->
+                openTunnel(bridge.start()).close()
+                assertSlotsFreed(bridge)
+            }
+        }
+    }
+
+    @Test
+    fun siteHangUpFreesTheSlotEvenIfTheBrowserStaysOpen() {
+        FakeUpstream { _, output -> output.close() }.use { upstream ->
+            Socks5ProxyBridge("127.0.0.1", upstream.port, "", "", lingerTimeoutMs = 200).use { bridge ->
+                openTunnel(bridge.start()).use { client ->
+                    assertEquals(-1, client.getInputStream().read())
+                    assertSlotsFreed(bridge)
+                }
+            }
+        }
+    }
+
+    private fun assertSlotsFreed(bridge: Socks5ProxyBridge) {
+        val deadline = System.currentTimeMillis() + 3_000
+        while (bridge.activeConnections != 0 && System.currentTimeMillis() < deadline) Thread.sleep(20)
+        assertEquals(0, bridge.activeConnections)
+    }
+
+    private fun openTunnel(port: Int): Socket {
+        val client = Socket("127.0.0.1", port).apply { soTimeout = 5_000 }
+        val input = DataInputStream(client.getInputStream())
+        val output = client.getOutputStream()
+        output.write(byteArrayOf(5, 1, 0))
+        output.flush()
+        assertArrayEquals(byteArrayOf(5, 0), ByteArray(2).also(input::readFully))
+        val host = "example.com".toByteArray()
+        output.write(byteArrayOf(5, 1, 0, 3, host.size.toByte()) + host + byteArrayOf(1, 0xbb.toByte()))
+        output.flush()
+        assertArrayEquals(byteArrayOf(5, 0, 0, 1, 127, 0, 0, 1, 0, 0), ByteArray(10).also(input::readFully))
+        return client
+    }
+
+    /** Accepts any number of CONNECTs, runs [afterConnect], then leaves the socket open. */
+    private class FakeUpstream(
+        private val afterConnect: (DataInputStream, java.io.OutputStream) -> Unit,
+    ) : AutoCloseable {
+        private val server = ServerSocket(0, 200, InetAddress.getByName("127.0.0.1"))
+        private val accepted = java.util.concurrent.ConcurrentLinkedQueue<Socket>()
+        val port = server.localPort
+
+        init {
+            thread(isDaemon = true) {
+                runCatching {
+                    while (true) {
+                        val socket = server.accept()
+                        accepted += socket
+                        thread(isDaemon = true) {
+                            runCatching {
+                                val input = DataInputStream(socket.getInputStream())
+                                val output = socket.getOutputStream()
+                                input.readUnsignedByte()
+                                ByteArray(input.readUnsignedByte()).also(input::readFully)
+                                output.write(byteArrayOf(5, 0))
+                                output.flush()
+                                ByteArray(4).also(input::readFully)
+                                ByteArray(input.readUnsignedByte()).also(input::readFully)
+                                input.readUnsignedShort()
+                                output.write(byteArrayOf(5, 0, 0, 1, 127, 0, 0, 1, 0, 0))
+                                output.flush()
+                                afterConnect(input, output)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        override fun close() {
+            server.close()
+            accepted.forEach { runCatching { it.close() } }
+        }
+    }
 }

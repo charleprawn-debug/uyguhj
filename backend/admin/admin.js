@@ -45,6 +45,8 @@ async function load() {
       ['👥', 'إجمالي المستخدمين', counts.users], ['✓', 'الاشتراكات النشطة', overview.data.activeSubscriptions], ['◆', 'خطط الاشتراك', state.plans.length], ['₿', 'طلبات الشحن المعلقة', (topups.data || []).length], ['↗', 'جلسات الاتصال', counts.connection_sessions],
     ].map(([icon, label, value]) => `<article class="stat"><div class="icon">${icon}</div><b>${value ?? 0}</b><span>${label}</span></article>`).join('');
     renderUsers(); renderSubscriptionPlans(); renderTopupMethods(methods.data || []); renderTopups(topups.data || []); renderVariables(variables.data || {}); renderAndroidVersion(androidVersion.data || {}); renderDesktopVersion(desktopVersion.data || {}); renderAppDownloads(appDownloads.data || {});
+    // Loaded on their own so the rest of the dashboard works before migration 18 is applied.
+    await Promise.all([loadWithdrawals(), loadWithdrawalMethods()]);
   } catch (error) { if ([401, 403].includes(error.status)) { localStorage.removeItem(tokenKey); location.reload(); return; } toast('تعذر تحميل بيانات اللوحة', true); }
 }
 
@@ -220,6 +222,45 @@ function renderAppDownloads(values) {
 
 function renderTopups(rows) { $('#topups').innerHTML = `<div class="toolbar"><div><h2>طلبات الشحن المعلقة</h2><span class="muted">راجع الطلبات قبل إضافة الرصيد</span></div><button class="btn secondary" id="refreshTopups">تحديث</button></div>${rows.length ? `<div class="table-wrap"><table><thead><tr><th>المستخدم</th><th>الطريقة</th><th>المبلغ</th><th>رقم العملية</th><th>القيمة</th><th>إجراء</th></tr></thead><tbody>${rows.map((row) => `<tr><td>${esc(row.users?.email || row.user_id)}</td><td>${esc(row.method_code)}</td><td>${esc(row.submitted_amount)} ${esc(row.submitted_currency)}</td><td>${esc(row.transaction_reference)}</td><td>${esc(row.expected_usd)} USD</td><td><div class="actions"><button class="btn small topup-approve" data-id="${row.id}">موافقة</button><button class="btn small danger topup-reject" data-id="${row.id}">رفض</button></div></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">لا توجد طلبات شحن معلقة.</div>'}`; $('#refreshTopups').onclick = load; $('#topups').querySelectorAll('.topup-approve').forEach((button) => button.onclick = () => reviewTopup(button.dataset.id, 'approve')); $('#topups').querySelectorAll('.topup-reject').forEach((button) => button.onclick = () => reviewTopup(button.dataset.id, 'reject')); }
 async function reviewTopup(id, decision) { const note = prompt(decision === 'approve' ? 'ملاحظة التحقق (اختيارية):' : 'سبب الرفض:', decision === 'approve' ? 'تم التحقق من العملية' : 'لم يتم التحقق من العملية'); if (note === null) return; await action(async () => { await api(`/top-up-requests/${id}/review`, { method: 'POST', body: JSON.stringify({ decision, note }) }); await load(); toast('تم تحديث طلب الشحن'); }); }
+
+let withdrawalFilter = 'pending';
+const withdrawalStatus = { pending: ['معلق', 'warn'], approved: ['تم التحويل', ''], rejected: ['مرفوض', 'off'] };
+const referralUnavailable = (selector, error) => { $(selector).innerHTML = `<div class="empty">${esc(error.message)}<br>تأكد من تنفيذ ملف قاعدة البيانات 18_referrals.sql.</div>`; };
+
+async function loadWithdrawals() {
+  let rows;
+  try { rows = (await api(`/withdrawals?status=${withdrawalFilter}`)).data || []; } catch (error) { return referralUnavailable('#withdrawals', error); }
+  const options = [['pending', 'المعلقة'], ['approved', 'المحولة'], ['rejected', 'المرفوضة'], ['all', 'الكل']].map(([value, label]) => `<option value="${value}" ${value === withdrawalFilter ? 'selected' : ''}>${label}</option>`).join('');
+  $('#withdrawals').innerHTML = `<div class="toolbar"><div><h2>طلبات السحب</h2><span class="muted">حوّل المبلغ يدويًا أولًا، ثم اضغط «تم التحويل». الرفض يعيد المبلغ لرصيد إحالة المستخدم.</span></div><div class="toolbar-actions"><select id="withdrawalFilter" class="input">${options}</select><button class="btn secondary" id="refreshWithdrawals">تحديث</button></div></div>${rows.length ? `<div class="table-wrap"><table><thead><tr><th>المستخدم</th><th>الطريقة</th><th>المبلغ</th><th>العنوان</th><th>التاريخ</th><th>الحالة</th><th>إجراء</th></tr></thead><tbody>${rows.map((row) => `<tr><td>${esc(row.user?.email || row.user_id)}</td><td>${esc(row.method_name)} ${esc(row.network)}</td><td><b>${money(row.amount)}</b></td><td><span dir="ltr" style="word-break:break-all">${esc(row.address)}</span><br><button class="btn small ghost" data-copy="${esc(row.address)}">نسخ</button></td><td>${date(row.created_at)}</td><td><span class="pill ${withdrawalStatus[row.status]?.[1] ?? ''}">${withdrawalStatus[row.status]?.[0] ?? esc(row.status)}</span>${row.admin_note ? `<br><small class="muted">${esc(row.admin_note)}</small>` : ''}</td><td>${row.status === 'pending' ? `<div class="actions"><button class="btn small" data-review="approve" data-id="${row.id}">تم التحويل</button><button class="btn small danger" data-review="reject" data-id="${row.id}">رفض</button></div>` : '—'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">لا توجد طلبات.</div>'}`;
+  $('#withdrawalFilter').onchange = (event) => { withdrawalFilter = event.target.value; action(loadWithdrawals); };
+  $('#refreshWithdrawals').onclick = () => action(loadWithdrawals);
+  $('#withdrawals').querySelectorAll('[data-copy]').forEach((button) => button.onclick = () => action(async () => { await navigator.clipboard.writeText(button.dataset.copy); toast('تم نسخ العنوان'); }));
+  $('#withdrawals').querySelectorAll('[data-review]').forEach((button) => button.onclick = () => reviewWithdrawal(button.dataset.id, button.dataset.review));
+}
+
+async function reviewWithdrawal(id, decision) {
+  const note = prompt(decision === 'approve' ? 'أكد أنك حوّلت المبلغ. ملاحظة أو رقم العملية (اختياري، يراه المستخدم):' : 'سبب الرفض (يراه المستخدم):', '');
+  if (note === null) return;
+  if (decision === 'reject' && !note.trim()) return toast('اكتب سبب الرفض', true);
+  await action(async () => { await api(`/withdrawals/${id}/review`, { method: 'POST', body: JSON.stringify({ decision, note }) }); toast('تم تحديث طلب السحب'); });
+  await action(loadWithdrawals);
+}
+
+async function loadWithdrawalMethods() {
+  let rows;
+  try { rows = (await api('/withdrawal-methods')).data || []; } catch (error) { return referralUnavailable('#withdrawalMethods', error); }
+  $('#withdrawalMethods').innerHTML = `<div class="toolbar"><div><h2>طرق السحب</h2><span class="muted">الطرق المفعلة تظهر للمستخدم عند طلب سحب رصيد الإحالة (المبالغ بالدولار)</span></div><button class="btn" id="newWithdrawalMethod">إضافة طريقة</button></div>${rows.length ? `<div class="table-wrap"><table><thead><tr><th>الطريقة</th><th>الشبكة</th><th>الحد الأدنى</th><th>الحالة</th><th>إجراءات</th></tr></thead><tbody>${rows.map((row) => `<tr><td><b>${esc(row.name)}</b><br><small class="muted">${esc(row.instructions)}</small></td><td>${esc(row.network || '—')}</td><td>${money(row.min_amount)}</td><td><span class="pill ${row.is_active ? '' : 'off'}">${row.is_active ? 'مفعلة' : 'متوقفة'}</span></td><td><div class="actions"><button class="btn small secondary" data-edit-method="${row.id}">تعديل</button><button class="btn small danger" data-delete-method="${row.id}">حذف</button></div></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">لا توجد طرق سحب. أضف مثلًا شام كاش أو USDT BEP20.</div>'}`;
+  $('#newWithdrawalMethod').onclick = () => editWithdrawalMethod();
+  $('#withdrawalMethods').querySelectorAll('[data-edit-method]').forEach((button) => button.onclick = () => editWithdrawalMethod(rows.find((row) => row.id === button.dataset.editMethod)));
+  $('#withdrawalMethods').querySelectorAll('[data-delete-method]').forEach((button) => button.onclick = () => action(async () => { if (!confirm('حذف طريقة السحب؟ سجل الطلبات السابقة يبقى.')) return; await api(`/withdrawal-methods/${button.dataset.deleteMethod}`, { method: 'DELETE' }); await loadWithdrawalMethods(); toast('تم الحذف'); }));
+}
+
+function editWithdrawalMethod(method = null) {
+  const row = method || {};
+  openModal(method ? 'تعديل طريقة السحب' : 'إضافة طريقة سحب', `<div class="form-grid"><label class="field">الاسم<input name="name" maxlength="80" value="${esc(row.name)}" placeholder="شام كاش / USDT" required></label><label class="field">الشبكة (اختياري)<input name="network" maxlength="30" value="${esc(row.network)}" placeholder="BEP20" dir="ltr"><small class="muted">اكتب BEP20 ليتم التحقق من صيغة العنوان.</small></label><label class="field">الحد الأدنى للسحب (USD)<input name="minAmount" type="number" min="0.01" step="0.01" value="${esc(row.min_amount ?? 5)}" required></label><label class="field">الترتيب<input name="sortOrder" type="number" step="1" value="${esc(row.sort_order ?? 0)}"></label><label class="field full">تعليمات للمستخدم (اختياري)<textarea name="instructions" maxlength="500" placeholder="مثال: أدخل رقم حساب شام كاش">${esc(row.instructions)}</textarea></label><label class="check"><input type="checkbox" name="isActive" ${row.is_active !== false ? 'checked' : ''}> <span>مفعلة</span></label></div>`, async (form) => {
+    await api(method ? `/withdrawal-methods/${method.id}` : '/withdrawal-methods', { method: method ? 'PATCH' : 'POST', body: JSON.stringify({ name: form.get('name'), network: form.get('network'), minAmount: Number(form.get('minAmount')), sortOrder: Number(form.get('sortOrder') || 0), instructions: form.get('instructions'), isActive: form.get('isActive') === 'on' }) });
+  });
+}
 
 $('#loginForm').onsubmit = async (event) => { event.preventDefault(); $('#loginError').textContent = ''; try { const response = await fetch('/api/v1/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: $('#email').value, password: $('#password').value }) }); const payload = await response.json(); if (!response.ok) throw Error(payload.error?.message || 'بيانات الدخول غير صحيحة'); token = payload.data.accessToken; localStorage.setItem(tokenKey, token); showApp(); } catch (error) { $('#loginError').textContent = error.message; } };
 function showApp() { $('#login').classList.add('hidden'); $('#app').classList.remove('hidden'); load(); }
