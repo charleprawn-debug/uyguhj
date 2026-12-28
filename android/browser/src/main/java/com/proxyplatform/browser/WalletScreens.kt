@@ -145,6 +145,7 @@ internal fun WalletScreen(api: BrowserApi, onBack: () -> Unit) {
                     val method = data?.optJSONObject("method")
                     val address = payment?.optString("address")?.takeIf(String::isNotBlank) ?: method?.optString("address").orEmpty()
                     Text(tr("حوّل {0} USDT على شبكة BEP20 إلى العنوان التالي فقط:", payment?.optString("payAmount")?.takeIf(String::isNotBlank) ?: amount), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(tr("حوّل المبلغ كما هو تمامًا مع الكسور، وبدون خصم العمولة منه، ليُضاف تلقائيًا."), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
                     Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(address.ifBlank { tr("العنوان غير مهيأ. تواصل مع الدعم.") }, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)

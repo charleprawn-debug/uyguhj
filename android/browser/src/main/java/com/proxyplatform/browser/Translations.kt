@@ -1490,6 +1490,10 @@ private fun translationsFreeTrials(): Map<String, Translation> = mapOf(
 )
 
 private fun translationsSupport(): Map<String, Translation> = mapOf(
+    "حوّل المبلغ كما هو تمامًا مع الكسور، وبدون خصم العمولة منه، ليُضاف تلقائيًا." to Translation(
+        "Send exactly this amount, decimals included and with fees not deducted from it, so it is added automatically.",
+        "ठीक यही राशि दशमलव सहित भेजें और शुल्क इसमें से न कटे, ताकि यह अपने-आप जुड़ जाए।",
+    ),
     "تعذر تحميل حسابات الدعم." to Translation(
         "Could not load the support accounts.",
         "सहायता खाते लोड नहीं हो सके।",
