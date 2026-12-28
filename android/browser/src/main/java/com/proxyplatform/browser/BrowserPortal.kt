@@ -616,7 +616,7 @@ private fun BrowserPortalApp(
                 onShare = { shareTarget = it; shareEmail = ""; shareError = null },
             )
             PortalPage.ACCOUNT -> AccountScreen(
-                email = api.email, onBack = { page = PortalPage.HOME },
+                api = api, email = api.email, onBack = { page = PortalPage.HOME },
                 onWallet = { page = PortalPage.WALLET },
                 onReferrals = { page = PortalPage.REFERRALS }, onLogout = { logoutConfirmation = true },
             )

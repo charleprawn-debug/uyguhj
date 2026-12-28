@@ -560,6 +560,14 @@ internal class BrowserApi(context: Context) {
 
     fun loadWallet(): JSONObject = request("/me/wallet")
 
+    fun loadSupport(): SupportLinks {
+        val data = request("/me/support").getJSONObject("data")
+        // Only WhatsApp and Telegram links are ever opened.
+        fun link(key: String, prefix: String) =
+            if (data.isNull(key)) null else data.optString(key).takeIf { it.startsWith(prefix) }
+        return SupportLinks(link("whatsapp", "https://wa.me/"), link("telegram", "https://t.me/"))
+    }
+
     fun createWalletTopup(amount: String): JSONObject = request(
         "/me/wallet/top-up/requests", "POST",
         JSONObject().put("methodCode", "usdt_bep20").put("amount", amount.toDouble()),
