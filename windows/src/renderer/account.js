@@ -136,6 +136,10 @@ function openAccount() {
   refreshBilling();
 }
 
+$('account-referrals').addEventListener('click', () => {
+  $('account-view').classList.add('hidden');
+  openReferrals();
+});
 $('btn-account').addEventListener('click', openAccount);
 $('plan-strip').addEventListener('click', openAccount);
 $('account-refresh').addEventListener('click', refreshBilling);

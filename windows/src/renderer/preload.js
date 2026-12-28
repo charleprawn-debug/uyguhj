@@ -17,7 +17,9 @@ contextBridge.exposeInMainWorld('kun', {
   portal: {
     getState: () => invoke('portal:get-state'),
     login: (email, password) => invoke('portal:login', { email, password }),
-    register: (name, email, password) => invoke('portal:register', { name, email, password }),
+    register: (name, email, password, referralCode) => invoke('portal:register', { name, email, password, referralCode }),
+    loadReferrals: () => invoke('portal:referrals'),
+    withdraw: (request) => invoke('portal:withdraw', request),
     logout: () => invoke('portal:logout'),
     syncAll: () => invoke('portal:sync-all'),
     refreshProxies: () => invoke('portal:refresh-proxies'),

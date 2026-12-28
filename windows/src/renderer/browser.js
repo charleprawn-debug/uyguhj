@@ -710,6 +710,49 @@ function finishDrag(commit) {
   else if (state) renderTabs();
 }
 
+const SEARCH_HOMES = {
+  duckduckgo: 'https://duckduckgo.com/',
+  brave: 'https://search.brave.com/',
+  google: 'https://www.google.com/',
+};
+
+/* Start page mirroring the Android client: search, quick links, recent pages. */
+function renderStartPage(tab) {
+  $('newtab-title').textContent = tab.privateMode ? 'تبويب خاص' : 'ماذا تريد أن تفتح؟';
+  $('newtab-subtitle').textContent = tab.privateMode
+    ? 'الكوكيز والتخزين في الذاكرة فقط وتُمسح عند إغلاق النافذة. حماية البروكسي والبصمة كما في الملف.'
+    : 'ابحث على الويب أو انتقل مباشرة إلى موقعك المفضل.';
+  const links = [
+    ['بحث ويب', SEARCH_HOMES[(state.settings || {}).searchEngine] || SEARCH_HOMES.google, '⌕'],
+    ['ويكيبيديا', 'https://ar.wikipedia.org/', 'W'],
+    ['يوتيوب', 'https://www.youtube.com/', '▶'],
+    ['GitHub', 'https://github.com/', '‹›'],
+  ];
+  $('newtab-quick').replaceChildren(...links.map(([label, url, glyph]) => {
+    const link = el('button', 'quick-link');
+    link.type = 'button';
+    link.append(el('span', 'quick-icon', glyph), el('span', '', label));
+    link.addEventListener('click', () => action('navigate', { input: url }));
+    return link;
+  }));
+  // A private tab shows no history from the normal session.
+  const bookmarks = state.bookmarks || [];
+  const recent = bookmarks.length ? bookmarks.slice(0, 8)
+    : (tab.privateMode ? [] : (state.history || []).slice(0, 8));
+  $('newtab-recent-title').textContent = !recent.length ? ''
+    : (bookmarks.length ? 'المحفوظات الأخيرة' : 'تابع من حيث توقفت');
+  $('newtab-bookmarks').replaceChildren(...recent.map((page) => {
+    const card = el('button', 'shortcut');
+    card.type = 'button';
+    card.append(el('strong', '', page.title || hostOf(page.url)));
+    card.append(el('span', 'muted', hostOf(page.url)));
+    card.addEventListener('click', () => action('navigate', { input: page.url }));
+    return card;
+  }));
+  $('newtab-profile-name').textContent = state.profile.name;
+  $('newtab-profile-info').textContent = state.profile.proxyLabel + ' · ' + state.profile.timeZone;
+}
+
 function render(next) {
   state = next;
   document.documentElement.dataset.theme = state.settings.theme || 'system';
@@ -823,20 +866,7 @@ function render(next) {
   $('newtab').classList.toggle('hidden', !showNewTab);
   $('error-page').classList.toggle('hidden', !showError);
   if (showNewTab) {
-    $('newtab-title').textContent = tab.privateMode ? 'تبويب خاص' : 'تبويب جديد';
-    $('newtab-subtitle').textContent = tab.privateMode
-      ? 'الكوكيز والتخزين في الذاكرة فقط وتُمسح عند إغلاق النافذة. حماية البروكسي والبصمة كما في الملف.'
-      : state.profile.name + ' · ' + state.profile.proxyLabel + ' · ' + state.profile.timeZone;
-    const grid = $('newtab-bookmarks');
-    grid.replaceChildren();
-    (state.bookmarks || []).slice(0, 12).forEach((bookmark) => {
-      const card = el('button', 'shortcut');
-      card.type = 'button';
-      card.append(el('strong', '', bookmark.title || hostOf(bookmark.url)));
-      card.append(el('span', 'muted', hostOf(bookmark.url)));
-      card.addEventListener('click', () => action('navigate', { input: bookmark.url }));
-      grid.append(card);
-    });
+    renderStartPage(tab);
   }
   if (showError) {
     $('error-title').textContent = tab.error.title || 'تعذّر فتح الصفحة';

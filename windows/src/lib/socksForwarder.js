@@ -56,6 +56,38 @@ const ATYP_DOMAIN = 0x03;
 const ATYP_IPV6 = 0x04;
 
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15000;
+// Same tunnel lifetimes as the Android bridge (Socks5ProxyBridge.kt).
+const IDLE_TIMEOUT_MS = 300000;
+const LINGER_TIMEOUT_MS = 5000;
+
+// Same wording as Android, so a user sees why a page failed.
+const FAILURE_MESSAGES = {
+  upstream: 'تعذّر الوصول إلى خادم SOCKS5. تحقق من عنوان البروكسي والمنفذ والإنترنت.',
+  authentication: 'يرفض بروكسي SOCKS5 بيانات الدخول أو يتطلب اسم مستخدم وكلمة مرور. راجع إعدادات الملف.',
+  destination: 'اتصل المتصفح بالبروكسي، لكن البروكسي رفض الموقع المطلوب. جرّب موقعًا آخر أو راجع مزود البروكسي.',
+  protocol: 'ردّ البروكسي بصيغة غير متوافقة مع SOCKS5. تحقق من نوع البروكسي المختار.',
+};
+
+function failureKind(code) {
+  if (['SOCKS_UPSTREAM_TIMEOUT', 'SOCKS_UPSTREAM_UNREACHABLE', 'SOCKS_UPSTREAM_CLOSED',
+    'SOCKS_HANDSHAKE_CLOSED', 'ECONNRESET', 'EPIPE'].includes(code)) return 'upstream';
+  if (code === 'SOCKS_UPSTREAM_AUTH_REFUSED' || code === 'SOCKS_UPSTREAM_AUTH_FAILED') return 'authentication';
+  if (code === 'SOCKS_UPSTREAM_CONNECT_REFUSED') return 'destination';
+  return 'protocol';
+}
+
+function hostKey(host) {
+  return String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+}
+
+function destinationHostOf(destination) {
+  const bytes = destination.addressBytes;
+  if (destination.atyp === ATYP_DOMAIN) return hostKey(bytes.subarray(1).toString('latin1'));
+  if (destination.atyp === ATYP_IPV4) return Array.from(bytes).join('.');
+  const groups = [];
+  for (let i = 0; i < 16; i += 2) groups.push(bytes.readUInt16BE(i).toString(16));
+  return hostKey(new URL('http://[' + groups.join(':') + ']/').hostname);
+}
 const MAX_CONNECTIONS = 512;
 const MAX_PENDING_HANDSHAKES = 128;
 // Handshake bytes are tiny (greeting + auth + CONNECT). A peer flooding
@@ -255,25 +287,31 @@ async function openUpstreamTunnel(upstream, destination, timeoutMs, onSocket) {
   socket.setNoDelay(true);
   const reader = new BufferedReader(socket);
   try {
-    socket.write(Buffer.from([SOCKS_VERSION, 0x01, METHOD_USERNAME_PASSWORD]));
+    // Like Android: offer credentials first, but accept a proxy that asks for
+    // none (IP-allowlisted plans). The traffic still goes through the proxy.
+    socket.write(Buffer.from([SOCKS_VERSION, 0x02, METHOD_USERNAME_PASSWORD, METHOD_NO_AUTH]));
     const greeting = await reader.read(2);
-    if (greeting[0] !== SOCKS_VERSION || greeting[1] !== METHOD_USERNAME_PASSWORD) {
+    if (greeting[0] !== SOCKS_VERSION) {
+      throw forwarderError('رد غير صالح من بروكسي SOCKS5 العلوي.', 'SOCKS_UPSTREAM_BAD_REPLY');
+    }
+    if (greeting[1] === METHOD_USERNAME_PASSWORD) {
+      const username = Buffer.from(upstream.username, 'utf8');
+      const password = Buffer.from(upstream.password, 'utf8');
+      socket.write(Buffer.concat([
+        Buffer.from([AUTH_VERSION, username.length]), username,
+        Buffer.from([password.length]), password,
+      ]));
+      const authReply = await reader.read(2);
+      if (authReply[0] !== AUTH_VERSION || authReply[1] !== 0x00) {
+        throw forwarderError(
+          'رفض بروكسي SOCKS5 العلوي بيانات الدخول؛ تحقق من اسم المستخدم وكلمة المرور.',
+          'SOCKS_UPSTREAM_AUTH_FAILED'
+        );
+      }
+    } else if (greeting[1] !== METHOD_NO_AUTH) {
       throw forwarderError(
         'رفض بروكسي SOCKS5 العلوي مصادقة اسم المستخدم وكلمة المرور.',
         'SOCKS_UPSTREAM_AUTH_REFUSED'
-      );
-    }
-    const username = Buffer.from(upstream.username, 'utf8');
-    const password = Buffer.from(upstream.password, 'utf8');
-    socket.write(Buffer.concat([
-      Buffer.from([AUTH_VERSION, username.length]), username,
-      Buffer.from([password.length]), password,
-    ]));
-    const authReply = await reader.read(2);
-    if (authReply[0] !== AUTH_VERSION || authReply[1] !== 0x00) {
-      throw forwarderError(
-        'رفض بروكسي SOCKS5 العلوي بيانات الدخول؛ تحقق من اسم المستخدم وكلمة المرور.',
-        'SOCKS_UPSTREAM_AUTH_FAILED'
       );
     }
     socket.write(Buffer.concat([
@@ -333,6 +371,9 @@ async function startSocksForwarder(options) {
   const connections = new Set(); // { client, upstreamSocket|null }
   let closing = false;
   let pendingHandshakes = 0;
+  const failuresByHost = new Map();
+  const lingerMs = Number(options.lingerTimeoutMs) || LINGER_TIMEOUT_MS;
+  const idleMs = Number(options.idleTimeoutMs) || IDLE_TIMEOUT_MS;
 
   async function handleClient(client) {
     const entry = { client, upstreamSocket: null };
@@ -392,11 +433,16 @@ async function startSocksForwarder(options) {
         tunnel = await openUpstreamTunnel(upstream, destination, upstream.timeoutMs,
           (socket) => { entry.upstreamSocket = socket; });
       } catch (error) {
+        if (!closing) {
+          if (failuresByHost.size >= 500) failuresByHost.clear();
+          failuresByHost.set(destinationHostOf(destination), failureKind(error.code));
+        }
         // Fail closed: report the upstream refusal (or general failure)
         // and close. Never retry directly, never retry unauthenticated.
         if (!client.destroyed) client.end(error.reply || failureReply(error.rep || REP_GENERAL_FAILURE), () => client.destroy());
         return;
       }
+      failuresByHost.delete(destinationHostOf(destination));
       entry.upstreamSocket = tunnel.socket;
       clearTimeout(handshakeTimer);
       if (closing || client.destroyed) {
@@ -416,6 +462,19 @@ async function startSocksForwarder(options) {
       };
       client.on('error', destroyBoth);
       tunnel.socket.on('error', destroyBoth);
+      // Once either side hangs up, drain briefly and free the slot even if
+      // the other side ignores the half-close.
+      let linger = null;
+      const startLinger = () => {
+        if (linger) return;
+        linger = setTimeout(destroyBoth, lingerMs);
+        linger.unref();
+      };
+      for (const socket of [client, tunnel.socket]) {
+        socket.once('end', startLinger);
+        socket.once('close', startLinger);
+        socket.setTimeout(idleMs, destroyBoth); // traffic either way resets it
+      }
       client.pipe(tunnel.socket);
       tunnel.socket.pipe(client);
     } catch (_) {
@@ -464,6 +523,15 @@ async function startSocksForwarder(options) {
   const forwarder = {
     host: '127.0.0.1',
     port: address.port,
+
+    /** Why the last tunnel to this host failed, or null. */
+    failureMessageFor(host) {
+      return FAILURE_MESSAGES[failuresByHost.get(hostKey(host))] || null;
+    },
+
+    clearFailures() {
+      failuresByHost.clear();
+    },
 
     /**
      * Real end-to-end check through this forwarder: SOCKS5 CONNECT (domain

@@ -63,13 +63,19 @@
 <main id="overlay" class="overlay hidden">
   <section id="newtab" class="newtab hidden">
     <div class="brand-mark" aria-hidden="true">p</div>
-    <h1 id="newtab-title">تبويب جديد</h1>
+    <h1 id="newtab-title">ماذا تريد أن تفتح؟</h1>
     <p id="newtab-subtitle" class="muted"></p>
     <div class="newtab-search">
-      <input id="newtab-input" type="text" placeholder="ابحث أو أدخل عنوانًا" autocomplete="off" spellcheck="false">
+      <input id="newtab-input" type="text" placeholder="ابحث أو أدخل عنوان موقع" autocomplete="off" spellcheck="false">
       <button id="newtab-go" type="button" class="primary-btn">اذهب</button>
     </div>
+    <div id="newtab-quick" class="quick-links"></div>
+    <h2 id="newtab-recent-title" class="newtab-section"></h2>
     <div id="newtab-bookmarks" class="shortcut-grid"></div>
+    <div class="newtab-profile">
+      <strong id="newtab-profile-name"></strong>
+      <span id="newtab-profile-info" class="muted"></span>
+    </div>
   </section>
   <section id="error-page" class="error-page hidden">
     <div class="error-icon" aria-hidden="true">!</div>

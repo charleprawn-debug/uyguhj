@@ -808,3 +808,31 @@ button:focus-visible, input:focus-visible, select:focus-visible, .tab:focus-visi
   .tab, .icon-btn, .load-progress > div, .progress > div { transition: none; }
   .load-progress.indeterminate > div { animation: none; }
 }
+
+/* Palette shared with the Android client (BrowserTheme.kt). */
+html { }
+html:root {
+  --surface: #ffffff; --surface-2: #f4f3f8; --text: #1a1824; --muted: #625d71; --line: #e9e7ef;
+  --primary: #6541c5; --primary-text: #ffffff; --primary-soft: #ece5ff; --danger: #b3261e; --ok: #006c5b;
+  --bg: #f4f3f8; --surface-hover: #f4f3f8; --tab-inactive: #e9e7ef; --tab-inactive-hover: #f4f3f8;
+}
+html:root[data-theme="dark"] {
+  --bg: #0c0d14; --surface: #14151f; --surface-2: #222330; --text: #f4f2fc; --muted: #b5b2c7; --line: #30303e;
+  --primary: #c3b5ff; --primary-text: #25134d; --primary-soft: #302646; --danger: #ffb4ab; --ok: #8adccb;
+  --surface-hover: #222330; --tab-inactive: #14151f; --tab-inactive-hover: #222330;
+}
+@media (prefers-color-scheme: dark) {
+  html:root[data-theme="system"] {
+  --bg: #0c0d14; --surface: #14151f; --surface-2: #222330; --text: #f4f2fc; --muted: #b5b2c7; --line: #30303e;
+  --primary: #c3b5ff; --primary-text: #25134d; --primary-soft: #302646; --danger: #ffb4ab; --ok: #8adccb;
+  --surface-hover: #222330; --tab-inactive: #14151f; --tab-inactive-hover: #222330;
+  }
+}
+
+.newtab .brand-mark { background: linear-gradient(135deg, #3b2491, #7b55e0); color: #fff; }
+.quick-links { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; width: 100%; margin-top: 10px; }
+.quick-link { display: flex; flex-direction: column; align-items: center; gap: 8px; background: none; border: 0; border-radius: 16px; padding: 8px; cursor: pointer; }
+.quick-link:hover { background: var(--surface-hover); }
+.quick-icon { width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center; background: var(--surface-2); color: var(--primary); font-size: 22px; font-weight: 700; }
+.newtab-section { font-size: 15px; margin: 8px 0 0; align-self: flex-start; }
+.newtab-profile { display: flex; flex-direction: column; gap: 3px; width: 100%; border-top: 1px solid var(--line); padding-top: 14px; }

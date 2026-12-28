@@ -115,6 +115,13 @@ function applyTablePrefs() {
   updateSortHeaders();
 }
 
+function applyViewMode() {
+  const mode = storageGet('priva.view') === 'table' ? 'table' : 'cards';
+  $('profile-table-wrap').dataset.view = mode;
+  $('view-cards').classList.toggle('active', mode === 'cards');
+  $('view-table').classList.toggle('active', mode === 'table');
+}
+
 function showToast(message) {
   const toast = $('toast');
   toast.textContent = message;
@@ -149,7 +156,7 @@ function formatDate(iso) {
   if (!iso) return '';
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleString('ar', { dateStyle: 'medium', timeStyle: 'short' });
+  return date.toLocaleString(document.documentElement.lang || 'ar', { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 function formatLastOpened(ms) {
@@ -191,6 +198,7 @@ function render(nextState) {
     $('home-view').classList.add('hidden');
     $('editor-view').classList.add('hidden');
     $('account-view').classList.add('hidden');
+    $('referrals-view').classList.add('hidden');
     $('modal-backdrop').classList.add('hidden');
     $('update-view').classList.remove('hidden');
     $('update-message').textContent = state.updateRequired.message ||
@@ -213,6 +221,7 @@ function render(nextState) {
     if (!state.signedIn) selectedIds.clear();
     $('editor-view').classList.add('hidden');
     $('account-view').classList.add('hidden');
+    $('referrals-view').classList.add('hidden');
     $('home-view').classList.add('hidden');
     $('auth-view').classList.remove('hidden');
     const emailValue = state.email || state.lastEmail;
@@ -227,7 +236,8 @@ function render(nextState) {
   }
   $('auth-view').classList.add('hidden');
   const editorOpen = !$('editor-view').classList.contains('hidden');
-  const accountOpen = !$('account-view').classList.contains('hidden');
+  const accountOpen = !$('account-view').classList.contains('hidden') ||
+    !$('referrals-view').classList.contains('hidden');
   $('home-view').classList.toggle('hidden', editorOpen || accountOpen);
   renderHome();
   renderAccount();
@@ -283,6 +293,11 @@ function renderHome() {
   const profiles = state.profiles || [];
   const withState = profiles.filter((p) => p.windowsStateRevision > 0 || p.stateRevision > 0).length;
   const openCount = profiles.filter((p) => profileStatus(p.id) !== 'closed').length;
+  const plan = state.billing && state.billing.overview && state.billing.overview.activePlan;
+  const limit = plan ? Number(plan.profileLimit) || 0 : 0;
+  $('hero-count').textContent = limit ? profiles.length + ' / ' + limit : String(profiles.length);
+  $('hero-meter').classList.toggle('hidden', !limit);
+  if (limit) { $('hero-meter').max = limit; $('hero-meter').value = Math.min(profiles.length, limit); }
   $('stat-profiles').textContent = profiles.length + ' بروفايل';
   $('stat-open').textContent = openCount + ' مفتوح الآن';
   $('stat-state').textContent = withState + ' بنسخة كوكيز محفوظة';
@@ -307,6 +322,7 @@ function renderHome() {
   $('btn-import').disabled = globalBusy || importBusy;
   $('btn-create').disabled = globalBusy || importBusy;
   applyTablePrefs();
+  applyViewMode();
 
   // Drop selection entries for profiles that no longer exist.
   const existingIds = new Set(profiles.map((p) => p.id));
@@ -503,15 +519,18 @@ function profileRow(profile) {
   nameWrap.append(el('div', 'avatar', Array.from(profile.name || '؟')[0] || '؟'));
   const title = el('div', 'profile-title');
   const nameStrong = el('strong', '', profile.name);
+  nameStrong.dataset.noI18n = '';
   nameStrong.title = profile.name;
   title.append(nameStrong);
   const pills = el('div', 'pills');
   if (profile.groupName) pills.append(el('span', 'pill group', profile.groupName));
+  if (profile.groupName) pills.lastChild.dataset.noI18n = '';
   (profile.tags || []).slice(0, 3).forEach((tag) => pills.append(el('span', 'pill', '#' + tag)));
   if ((profile.tags || []).length > 3) pills.append(el('span', 'pill', '+' + (profile.tags.length - 3)));
   if (pills.children.length) title.append(pills);
   if (profile.notes) {
     const notes = el('span', 'cell-sub', profile.notes);
+    notes.dataset.noI18n = '';
     notes.title = profile.notes;
     notes.style.display = 'block';
     notes.style.whiteSpace = 'nowrap';
@@ -1709,6 +1728,7 @@ function setAuthMode(mode) {
   $('tab-login').classList.toggle('active', mode === 'login');
   $('tab-register').classList.toggle('active', mode === 'register');
   $('field-name').classList.toggle('hidden', mode !== 'register');
+  $('field-referral').classList.toggle('hidden', mode !== 'register');
   $('auth-hint').classList.toggle('hidden', mode !== 'register');
   $('auth-submit').textContent = mode === 'register' ? 'إنشاء الحساب' : 'تسجيل الدخول';
   $('auth-password').autocomplete = mode === 'register' ? 'new-password' : 'current-password';
@@ -1734,9 +1754,10 @@ async function submitAuth() {
   setBusy(true);
   try {
     const next = authMode === 'register'
-      ? await window.kun.portal.register(name, email, password)
+      ? await window.kun.portal.register(name, email, password, $('auth-referral').value.trim())
       : await window.kun.portal.login(email, password);
     $('auth-password').value = '';
+    $('auth-referral').value = '';
     render(next);
     showToast('أهلًا بك في privA.');
   } catch (error) {
@@ -1813,7 +1834,7 @@ function wire() {
   $('tab-login').addEventListener('click', () => setAuthMode('login'));
   $('tab-register').addEventListener('click', () => setAuthMode('register'));
   $('auth-submit').addEventListener('click', submitAuth);
-  ['auth-name', 'auth-email', 'auth-password'].forEach((id) => {
+  ['auth-name', 'auth-email', 'auth-password', 'auth-referral'].forEach((id) => {
     $(id).addEventListener('keydown', (event) => {
       if (event.key === 'Enter') submitAuth();
     });
@@ -1832,6 +1853,12 @@ function wire() {
   $('home-theme').addEventListener('change', themeChanged);
 
   $('btn-create').addEventListener('click', () => openEditor(null));
+  ['cards', 'table'].forEach((mode) => {
+    $('view-' + mode).addEventListener('click', () => {
+      storageSet('priva.view', mode);
+      applyViewMode();
+    });
+  });
   $('btn-clear-filters').addEventListener('click', clearFilters);
   document.querySelectorAll('.sort-btn').forEach((button) => {
     button.addEventListener('click', () => {

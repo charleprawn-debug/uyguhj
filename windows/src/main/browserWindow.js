@@ -92,6 +92,17 @@ function hasUrlCredentials(value) {
   return /^[^/\s@]+@[^/\s]+(?:\/.*)?$/.test(text) && !text.includes('://');
 }
 
+/** The SOCKS5 forwarder knows why a tunnel failed; Chromium only says that it did. */
+function proxyFailureMessage(ctx, tab, url) {
+  const forwarder = tab.privateMode ? ctx.privateForwarder : ctx.sessionForwarder;
+  if (!forwarder) return null;
+  try {
+    return forwarder.failureMessageFor(new URL(url).hostname);
+  } catch (_) {
+    return null;
+  }
+}
+
 /**
  * Address-bar input -> a decision, never a silent search/truncation:
  *   { kind: 'blank' }                       empty / about:blank / home
@@ -1064,7 +1075,8 @@ class BrowserManager {
       tab.loading = false;
       tab.error = {
         title: 'تعذّر فتح الصفحة',
-        message: this.loadErrorMessage(errorCode, errorDescription, validatedURL),
+        message: proxyFailureMessage(ctx, tab, validatedURL) ||
+          this.loadErrorMessage(errorCode, errorDescription, validatedURL),
         // Retry must reload the URL that actually failed, not whatever
         // page the tab was on before.
         url: stripUrlCredentials(validatedURL || tab.url || ''),

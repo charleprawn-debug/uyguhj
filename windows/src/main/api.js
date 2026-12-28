@@ -151,18 +151,32 @@ class ApiClient {
     return isObject(json.data) ? json.data : {};
   }
 
-  async register(name, email, password) {
+  async register(name, email, password, referralCode = '') {
+    const invite = str(referralCode, 16).trim().toUpperCase();
     await this.request('/auth/register', {
       method: 'POST',
       body: {
         email: str(email, 320).trim(),
         password: String(password || ''),
         fullName: str(name, 200).trim(),
+        ...(invite ? { referralCode: invite } : {}),
       },
       authenticated: false,
     });
     // The API confirms new accounts at creation; tokens come from /auth/login.
     return this.login(email, password);
+  }
+
+  async loadReferrals() {
+    const json = await this.request('/me/referrals');
+    if (!isObject(json.data)) throw new ApiError(0, 'تعذر تحميل بيانات الإحالات.');
+    return json.data;
+  }
+
+  async requestWithdrawal(methodId, amount, address, clientRequestId) {
+    return this.request('/me/referrals/withdrawals', {
+      method: 'POST', body: { methodId, amount, address, clientRequestId },
+    });
   }
 
   async loadSubscriptionOverview() {

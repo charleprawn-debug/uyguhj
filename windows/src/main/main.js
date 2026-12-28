@@ -449,7 +449,7 @@ function registerIpc() {
     if (!name || !email || password.length < 8) {
       throw new Error('أكمل الاسم والبريد الإلكتروني وكلمة مرور من 8 أحرف على الأقل.');
     }
-    const tokens = await api.register(name, email, password);
+    const tokens = await api.register(name, email, password, str(payload.referralCode, 16));
     if (!tokens.accessToken) throw new Error('أُنشئ الحساب لكن تعذّر تسجيل الدخول تلقائيًا؛ سجّل الدخول الآن.');
     await afterSignIn(email, password, tokens);
     return portalState();
@@ -533,6 +533,21 @@ function registerIpc() {
   billingAction('portal:topup-create', async (payload) => { await billing.createTopup(str(payload.amount, 40)); });
   billingAction('portal:topup-verify', async (payload) => billing.verifyTopup(str(payload.txid, 100)));
   billingAction('portal:topup-cancel', async () => { billing.cancelTopup(); });
+
+  const referralAccess = () => {
+    if (!isSignedIn()) throw new Error('سجّل الدخول أولًا.');
+    if (authExpired) throw new Error(SESSION_EXPIRED_MESSAGE);
+  };
+  handlePortal('portal:referrals', async () => {
+    referralAccess();
+    return api.loadReferrals();
+  });
+  handlePortal('portal:withdraw', async (payload) => {
+    referralAccess();
+    await api.requestWithdrawal(str(payload.methodId, 64), str(payload.amount, 20),
+      str(payload.address, 200).trim(), str(payload.clientRequestId, 64));
+    return true;
+  });
 
   handlePortal('portal:save-profile', async (payload) => {
     // Only new profiles count against the plan; existing ones stay editable.

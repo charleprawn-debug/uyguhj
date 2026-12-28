@@ -264,6 +264,10 @@ async function probeProxy(profile) {
     throw lastError || new Error('geo-failed');
   } catch (error) {
     if (error && /[\u0600-\u06FF]/.test(error.message || '')) throw error;
+    const reason = prepared.forwarder && GEO_SERVICES
+      .map((service) => prepared.forwarder.failureMessageFor(new URL(service.url).hostname))
+      .find(Boolean);
+    if (reason) throw new Error(reason + ' لن يُفتح الملف دون فحص ناجح.');
     throw new Error('تعذّر الاتصال عبر البروكسي أو تحديد موقعه. تحقق من المضيف والمنفذ وبيانات الدخول، ثم حاول مجددًا. لن يُفتح الملف دون فحص ناجح.');
   } finally {
     if (prepared.forwarder) await prepared.forwarder.close().catch(() => {});

@@ -68,6 +68,10 @@
           <button id="auth-reveal" type="button" class="ghost-btn">إظهار</button>
         </span>
       </label>
+      <label id="field-referral" class="field hidden">
+        <span>كود الدعوة (اختياري)</span>
+        <input id="auth-referral" type="text" maxlength="16" dir="ltr" autocomplete="off">
+      </label>
       <p id="auth-hint" class="hint hidden">ثمانية أحرف على الأقل. كلمة المرور نفسها تشتق مفتاح تشفير المزامنة على جهازك ولا تُرسل إلا لتسجيل الدخول.</p>
       <p id="auth-error" class="error hidden" role="alert"></p>
       <button id="auth-submit" type="button" class="primary-btn big">تسجيل الدخول</button>
@@ -78,6 +82,9 @@
           <option value="light">فاتح</option>
           <option value="dark">داكن</option>
         </select>
+      </div>
+      <div class="theme-row"><span>🌐</span>
+        <select class="language-select" aria-label="Language / اللغة / भाषा" data-no-i18n><option value="ar">العربية</option><option value="en">English</option><option value="hi">हिन्दी</option></select>
       </div>
       <p id="auth-secrets-warning" class="warning hidden"></p>
     </div>
@@ -90,10 +97,11 @@
         <div class="brand-mark" aria-hidden="true">p</div>
         <div>
           <h1>privA <span class="brand-sub">· البروفايلات</span></h1>
-          <p id="account-email" class="muted" dir="ltr"></p>
+          <p data-no-i18n id="account-email" class="muted" dir="ltr"></p>
         </div>
       </div>
       <div class="topbar-actions">
+        <select class="language-select" aria-label="Language / اللغة / भाषा" data-no-i18n><option value="ar">العربية</option><option value="en">English</option><option value="hi">हिन्दी</option></select>
         <select id="home-theme" aria-label="المظهر">
           <option value="system">حسب النظام</option>
           <option value="light">فاتح</option>
@@ -109,10 +117,12 @@
     </header>
 
     <div class="sync-banner">
-      <div>
+      <div class="hero-head">
         <strong id="sync-title">مزامنة سحابية كاملة</strong>
         <p id="sync-message" class="muted"></p>
       </div>
+      <strong id="hero-count" class="hero-count" dir="ltr"></strong>
+      <progress id="hero-meter" class="hero-meter hidden"></progress>
       <div class="sync-stats">
         <span class="stat"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2.4"/><path d="M5.5 17c.7-1.8 2-2.6 3.5-2.6S11.8 15.2 12.5 17M15.5 9h3M15.5 13h3"/></svg><span id="stat-profiles"></span></span>
         <span class="stat stat-open"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/></svg><span id="stat-open"></span></span>
@@ -139,6 +149,10 @@
       <button id="btn-clear-filters" type="button" class="ghost-btn small hidden">مسح الفلاتر</button>
       <span id="results-count" class="results-count" aria-live="polite"></span>
       <span class="toolbar-spacer"></span>
+      <div class="density-toggle" role="group" aria-label="طريقة العرض">
+        <button id="view-cards" type="button" class="density-btn">بطاقات</button>
+        <button id="view-table" type="button" class="density-btn">جدول</button>
+      </div>
       <div class="density-toggle" role="group" aria-label="كثافة الجدول">
         <button id="density-comfortable" type="button" class="density-btn" title="صفوف مريحة">مريحة</button>
         <button id="density-compact" type="button" class="density-btn" title="صفوف مدمجة">مدمجة</button>
@@ -224,6 +238,11 @@
       <div class="card"><span class="muted">الحساب</span><strong id="account-owner" class="ltr"></strong></div>
     </div>
 
+    <button id="account-referrals" type="button" class="nav-card">
+      <strong>الإحالات</strong>
+      <span class="muted">كود الدعوة والأرباح وطلبات السحب</span>
+    </button>
+
     <h2 class="section-title">شحن المحفظة · USDT BEP20</h2>
     <div class="card">
       <div id="topup-new">
@@ -254,6 +273,47 @@
     <h2 class="section-title">الباقات</h2>
     <p class="hint">يُخصم السعر من رصيد المحفظة، وتحل الباقة الجديدة محل الحالية.</p>
     <div id="plan-grid" class="plan-grid"></div>
+  </section>
+
+  <!-- Referrals -->
+  <section id="referrals-view" class="editor-view hidden">
+    <header class="topbar">
+      <button id="referrals-back" type="button" class="ghost-btn">رجوع</button>
+      <h1>الإحالات</h1>
+      <button id="referrals-refresh" type="button" class="ghost-btn">تحديث</button>
+    </header>
+    <p id="referrals-error" class="error hidden" role="alert"></p>
+    <p id="referrals-loading" class="muted hidden">جارٍ التحميل…</p>
+    <div id="referrals-content" class="hidden">
+      <div class="hero-block">
+        <span>رصيد الإحالة</span>
+        <strong id="ref-balance" class="hero-count" dir="ltr"></strong>
+        <p><span>المسجلون بكودك:</span> <b id="ref-invited"></b></p>
+        <p><span>إجمالي الأرباح:</span> <b id="ref-earned" dir="ltr"></b></p>
+        <p><span>إجمالي المسحوب:</span> <b id="ref-withdrawn" dir="ltr"></b></p>
+      </div>
+      <h2 class="section-title">كود الدعوة الخاص بك</h2>
+      <div class="card">
+        <div class="address-row"><code id="ref-code" class="ref-code" dir="ltr"></code><button id="ref-copy" type="button" class="ghost-btn small">نسخ</button></div>
+        <p id="ref-rate" class="hint"></p>
+      </div>
+      <h2 class="section-title">سحب الأرباح</h2>
+      <div class="card">
+        <p id="ref-nomethods" class="muted hidden">لا توجد طرق سحب متاحة حاليًا.</p>
+        <div id="ref-form">
+          <label class="field"><span>طريقة السحب</span><select id="ref-method"></select></label>
+          <p id="ref-method-note" class="hint"></p>
+          <label class="field"><span>المبلغ (USD)</span><input id="ref-amount" type="text" inputmode="decimal" maxlength="12" dir="ltr"></label>
+          <label class="field"><span>عنوان الاستلام</span><input id="ref-address" type="text" maxlength="200" dir="ltr"></label>
+          <p id="ref-form-error" class="error hidden" role="alert"></p>
+          <button id="ref-submit" type="button" class="primary-btn">تأكيد طلب السحب</button>
+        </div>
+      </div>
+      <h2 class="section-title">سجل طلبات السحب</h2>
+      <div id="ref-withdrawals" class="history-list"></div>
+      <h2 class="section-title">سجل الأرباح</h2>
+      <div id="ref-earnings" class="history-list"></div>
+    </div>
   </section>
 
   <!-- Editor -->
@@ -445,7 +505,7 @@
           <select id="f-location-mode">
             <option value="auto">تلقائي عبر IP البروكسي</option>
             <option value="custom">موقع مخصص</option>
-            <option value="off">إيقاف</option>
+            <option value="off">إيقاف الموقع</option>
           </select>
         </label>
         <span id="field-coords" class="coords hidden">
@@ -482,7 +542,9 @@
     </div>
   </div>
 </div>
+<script src="i18n.js"></script>
 <script src="portal.js"></script>
 <script src="account.js"></script>
+<script src="referrals.js"></script>
 </body>
 </html>
