@@ -284,6 +284,11 @@ private fun BrowserPortalApp(
     var logoutConfirmation by remember { mutableStateOf(false) }
     var subscriptionOverview by remember { mutableStateOf<SubscriptionOverview?>(null) }
     var subscriptionLoading by remember { mutableStateOf(false) }
+    var access by remember { mutableStateOf(api.cachedAccess()) }
+    var shareTarget by remember { mutableStateOf<BrowserProfile?>(null) }
+    var shareEmail by remember { mutableStateOf("") }
+    var shareError by remember { mutableStateOf<String?>(null) }
+    var sharing by remember { mutableStateOf(false) }
 
     fun replaceProfilesUi(items: List<BrowserProfile>) {
         profiles.clear()
@@ -308,9 +313,14 @@ private fun BrowserPortalApp(
                 withContext(Dispatchers.IO) { BrowserCloudSync.syncAccountProfiles(context, api, store) }
             }
             if (!api.isSignedIn || api.email != owner) return@launch
+            access = api.cachedAccess()
             cloudResult.onSuccess { synced ->
                 replaceProfilesUi(synced)
-                notice = if (synced.any { it.needsCloudDownload }) {
+                notice = if (BrowserCloudSync.lastReceiveFailures > 0) {
+                    tr("تعذّر استلام {0} من الملفات المُشاركة معك الآن؛ ستُعاد المحاولة عند التحديث.", BrowserCloudSync.lastReceiveFailures)
+                } else if (BrowserCloudSync.lastReceived > 0) {
+                    tr("وصلك {0} ملف مُشارك وأصبح ملكك بالكامل.", BrowserCloudSync.lastReceived)
+                } else if (synced.any { it.needsCloudDownload }) {
                     tr("تمت استعادة {0} ملفًا من حسابك. ستُحمَّل الكوكيز تلقائيًا عند فتح أي ملف.", synced.size)
                 } else {
                     null
@@ -349,6 +359,7 @@ private fun BrowserPortalApp(
                 }
                 if (!api.isSignedIn || api.email != owner) return@launch
                 cloudSyncing = false
+                access = api.cachedAccess()
                 result.onSuccess { summary ->
                     replaceProfilesUi(summary.profiles)
                     notice = when {
@@ -387,6 +398,11 @@ private fun BrowserPortalApp(
     }
 
     fun openProfileWithCloudRestore(profile: BrowserProfile) {
+        access = api.cachedAccess()
+        if (access.isLocked()) {
+            page = PortalPage.PACKAGES
+            return
+        }
         val store = profileStore ?: run {
             onOpen(profile)
             return
@@ -498,6 +514,32 @@ private fun BrowserPortalApp(
         }
     }
 
+    fun shareNow(profile: BrowserProfile) {
+        val store = profileStore ?: return
+        if (sharing || cloudSyncing || syncingProfileId != null || uploadingIds.isNotEmpty()) {
+            shareError = tr("انتظر انتهاء المزامنة ثم أعد المحاولة.")
+            return
+        }
+        val owner = api.email
+        val recipient = shareEmail.trim()
+        sharing = true
+        shareError = null
+        onStopEngine {
+            scope.launch {
+                val result = runCatching {
+                    withContext(Dispatchers.IO) { BrowserCloudSync.shareProfile(context, api, store, profile, recipient) }
+                }
+                sharing = false
+                if (!api.isSignedIn || api.email != owner) return@launch
+                result.onSuccess {
+                    replaceProfilesUi(store.load())
+                    shareTarget = null
+                    notice = tr("تم إرسال «{0}» إلى {1}.", profile.name, recipient)
+                }.onFailure { shareError = it.message ?: tr("تعذر إرسال الملف.") }
+            }
+        }
+    }
+
     Surface(Modifier.fillMaxSize().safeDrawingPadding(), color = Canvas) {
         when (page) {
             PortalPage.AUTH -> AuthPortal(
@@ -569,6 +611,9 @@ private fun BrowserPortalApp(
                 onLogout = { logoutConfirmation = true },
                 onReloadProxies = { loadAccountData() },
                 onOpenAccount = { page = PortalPage.ACCOUNT },
+                locked = access.isLocked(),
+                deleteDate = access.deleteDate,
+                onShare = { shareTarget = it; shareEmail = ""; shareError = null },
             )
             PortalPage.ACCOUNT -> AccountScreen(
                 email = api.email, onBack = { page = PortalPage.HOME },
@@ -581,7 +626,8 @@ private fun BrowserPortalApp(
                 api = api,
                 current = subscriptionOverview,
                 onBack = { page = PortalPage.HOME },
-                onPurchased = { subscriptionOverview = it; subscriptionLoading = false },
+                // Reload so suspended profiles unlock right after paying.
+                onPurchased = { subscriptionOverview = it; subscriptionLoading = false; profileStore = null },
             )
             PortalPage.EDIT -> BrowserProfileEditor(
                 initial = editing,
@@ -653,7 +699,7 @@ private fun BrowserPortalApp(
         text = { Text(tr("ملفاتك وكوكيزك وبصماتك المتزامنة محفوظة في حسابك السحابي، ويمكنك استعادتها عند الدخول من أي هاتف.")) },
         confirmButton = {
             TextButton(onClick = {
-                api.signOut(); profileStore = null; profiles.clear(); proxies = emptyList(); subscriptionOverview = null; subscriptionLoading = false
+                api.signOut(); access = AccountAccess(); profileStore = null; profiles.clear(); proxies = emptyList(); subscriptionOverview = null; subscriptionLoading = false
                 error = null; notice = null; page = PortalPage.AUTH; isRegister = false; logoutConfirmation = false
             }) { Text(tr("تسجيل الخروج")) }
         },
@@ -711,6 +757,31 @@ private fun BrowserPortalApp(
                 }
             },
             confirmButton = { TextButton(onClick = { details = null }) { Text(tr("إغلاق")) } },
+        )
+    }
+
+    shareTarget?.let { profile ->
+        AlertDialog(
+            onDismissRequest = { if (!sharing) shareTarget = null },
+            title = { Text(tr("مشاركة الملف «{0}»", profile.name)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(tr("سينتقل الملف بكوكيزه وبصمته وبروكسيه إلى الحساب الآخر، ويُحذف من حسابك. لا يمكنك التراجع."), style = MaterialTheme.typography.bodyMedium)
+                    OutlinedTextField(
+                        value = shareEmail, onValueChange = { shareEmail = it; shareError = null }, enabled = !sharing,
+                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text(tr("البريد الإلكتروني للمستلم")) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), shape = RoundedCornerShape(16.dp),
+                    )
+                    shareError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { shareNow(profile) }, enabled = !sharing && shareEmail.contains('@')) {
+                    Text(if (sharing) tr("جارٍ الإرسال…") else tr("إرسال"))
+                }
+            },
+            dismissButton = { TextButton(onClick = { shareTarget = null }, enabled = !sharing) { Text(tr("إلغاء")) } },
         )
     }
 
@@ -789,6 +860,14 @@ internal fun AuthPortal(
                         trailingIcon = { TextButton(onClick = { revealPassword = !revealPassword }, enabled = !busy) { Text(if (revealPassword) tr("إخفاء") else tr("إظهار")) } },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), shape = RoundedCornerShape(16.dp))
                     if (register) Text(tr("ثمانية أحرف على الأقل. سيتم إنشاء الحساب على الخادم نفسه."), style = MaterialTheme.typography.bodySmall, color = Muted)
+                    if (register) OutlinedTextField(
+                        value = referralCode,
+                        onValueChange = { typed -> onReferralCode(typed.uppercase().filter { it in 'A'..'Z' || it in '0'..'9' }.take(16)) },
+                        enabled = !busy, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text(tr("كود الإحالة (اختياري)")) },
+                        supportingText = { Text(tr("إذا دعاك صديق فأدخل كوده، وإلا اتركه فارغًا.")) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii), shape = RoundedCornerShape(16.dp),
+                    )
                     if (error != null) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     Button(onClick = onSubmit, enabled = !busy, modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(15.dp), colors = ButtonDefaults.buttonColors(containerColor = Primary)) {
                         if (busy) CircularProgressIndicator(Modifier.size(20.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp) else Text(if (register) tr("إنشاء الحساب") else tr("تسجيل الدخول"), fontWeight = FontWeight.Bold)
@@ -838,6 +917,9 @@ private fun BrowserDashboard(
     onLogout: () -> Unit,
     onReloadProxies: () -> Unit,
     onOpenAccount: () -> Unit,
+    locked: Boolean = false,
+    deleteDate: String = "",
+    onShare: (BrowserProfile) -> Unit = {},
 ) {
     var query by remember { mutableStateOf("") }
     var selectedGroup by remember { mutableStateOf("") }
@@ -930,6 +1012,19 @@ private fun BrowserDashboard(
                 }
             }
         }
+        if (locked && profiles.isNotEmpty()) item(key = "suspended") {
+            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.errorContainer) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(tr("انتهت باقتك وملفاتك معلّقة"), color = MaterialTheme.colorScheme.onErrorContainer, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (deleteDate.isNotBlank()) tr("اشحن رصيدك واشترك قبل {0} وإلا ستُحذف ملفاتك نهائيًا.", deleteDate)
+                        else tr("اشحن رصيدك واشترك خلال 30 يومًا وإلا ستُحذف ملفاتك نهائيًا."),
+                        color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodySmall,
+                    )
+                    Button(onClick = onPackages, shape = PortalButtonShape) { Text(tr("عرض الباقات")) }
+                }
+            }
+        }
         item(key = "search") {
             OutlinedTextField(
                 query, { query = it },
@@ -1001,6 +1096,9 @@ private fun BrowserDashboard(
                 onDelete = onDelete,
                 onOpen = onOpen,
                 onSync = onSyncProfile,
+                locked = locked,
+                onShare = onShare,
+                onPackages = onPackages,
             )
         }
     }
@@ -1017,6 +1115,9 @@ private fun ProfileCard(
     onDelete: (BrowserProfile) -> Unit,
     onOpen: (BrowserProfile) -> Unit,
     onSync: (BrowserProfile) -> Unit,
+    locked: Boolean = false,
+    onShare: (BrowserProfile) -> Unit = {},
+    onPackages: () -> Unit = {},
 ) {
     val fp = profile.resolvedFingerprint
     PortalCard {
@@ -1043,23 +1144,34 @@ private fun ProfileCard(
             Text(profile.notes, color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Button(
-            onClick = { onOpen(profile) },
+            onClick = { if (locked) onPackages() else onOpen(profile) },
             enabled = !anyBusy,
             modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
             shape = PortalButtonShape,
         ) {
-            Text(if (profile.needsCloudDownload) tr("استعادة وفتح") else tr("ابدأ التصفح"), fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(
+                when { locked -> tr("معلّق · اشترك للتفعيل"); profile.needsCloudDownload -> tr("استعادة وفتح"); else -> tr("ابدأ التصفح") },
+                fontWeight = FontWeight.Bold, maxLines = 1,
+            )
+        }
+        OutlinedButton(
+            onClick = { onShare(profile) },
+            enabled = !locked && !anyBusy && !otherSyncRunning,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+            shape = PortalButtonShape,
+        ) {
+            Text(tr("مشاركة الملف"), maxLines = 1)
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val action = Modifier.weight(1f).heightIn(min = 44.dp)
             val tight = PaddingValues(horizontal = 4.dp)
             TextButton(onClick = { onDetails(profile) }, modifier = action, contentPadding = tight) { Text(tr("التفاصيل"), maxLines = 1) }
-            TextButton(onClick = { onSync(profile) }, enabled = !anyBusy && !otherSyncRunning, modifier = action, contentPadding = tight) {
+            TextButton(onClick = { onSync(profile) }, enabled = !locked && !anyBusy && !otherSyncRunning, modifier = action, contentPadding = tight) {
                 if (isSyncing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                 else Icon(Icons.Default.Refresh, contentDescription = tr("مزامنة الملف"), modifier = Modifier.size(20.dp))
             }
-            TextButton(onClick = { onEdit(profile) }, enabled = !anyBusy, modifier = action, contentPadding = tight) { Text(tr("تعديل"), maxLines = 1) }
+            TextButton(onClick = { onEdit(profile) }, enabled = !locked && !anyBusy, modifier = action, contentPadding = tight) { Text(tr("تعديل"), maxLines = 1) }
             TextButton(onClick = { onDelete(profile) }, enabled = !anyBusy, modifier = action, contentPadding = tight) { Text(tr("حذف"), color = MaterialTheme.colorScheme.error, maxLines = 1) }
         }
     }

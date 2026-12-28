@@ -14,6 +14,7 @@ import paymentRoutes from './routes/payments';
 import referralRoutes from './routes/referrals';
 import appVersionRoutes from './routes/appVersion';
 import { requireSupportedAndroidBrowserVersion } from './middleware/appVersion';
+import { purgeExpiredProfiles } from './services/profileAccess';
 
 export function createApp() {
   const app = express();
@@ -30,6 +31,8 @@ export function createApp() {
   app.use((req, res, next) => (req.path.startsWith('/api/v1/app/') || req.path === '/api/v1/app' ? publicAppCors(req, res, next) : strictApiCors(req, res, next)));
   app.use('/api/v1/payments/oxapay/webhook', express.raw({ type: 'application/json', limit: '256kb' }));
   app.use('/api/v1/me/browser-profiles/:profileId/state', express.json({ limit: '24mb' }));
+  // Sharing a profile carries its re-encrypted archives in one atomic request.
+  app.use(['/api/v1/me/browser-profiles/:profileId/transfer', '/api/v1/me/browser-profiles/transfer/claim/:transferId'], express.json({ limit: '48mb' }));
   app.use(express.json({ limit: '1mb' }));
   app.use(express.urlencoded({ extended: true, limit: '1mb' }));
   app.use('/admin', express.static('admin'));
@@ -67,6 +70,11 @@ export function createApp() {
   app.use(errors);
   return app;
 }
-export async function startServer() { const app = createApp(); return app.listen(config.port, () => console.log(`Proxy Platform API listening on port ${config.port}`)); }
+export async function startServer() {
+  const app = createApp();
+  void purgeExpiredProfiles();
+  setInterval(() => void purgeExpiredProfiles(), 60 * 60 * 1000).unref();
+  return app.listen(config.port, () => console.log(`Proxy Platform API listening on port ${config.port}`));
+}
 if (require.main === module) startServer().catch((error) => { console.error(error); process.exit(1); });
 export default createApp();

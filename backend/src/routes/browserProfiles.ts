@@ -4,9 +4,12 @@ import net from 'net';
 import { requireAuth } from '../middleware/auth';
 import { supabaseAdmin } from '../utils/supabase';
 import { encryptionService } from '../utils/encryption';
+import { isFeatureMissing, loadProfileAccess } from '../services/profileAccess';
+import profileTransferRoutes from './profileTransfers';
 
 const router = Router();
 router.use(requireAuth);
+router.use(profileTransferRoutes);
 
 const MAX_COMPRESSED_STATE_BYTES = 15 * 1024 * 1024; // 15 MB compressed (~60+ MB uncompressed)
 const MAX_UNCOMPRESSED_STATE_BYTES = 64 * 1024 * 1024;
@@ -252,8 +255,46 @@ function mapProfileRow(row: Record<string, any>) {
   };
 }
 
+/** Incoming shared profiles that still wait for this account to re-encrypt them. */
+async function pendingTransfers(userId: string): Promise<Map<string, Record<string, any>>> {
+  const { data, error } = await supabaseAdmin
+    .from('profile_transfers')
+    .select('id,profile_id,wrapped_key,from_user_id')
+    .eq('to_user_id', userId)
+    .eq('status', 'pending_claim');
+  if (error && !isFeatureMissing(error)) throw new Error('TRANSFERS_UNAVAILABLE');
+  return new Map((data ?? []).map((row) => [String(row.profile_id), row]));
+}
+
+/** Answers the request itself and returns true when the profile must not be used now. */
+async function refuseUnusable(req: any, res: any, profileId: string | null): Promise<boolean> {
+  try {
+    if ((await loadProfileAccess(req.user!.id)).suspended) {
+      res.status(403).json({ error: { code: 'PROFILES_SUSPENDED', message: 'انتهت باقتك وملفاتك معلّقة. اشحن واشترك لاستعادتها قبل حذفها.' } });
+      return true;
+    }
+    if (profileId && (await pendingTransfers(req.user!.id)).has(profileId)) {
+      res.status(409).json({ error: { code: 'PROFILE_PENDING_CLAIM', message: 'هذا ملف مُشارك لم يكتمل استلامه بعد. حدّث متصفح الأندرويد وزامن.' } });
+      return true;
+    }
+    return false;
+  } catch {
+    res.status(503).json({ error: { code: 'PROFILE_ACCESS_UNAVAILABLE', message: 'تعذر التحقق من حالة الباقة الآن. أعد المحاولة.' } });
+    return true;
+  }
+}
+
 /** List all synced browser profiles + deleted tombstones for the signed-in user. */
 router.get('/', async (req, res) => {
+  let access;
+  let incoming: Map<string, Record<string, any>>;
+  try {
+    // Runs first: it may erase profiles whose 30 days are over.
+    access = await loadProfileAccess(req.user!.id);
+    incoming = await pendingTransfers(req.user!.id);
+  } catch {
+    return res.status(503).json({ error: { code: 'BROWSER_PROFILES_UNAVAILABLE', message: 'تعذر تحميل ملفات المتصفح السحابية.' } });
+  }
   const { data, error } = await supabaseAdmin
     .from('browser_profiles')
     .select(
@@ -272,9 +313,22 @@ router.get('/', async (req, res) => {
 
   try {
     const rows = (data ?? []) as Record<string, any>[];
-    const active = rows.filter((row) => !row.deleted_at).map(mapProfileRow);
+    // Only clients that can finish a transfer (?transfers=1) see pending ones.
+    const claims = req.query.transfers === '1';
+    const senderIds = claims ? [...incoming.values()].map((row) => row.from_user_id).filter(Boolean) : [];
+    const senders = senderIds.length ? await supabaseAdmin.from('users').select('id,email').in('id', senderIds) : { data: [] };
+    const senderEmails = new Map((senders.data ?? []).map((row) => [row.id, row.email]));
+    const active = rows
+      .filter((row) => !row.deleted_at && (claims || !incoming.has(String(row.profile_id))))
+      .map((row) => {
+        const pending = incoming.get(String(row.profile_id));
+        const profile = mapProfileRow(row);
+        return pending
+          ? { ...profile, transfer: { id: pending.id, wrappedKey: pending.wrapped_key, from: senderEmails.get(pending.from_user_id) ?? '' } }
+          : profile;
+      });
     const deletedIds = rows.filter((row) => Boolean(row.deleted_at)).map((row) => String(row.profile_id));
-    return res.json({ data: { profiles: active, deletedIds } });
+    return res.json({ data: { profiles: active, deletedIds, access } });
   } catch {
     return res.status(500).json({ error: { code: 'BROWSER_PROFILE_DECRYPT_FAILED', message: 'تعذر فك تشفير بيانات ملفات المتصفح.' } });
   }
@@ -286,6 +340,8 @@ router.put('/:profileId', async (req, res) => {
   if (!PROFILE_ID_REGEX.test(profileId)) {
     return res.status(400).json({ error: { code: 'INVALID_PROFILE_ID', message: 'معرّف الملف غير صالح.' } });
   }
+
+  if (await refuseUnusable(req, res, profileId)) return;
 
   const body = req.body ?? {};
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -526,6 +582,8 @@ router.put('/:profileId/state', async (req, res) => {
     return res.status(400).json({ error: { code: 'INVALID_PROFILE_ID', message: 'معرّف الملف غير صالح.' } });
   }
 
+  if (await refuseUnusable(req, res, profileId)) return;
+
   const body = req.body ?? {};
   // Platform: JSON body field and/or ?platform= query; both present must agree.
   const bodyPlatform = parseStatePlatform(body.platform);
@@ -722,6 +780,7 @@ router.get('/:profileId/state', async (req, res) => {
     return res.status(400).json({ error: { code: 'INVALID_STATE_PLATFORM', message: 'منصة بيانات الحالة غير مدعومة.' } });
   }
   const platform: StatePlatform = queryPlatform ?? 'android';
+  if (await refuseUnusable(req, res, null)) return;
   const knownRevision = Number(req.query.knownRevision ?? 0);
 
   const { data: profileRow, error: profileRowError } = await supabaseAdmin

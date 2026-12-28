@@ -38,8 +38,9 @@ function bindFeatureCards(root) { root.querySelectorAll('input[name="features"]'
 
 async function load() {
   try {
-    const [overview, users, plans, methods, topups, variables, androidVersion, desktopVersion, appDownloads] = await Promise.all([api('/overview'), api('/users'), api('/subscription-plans'), api('/top-up-methods'), api('/top-up-requests?status=pending'), api('/variables'), api('/android-browser-version'), api('/desktop-browser-version'), api('/app-downloads')]);
+    const [overview, users, plans, methods, topups, variables, androidVersion, desktopVersion, appDownloads] = await Promise.all([api('/overview'), api(`/users-summary?page=${usersView.page}&search=${encodeURIComponent(usersView.search)}`), api('/subscription-plans'), api('/top-up-methods'), api('/top-up-requests?status=pending'), api('/variables'), api('/android-browser-version'), api('/desktop-browser-version'), api('/app-downloads')]);
     state = { users: users.data || [], plans: plans.data || [] };
+    usersView.total = users.total; usersView.pageSize = users.pageSize;
     const counts = overview.data.counts || {};
     $('#stats').innerHTML = [
       ['👥', 'إجمالي المستخدمين', counts.users], ['✓', 'الاشتراكات النشطة', overview.data.activeSubscriptions], ['◆', 'خطط الاشتراك', state.plans.length], ['₿', 'طلبات الشحن المعلقة', (topups.data || []).length], ['↗', 'جلسات الاتصال', counts.connection_sessions],
@@ -48,13 +49,6 @@ async function load() {
     // Loaded on their own so the rest of the dashboard works before migration 18 is applied.
     await Promise.all([loadWithdrawals(), loadWithdrawalMethods()]);
   } catch (error) { if ([401, 403].includes(error.status)) { localStorage.removeItem(tokenKey); location.reload(); return; } toast('تعذر تحميل بيانات اللوحة', true); }
-}
-
-function renderUsers() {
-  const rows = state.users;
-  $('#users').innerHTML = `<div class="toolbar"><div><h2>المستخدمون</h2><span class="muted">${rows.length} حساب مسجل</span></div><button class="btn secondary" id="refreshUsers">تحديث البيانات</button></div>${rows.length ? `<div class="table-wrap"><table><thead><tr><th>المستخدم</th><th>الصلاحية</th><th>الحالة</th><th>آخر دخول</th><th>إجراءات</th></tr></thead><tbody>${rows.map((user) => `<tr><td><div class="user-name">${esc(user.full_name || 'بدون اسم')}</div><div class="user-email">${esc(user.email)}</div></td><td><span class="pill ${user.role === 'admin' ? '' : 'off'}">${esc(user.role)}</span></td><td><span class="pill ${user.status === 'active' ? '' : 'warn'}">${esc(user.status)}</span></td><td>${date(user.last_login_at)}</td><td><div class="actions"><button class="btn small secondary" data-action="features" data-id="${user.id}">الميزات</button><button class="btn small secondary" data-action="plan" data-id="${user.id}">تفعيل خطة</button><button class="btn small ghost" data-action="wallet" data-id="${user.id}">الرصيد</button><button class="btn small ${user.status === 'banned' ? 'secondary' : 'danger'}" data-action="status" data-id="${user.id}" data-status="${user.status === 'banned' ? 'active' : 'banned'}">${user.status === 'banned' ? 'إلغاء الحظر' : 'حظر'}</button></div></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">لا يوجد مستخدمون حتى الآن.</div>'}`;
-  $('#refreshUsers').onclick = load;
-  $('#users').querySelectorAll('[data-action]').forEach((button) => button.onclick = () => actionForUser(button.dataset.action, button.dataset.id, button.dataset));
 }
 
 async function actionForUser(actionName, userId, data) {
