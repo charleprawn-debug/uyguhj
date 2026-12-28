@@ -20,12 +20,14 @@ import {
 import { referralAdminRouter } from './referrals';
 import adminUserRoutes from './adminUsers';
 import { freeTrialAdminRouter } from './freeTrials';
+import { supportAdminRouter } from './support';
 
 const router = Router();
 router.use(requireAuth, requireRole('admin'));
 router.use(referralAdminRouter);
 router.use(adminUserRoutes);
 router.use(freeTrialAdminRouter);
+router.use(supportAdminRouter);
 const featureKeys = ['advanced', 'sim', 'vpn', 'mock_location'];
 
 router.get('/overview', async (_req, res) => {

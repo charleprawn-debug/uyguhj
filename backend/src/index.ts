@@ -13,6 +13,7 @@ import adminRoutes from './routes/admin';
 import paymentRoutes from './routes/payments';
 import referralRoutes from './routes/referrals';
 import freeTrialRoutes from './routes/freeTrials';
+import supportRoutes from './routes/support';
 import appVersionRoutes from './routes/appVersion';
 import { requireSupportedAndroidBrowserVersion } from './middleware/appVersion';
 import { purgeExpiredProfiles } from './services/profileAccess';
@@ -53,6 +54,7 @@ export function createApp() {
   app.use('/api/v1/me/browser-profiles', requireSupportedAndroidBrowserVersion, browserProfileRoutes);
   app.use('/api/v1/me/referrals', requireSupportedAndroidBrowserVersion, referralRoutes);
   app.use('/api/v1/me/free-trials', requireSupportedAndroidBrowserVersion, freeTrialRoutes);
+  app.use('/api/v1/me/support', requireSupportedAndroidBrowserVersion, supportRoutes);
   app.use('/api/v1/me', requireSupportedAndroidBrowserVersion, meRoutes);
   app.use('/api/v1/admin', adminRoutes);
   app.use('/api/v1/payments', requireSupportedAndroidBrowserVersion, paymentRoutes);
