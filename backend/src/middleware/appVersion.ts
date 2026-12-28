@@ -29,6 +29,15 @@ export async function requireSupportedAndroidBrowserVersion(
       platformHeader === DESKTOP_BROWSER_PLATFORM
         ? await getDesktopBrowserVersionPolicy()
         : await getAndroidBrowserVersionPolicy();
+    if (platformHeader === ANDROID_BROWSER_PLATFORM && 'appDisabled' in policy && policy.appDisabled) {
+      return res.status(503).json({
+        error: {
+          code: 'APP_DISABLED',
+          message: policy.appDisabledMessage,
+          platform: platformHeader,
+        },
+      });
+    }
     const clientVersionCode = parseVersionCode(req.header('x-app-version-code'));
     if (clientVersionCode === null || clientVersionCode < policy.minVersionCode) {
       return res.status(426).json({

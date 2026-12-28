@@ -5,6 +5,8 @@ export const ANDROID_BROWSER_PLATFORM = 'android-browser';
 export const MIN_VERSION_CODE_SETTING_KEY = 'android_browser_min_version_code';
 export const UPDATE_URL_SETTING_KEY = 'android_browser_update_url';
 export const UPDATE_MESSAGE_SETTING_KEY = 'android_browser_update_message';
+export const APP_DISABLED_SETTING_KEY = 'android_browser_app_disabled';
+export const APP_DISABLED_MESSAGE_SETTING_KEY = 'android_browser_app_disabled_message';
 
 export const DESKTOP_BROWSER_PLATFORM = 'desktop-browser';
 export const DESKTOP_MIN_VERSION_CODE_SETTING_KEY = 'desktop_browser_min_version_code';
@@ -15,12 +17,16 @@ export const DEFAULT_MIN_VERSION_CODE = 1;
 export const MAX_VERSION_CODE = 2147483647;
 export const DEFAULT_UPDATE_MESSAGE =
   'هذه النسخة من المتصفح لم تعد مدعومة. يُرجى تحميل وتثبيت أحدث نسخة للمتابعة.';
+export const DEFAULT_APP_DISABLED_MESSAGE =
+  'التطبيق متوقف مؤقتًا من الإدارة. يرجى المحاولة لاحقًا.';
 
 export interface AndroidBrowserVersionPolicy {
   platform: typeof ANDROID_BROWSER_PLATFORM;
   minVersionCode: number;
   updateUrl: string;
   updateMessage: string;
+  appDisabled: boolean;
+  appDisabledMessage: string;
 }
 
 export interface DesktopBrowserVersionPolicy {
@@ -72,10 +78,12 @@ export async function getAndroidBrowserVersionPolicy(options?: { bypassCache?: b
     return cachedPolicy.value;
   }
 
-  const [rawMinVersion, rawUpdateUrl, rawUpdateMessage, downloads] = await Promise.all([
+  const [rawMinVersion, rawUpdateUrl, rawUpdateMessage, rawAppDisabled, rawAppDisabledMessage, downloads] = await Promise.all([
     getPlatformSetting(MIN_VERSION_CODE_SETTING_KEY),
     getPlatformSetting(UPDATE_URL_SETTING_KEY),
     getPlatformSetting(UPDATE_MESSAGE_SETTING_KEY),
+    getPlatformSetting(APP_DISABLED_SETTING_KEY),
+    getPlatformSetting(APP_DISABLED_MESSAGE_SETTING_KEY),
     getAppDownloadsConfig({ bypassCache: options?.bypassCache }),
   ]);
 
@@ -83,12 +91,18 @@ export async function getAndroidBrowserVersionPolicy(options?: { bypassCache?: b
   const explicitUpdateUrl = typeof rawUpdateUrl === 'string' && isValidUpdateUrl(rawUpdateUrl.trim()) ? rawUpdateUrl.trim() : '';
   const updateUrl = explicitUpdateUrl || downloads.landingPageUrl || '';
   const updateMessage = typeof rawUpdateMessage === 'string' ? rawUpdateMessage.trim().slice(0, 500) : '';
+  const appDisabled = rawAppDisabled === 'true';
+  const appDisabledMessage = typeof rawAppDisabledMessage === 'string' && rawAppDisabledMessage.trim()
+    ? rawAppDisabledMessage.trim().slice(0, 500)
+    : DEFAULT_APP_DISABLED_MESSAGE;
 
   const policy: AndroidBrowserVersionPolicy = {
     platform: ANDROID_BROWSER_PLATFORM,
     minVersionCode,
     updateUrl,
     updateMessage,
+    appDisabled,
+    appDisabledMessage,
   };
 
   cachedPolicy = { value: policy, expiresAt: now + CACHE_TTL_MS };
@@ -96,7 +110,7 @@ export async function getAndroidBrowserVersionPolicy(options?: { bypassCache?: b
 }
 
 export async function saveAndroidBrowserVersionPolicy(
-  input: { minVersionCode: number; updateUrl?: string; updateMessage?: string },
+  input: { minVersionCode: number; updateUrl?: string; updateMessage?: string; appDisabled?: boolean; appDisabledMessage?: string },
   adminId: string,
 ): Promise<AndroidBrowserVersionPolicy> {
   const minVersionCode = parseVersionCode(input.minVersionCode);
@@ -108,12 +122,19 @@ export async function saveAndroidBrowserVersionPolicy(
     throw new Error('رابط التحديث يجب أن يكون رابط HTTPS صالحًا.');
   }
   const updateMessage = typeof input.updateMessage === 'string' ? input.updateMessage.trim().slice(0, 500) : '';
-
-  await Promise.all([
+  const appDisabledMessage = typeof input.appDisabledMessage === 'string' ? input.appDisabledMessage.trim().slice(0, 500) : '';
+  const writes = [
     savePlatformSetting(MIN_VERSION_CODE_SETTING_KEY, String(minVersionCode), false, adminId),
     savePlatformSetting(UPDATE_URL_SETTING_KEY, updateUrl, false, adminId),
     savePlatformSetting(UPDATE_MESSAGE_SETTING_KEY, updateMessage, false, adminId),
-  ]);
+  ];
+  if (input.appDisabled !== undefined) {
+    writes.push(savePlatformSetting(APP_DISABLED_SETTING_KEY, input.appDisabled ? 'true' : 'false', false, adminId));
+  }
+  if (input.appDisabledMessage !== undefined) {
+    writes.push(savePlatformSetting(APP_DISABLED_MESSAGE_SETTING_KEY, appDisabledMessage, false, adminId));
+  }
+  await Promise.all(writes);
 
   invalidateAndroidBrowserVersionCache();
   return getAndroidBrowserVersionPolicy({ bypassCache: true });

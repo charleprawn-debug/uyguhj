@@ -35,6 +35,9 @@ router.get('/android-browser/version', async (req, res) => {
         updateUrl: policy.updateUrl,
         message: policy.updateMessage || DEFAULT_UPDATE_MESSAGE,
         updateRequired,
+        appDisabled: policy.appDisabled,
+        maintenanceEnabled: policy.appDisabled,
+        maintenanceMessage: policy.appDisabledMessage,
       },
     });
   } catch {

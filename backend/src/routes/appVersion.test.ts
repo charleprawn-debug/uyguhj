@@ -186,6 +186,43 @@ describe('Android browser versionCode enforcement & landing downloads', () => {
     expect(adminRead.body.data.minVersionCode).toBe(8);
   });
 
+  it('blocks Android API access while disabled, keeps admin available, and re-enables cleanly', async () => {
+    const enable = await request(app)
+      .put('/api/v1/admin/android-browser-version')
+      .set('Authorization', 'Bearer admin-token')
+      .send({ minVersionCode: 1, appDisabled: true, appDisabledMessage: 'صيانة مجدولة لمدة قصيرة.' });
+    expect(enable.status).toBe(200);
+    expect(enable.body.data).toMatchObject({ appDisabled: true, appDisabledMessage: 'صيانة مجدولة لمدة قصيرة.' });
+
+    const policy = await request(app).get('/api/v1/app/android-browser/version?versionCode=1');
+    expect(policy.status).toBe(200);
+    expect(policy.body.data).toMatchObject({ appDisabled: true, maintenanceEnabled: true, maintenanceMessage: 'صيانة مجدولة لمدة قصيرة.' });
+
+    const blocked = await request(app)
+      .get('/api/v1/products')
+      .set('X-Client-Platform', 'android-browser')
+      .set('X-App-Version-Code', '1');
+    expect(blocked.status).toBe(503);
+    expect(blocked.body.error).toMatchObject({ code: 'APP_DISABLED', message: 'صيانة مجدولة لمدة قصيرة.' });
+
+    const adminRead = await request(app)
+      .get('/api/v1/admin/android-browser-version')
+      .set('Authorization', 'Bearer admin-token');
+    expect(adminRead.status).toBe(200);
+    expect(adminRead.body.data.appDisabled).toBe(true);
+
+    const disable = await request(app)
+      .put('/api/v1/admin/android-browser-version')
+      .set('Authorization', 'Bearer admin-token')
+      .send({ minVersionCode: 1, appDisabled: false, appDisabledMessage: '' });
+    expect(disable.status).toBe(200);
+    const allowed = await request(app)
+      .get('/api/v1/products')
+      .set('X-Client-Platform', 'android-browser')
+      .set('X-App-Version-Code', '1');
+    expect(allowed.status).toBe(200);
+  });
+
   it('manages landing page URL, per-platform download toggles, cross-origin access, and updateUrl fallback', async () => {
     // Reject enabling a platform without a downloadUrl
     const missingUrl = await request(app)

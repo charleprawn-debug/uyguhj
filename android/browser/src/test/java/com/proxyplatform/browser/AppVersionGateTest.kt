@@ -84,4 +84,28 @@ class AppVersionGateTest {
         assertEquals("", info.updateUrl)
         assertEquals("يرجى التحديث", info.message)
     }
+
+    @Test
+    fun parsePolicyResponseBlocksWithMaintenanceReason() {
+        val json = JSONObject(
+            """
+            {"data":{"minVersionCode":1,"appDisabled":true,"maintenanceMessage":"صيانة مجدولة","updateRequired":false}}
+            """.trimIndent(),
+        )
+        val info = AppVersionPolicy.parsePolicyResponse(json, currentVersionCode = 6)
+        assertNotNull(info)
+        assertTrue(info!!.appDisabled)
+        assertEquals("صيانة مجدولة", info.message)
+        assertEquals(7, info.minVersionCode)
+    }
+
+    @Test
+    fun parseError503RecognizesOnlyAppDisabled() {
+        val json = JSONObject("""{"error":{"code":"APP_DISABLED","message":"متوقف مؤقتًا"}}""")
+        val info = AppVersionPolicy.parseError503(json, currentVersionCode = 6)
+        assertNotNull(info)
+        assertTrue(info!!.appDisabled)
+        assertEquals("متوقف مؤقتًا", info.message)
+        assertNull(AppVersionPolicy.parseError503(JSONObject("""{"error":{"code":"OTHER"}}"""), 6))
+    }
 }

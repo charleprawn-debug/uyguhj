@@ -754,6 +754,13 @@ internal class BrowserApi(context: Context) {
                 update.message.ifBlank { tr("هذه النسخة من المتصفح لم تعد مدعومة. يُرجى تحميل وتثبيت أحدث نسخة للمتابعة.") },
             )
         }
+        if (result.first == 503 && result.third.optJSONObject("error")?.optString("code") == "APP_DISABLED") {
+            val disabled = AppVersionGate.recordAppDisabled(appContext, result.third)
+            throw ApiHttpException(
+                503,
+                disabled.message.ifBlank { tr("التطبيق متوقف مؤقتًا من الإدارة. يرجى المحاولة لاحقًا.") },
+            )
+        }
         if (result.first == 401 && authenticated && allowRefresh && refreshSession()) {
             return request(path, method, body, authenticated = true, allowRefresh = false, quick = quick, compress = compress, headers = headers)
         }

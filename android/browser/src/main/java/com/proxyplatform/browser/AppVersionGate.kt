@@ -49,6 +49,7 @@ internal data class ForceUpdateInfo(
     val currentVersionCode: Int,
     val updateUrl: String = "",
     val message: String = "",
+    val appDisabled: Boolean = false,
 )
 
 /** Pure JVM-testable version-policy parser and validator. */
@@ -73,14 +74,16 @@ internal object AppVersionPolicy {
         val data = json.optJSONObject("data") ?: return null
         val minCode = data.optInt("minVersionCode", 1)
         val flagged = data.optBoolean("updateRequired", false)
-        if (!flagged && isVersionSupported(currentVersionCode, minCode)) return null
+        val appDisabled = data.optBoolean("appDisabled", data.optBoolean("maintenanceEnabled", false))
+        if (!appDisabled && !flagged && isVersionSupported(currentVersionCode, minCode)) return null
         val effectiveMin = if (minCode > currentVersionCode) minCode else currentVersionCode + 1
         val rawUrl = data.optString("updateUrl").trim()
         return ForceUpdateInfo(
             minVersionCode = effectiveMin,
             currentVersionCode = currentVersionCode,
             updateUrl = if (isSafeUpdateUrl(rawUrl)) rawUrl else "",
-            message = data.optString("message").trim(),
+            message = if (appDisabled) data.optString("maintenanceMessage").trim().ifBlank { data.optString("message").trim() } else data.optString("message").trim(),
+            appDisabled = appDisabled,
         )
     }
 
@@ -98,6 +101,17 @@ internal object AppVersionPolicy {
             message = error.optString("message").trim(),
         )
     }
+
+    fun parseError503(json: JSONObject, currentVersionCode: Int): ForceUpdateInfo? {
+        val error = json.optJSONObject("error") ?: return null
+        if (error.optString("code") != "APP_DISABLED") return null
+        return ForceUpdateInfo(
+            minVersionCode = currentVersionCode + 1,
+            currentVersionCode = currentVersionCode,
+            message = error.optString("message").trim(),
+            appDisabled = true,
+        )
+    }
 }
 
 /**
@@ -111,6 +125,7 @@ internal object AppVersionGate {
     private const val KEY_MIN_VERSION = "required_min_version_code"
     private const val KEY_UPDATE_URL = "required_update_url"
     private const val KEY_UPDATE_MESSAGE = "required_update_message"
+    private const val KEY_APP_DISABLED = "app_disabled"
 
     var requiredUpdate by mutableStateOf<ForceUpdateInfo?>(null)
         private set
@@ -136,6 +151,7 @@ internal object AppVersionGate {
             currentVersionCode = BuildConfig.VERSION_CODE,
             updateUrl = prefs.getString(KEY_UPDATE_URL, "").orEmpty(),
             message = prefs.getString(KEY_UPDATE_MESSAGE, "").orEmpty(),
+            appDisabled = prefs.getBoolean(KEY_APP_DISABLED, false),
         )
         requiredUpdate = info
         return info
@@ -147,6 +163,7 @@ internal object AppVersionGate {
             .putInt(KEY_MIN_VERSION, info.minVersionCode)
             .putString(KEY_UPDATE_URL, info.updateUrl)
             .putString(KEY_UPDATE_MESSAGE, info.message)
+            .putBoolean(KEY_APP_DISABLED, info.appDisabled)
             .apply()
         requiredUpdate = info
     }
@@ -168,6 +185,13 @@ internal object AppVersionGate {
         return parsed
     }
 
+    fun recordAppDisabled(context: Context, errorJson: JSONObject): ForceUpdateInfo {
+        val parsed = AppVersionPolicy.parseError503(errorJson, BuildConfig.VERSION_CODE)
+            ?: ForceUpdateInfo(BuildConfig.VERSION_CODE + 1, BuildConfig.VERSION_CODE, message = errorJson.optJSONObject("error")?.optString("message").orEmpty(), appDisabled = true)
+        persistBlock(context, parsed)
+        return parsed
+    }
+
     fun checkNow(context: Context): ForceUpdateInfo? {
         val url = BuildConfig.API_BASE_URL.trimEnd('/') +
             "/app/android-browser/version?versionCode=${BuildConfig.VERSION_CODE}"
@@ -185,6 +209,7 @@ internal object AppVersionGate {
                 val json = if (raw.isBlank()) JSONObject() else runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
                 when {
                     response.code == 426 -> recordServerRejection(context, json)
+                    response.code == 503 -> recordAppDisabled(context, json)
                     response.isSuccessful -> {
                         val blocked = AppVersionPolicy.parsePolicyResponse(json, BuildConfig.VERSION_CODE)
                         if (blocked != null) {
@@ -251,7 +276,7 @@ internal fun ForceUpdateScreen(
                     }
                 }
                 Text(
-                    text = tr("يلزم تحديث المتصفح"),
+                    text = if (info.appDisabled) tr("التطبيق متوقف مؤقتًا") else tr("يلزم تحديث المتصفح"),
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     color = ink,
@@ -286,7 +311,7 @@ internal fun ForceUpdateScreen(
                     }
                 }
                 Spacer(Modifier.height(4.dp))
-                if (AppVersionPolicy.isSafeUpdateUrl(info.updateUrl)) {
+                if (!info.appDisabled && AppVersionPolicy.isSafeUpdateUrl(info.updateUrl)) {
                     Button(
                         onClick = {
                             runCatching {

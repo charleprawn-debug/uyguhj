@@ -278,8 +278,15 @@ router.put('/android-browser-version', async (req, res) => {
   if (updateMessage.length > 500) {
     return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'رسالة التحديث طويلة جدًا (الحد الأقصى 500 حرف).' } });
   }
+  if (body.appDisabled !== undefined && typeof body.appDisabled !== 'boolean') {
+    return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'حالة إيقاف التطبيق يجب أن تكون true أو false.' } });
+  }
+  const appDisabledMessage = typeof body.appDisabledMessage === 'string' ? body.appDisabledMessage.trim() : '';
+  if (appDisabledMessage.length > 500) {
+    return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'سبب إيقاف التطبيق طويل جدًا (الحد الأقصى 500 حرف).' } });
+  }
   try {
-    const saved = await saveAndroidBrowserVersionPolicy({ minVersionCode, updateUrl, updateMessage }, req.user!.id);
+    const saved = await saveAndroidBrowserVersionPolicy({ minVersionCode, updateUrl, updateMessage, appDisabled: body.appDisabled === undefined ? undefined : body.appDisabled, appDisabledMessage: body.appDisabledMessage === undefined ? undefined : appDisabledMessage }, req.user!.id);
     return res.json({ data: saved });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'تعذر حفظ إعدادات إصدار المتصفح.';

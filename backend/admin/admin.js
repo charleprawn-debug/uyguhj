@@ -92,16 +92,19 @@ function renderVariables(values) {
 
 function renderAndroidVersion(values) {
   const minCode = Number(values.minVersionCode || 1);
-  $('#androidVersion').innerHTML = `<div class="toolbar"><div><h2>إصدار متصفح الأندرويد المقبول</h2><span class="muted">تحكّم بالحد الأدنى لرقم الإصدار (versionCode) لتعطيل النسخ القديمة فورًا</span></div><span class="pill">الحد الحالي: versionCode ${esc(minCode)}</span></div>
+  const appDisabled = values.appDisabled === true;
+  $('#androidVersion').innerHTML = `<div class="toolbar"><div><h2>إصدار متصفح الأندرويد المقبول</h2><span class="muted">تحكّم بالحد الأدنى لرقم الإصدار أو أوقف التطبيق بالكامل من الخادم</span></div><span class="pill ${appDisabled ? 'warn' : ''}">${appDisabled ? 'التطبيق متوقف' : `الحد الحالي: versionCode ${esc(minCode)}`}</span></div>
     <form id="androidVersionForm" class="form-grid">
       <label class="field">الحد الأدنى لرقم الإصدار (versionCode)<input class="input" name="minVersionCode" type="number" min="1" max="2147483647" step="1" value="${esc(minCode)}" dir="ltr" required><small class="muted">أي نسخة APK تحمل versionCode أصغر من هذا الرقم ستتوقف عن العمل فورًا ولن يقبلها الخادم.</small></label>
       <label class="field">رابط تحميل النسخة الحديثة (اختياري)<input class="input" name="updateUrl" type="url" value="${esc(values.updateUrl || '')}" placeholder="https://..." spellcheck="false" dir="ltr"><small class="muted">يظهر كزر تحميل مباشر للمستخدم على شاشة التحديث الإجباري (HTTPS فقط).</small></label>
       <label class="field full">رسالة التحديث الإجباري للمستخدم (اختياري)<textarea name="updateMessage" maxlength="500" placeholder="اتركها فارغة لاستخدام الرسالة الافتراضية">${esc(values.updateMessage || '')}</textarea></label>
-      <div class="field full"><div class="section-note">عند رفع رقم الإصدار المقبول، يتم حظر جميع النسخ الأقدم تلقائيًا على مستوى التطبيق والخادم (HTTP 426) فورًا دون الحاجة لإعادة تشغيل الخادم.</div><button class="btn" type="submit">حفظ إعدادات الإصدار</button></div>
+      <div class="field full" style="border:1px solid ${appDisabled ? '#d97706' : 'var(--line)'};padding:16px;border-radius:12px"><label class="check"><input type="checkbox" name="appDisabled" ${appDisabled ? 'checked' : ''}> <b>إيقاف تطبيق الأندرويد بالكامل</b></label><small class="muted">عند التفعيل لن يستطيع أي مستخدم فتح التطبيق أو تسجيل الدخول أو الوصول إلى API. لوحة الأدمن تبقى متاحة لإلغاء الإيقاف.</small><label class="field" style="margin-top:12px">سبب الإيقاف<textarea name="appDisabledMessage" maxlength="500" placeholder="مثال: صيانة مجدولة، سيعود التطبيق قريبًا">${esc(values.appDisabledMessage || '')}</textarea></label></div>
+      <div class="field full"><div class="section-note">رفع رقم الإصدار يحظر النسخ الأقدم عبر HTTP 426. إيقاف التطبيق يحظر كل طلبات Android عبر HTTP 503 مع شاشة غير قابلة للتجاوز، ويُفضّل كتابة سبب واضح للمستخدم.</div><button class="btn" type="submit">حفظ إعدادات الإصدار والإيقاف</button></div>
     </form>`;
   $('#androidVersionForm').onsubmit = (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    if (form.get('appDisabled') === 'on' && !confirm('سيتم إيقاف التطبيق عن جميع مستخدمي أندرويد فورًا. هل تريد المتابعة؟')) return;
     action(async () => {
       await api('/android-browser-version', {
         method: 'PUT',
@@ -109,9 +112,11 @@ function renderAndroidVersion(values) {
           minVersionCode: Number(form.get('minVersionCode')),
           updateUrl: String(form.get('updateUrl') || '').trim(),
           updateMessage: String(form.get('updateMessage') || '').trim(),
+          appDisabled: form.get('appDisabled') === 'on',
+          appDisabledMessage: String(form.get('appDisabledMessage') || '').trim(),
         }),
       });
-      toast('تم تحديث رقم الإصدار المقبول بنجاح');
+      toast(form.get('appDisabled') === 'on' ? 'تم إيقاف التطبيق بالكامل' : 'تم حفظ إعدادات التطبيق بنجاح');
       await load();
     });
   };
