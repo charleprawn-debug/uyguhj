@@ -57,6 +57,19 @@ internal fun SubscriptionPackagesScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var selectedPlan by remember { mutableStateOf<SubscriptionPackage?>(null) }
 
+    fun activate(offer: FreeTrialOffer) {
+        busy = true; error = null; message = null
+        scope.launch {
+            val claim = runCatching { withContext(Dispatchers.IO) { api.claimFreeTrial(offer.id) } }
+            // Reload either way: a refused offer must disappear too.
+            runCatching { withContext(Dispatchers.IO) { api.loadSubscriptionOverview() } }
+                .onSuccess { overview = it; onPurchased(it) }
+            busy = false
+            claim.onSuccess { message = tr("تم تفعيل «{0}» مجانًا.", offer.name) }
+                .onFailure { error = it.message ?: tr("تعذر تفعيل العرض. حاول مجددًا.") }
+        }
+    }
+
     fun refresh() {
         loading = true
         scope.launch {
@@ -97,13 +110,16 @@ internal fun SubscriptionPackagesScreen(
                 Spacer(Modifier.height(12.dp))
                 Text(tr("جارٍ تحميل الباقات…"), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-        } else if (overview?.plans.isNullOrEmpty()) {
+        } else if (overview?.plans.isNullOrEmpty() && overview?.freeTrials.isNullOrEmpty()) {
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 Text(tr("لا توجد باقات متاحة حاليًا"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(tr("عد لاحقًا أو تواصل مع الدعم."), Modifier.padding(top = 6.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 20.dp)) {
+                items(overview!!.freeTrials, key = { "free-" + it.id }) { offer ->
+                    FreeTrialCard(offer = offer, busy = busy, onActivate = { activate(offer) })
+                }
                 items(overview!!.plans, key = { it.id }) { plan ->
                     PackageCard(
                         plan = plan,
@@ -151,6 +167,33 @@ internal fun SubscriptionPackagesScreen(
             },
             dismissButton = { TextButton(onClick = { if (!busy) selectedPlan = null }, enabled = !busy) { Text(tr("إلغاء")) } },
         )
+    }
+}
+
+@Composable
+private fun FreeTrialCard(offer: FreeTrialOffer, busy: Boolean, onActivate: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = PortalCardShape,
+        border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(17.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(offer.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+            if (offer.description.isNotBlank()) Text(offer.description, style = MaterialTheme.typography.bodySmall)
+            Text(tr("مجانًا"), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.primary)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FeaturePill(tr("{0} ملف نشط", offer.profileLimit))
+                FeaturePill(
+                    if (offer.durationHours % 24 == 0) durationLabel(offer.durationHours / 24)
+                    else tr("{0} ساعة", offer.durationHours),
+                )
+            }
+            Text(tr("مرة واحدة لكل هاتف. بعد انتهائها تتعلّق ملفاتك حتى تشترك."), style = MaterialTheme.typography.bodySmall)
+            Button(onClick = onActivate, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = PortalButtonShape) {
+                Text(tr("تفعيل مجاني"), fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }
 

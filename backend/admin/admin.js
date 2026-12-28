@@ -47,7 +47,7 @@ async function load() {
     ].map(([icon, label, value]) => `<article class="stat"><div class="icon">${icon}</div><b>${value ?? 0}</b><span>${label}</span></article>`).join('');
     renderUsers(); renderSubscriptionPlans(); renderTopupMethods(methods.data || []); renderTopups(topups.data || []); renderVariables(variables.data || {}); renderAndroidVersion(androidVersion.data || {}); renderDesktopVersion(desktopVersion.data || {}); renderAppDownloads(appDownloads.data || {});
     // Loaded on their own so the rest of the dashboard works before migration 18 is applied.
-    await Promise.all([loadWithdrawals(), loadWithdrawalMethods()]);
+    await Promise.all([loadWithdrawals(), loadWithdrawalMethods(), loadTrials()]);
   } catch (error) { if ([401, 403].includes(error.status)) { localStorage.removeItem(tokenKey); location.reload(); return; } toast('تعذر تحميل بيانات اللوحة', true); }
 }
 

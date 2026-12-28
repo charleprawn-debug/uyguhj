@@ -1462,4 +1462,31 @@ private fun translationsSharing(): Map<String, Translation> = mapOf(
     ),
 )
 
-internal val TRANSLATIONS: Map<String, Translation> by lazy { translations0() + translations1() + translations2() + translationsReferrals() + translationsSharing() }
+private fun translationsFreeTrials(): Map<String, Translation> = mapOf(
+    "تم تفعيل «{0}» مجانًا." to Translation(
+        "“{0}” was activated for free.",
+        "“{0}” मुफ़्त में सक्रिय हो गया।",
+    ),
+    "تعذر تفعيل العرض. حاول مجددًا." to Translation(
+        "Could not activate the offer. Try again.",
+        "ऑफ़र सक्रिय नहीं हो सका। फिर कोशिश करें।",
+    ),
+    "مجانًا" to Translation(
+        "Free",
+        "मुफ़्त",
+    ),
+    "{0} ساعة" to Translation(
+        "{0} hours",
+        "{0} घंटे",
+    ),
+    "مرة واحدة لكل هاتف. بعد انتهائها تتعلّق ملفاتك حتى تشترك." to Translation(
+        "Once per phone. When it ends, your profiles are suspended until you subscribe.",
+        "हर फ़ोन पर एक बार। समाप्त होने पर सदस्यता लेने तक प्रोफ़ाइलें निलंबित रहेंगी।",
+    ),
+    "تفعيل مجاني" to Translation(
+        "Activate for free",
+        "मुफ़्त सक्रिय करें",
+    ),
+)
+
+internal val TRANSLATIONS: Map<String, Translation> by lazy { translations0() + translations1() + translations2() + translationsReferrals() + translationsSharing() + translationsFreeTrials() }
