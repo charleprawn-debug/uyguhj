@@ -737,6 +737,10 @@ class BrowserManager {
       ctx.metricsTimer = null;
       ctx.metricsKey = key;
       for (const tab of ctx.tabs.values()) {
+        // A tab still being prepared has no debugger yet; its protection
+        // setup applies the metrics itself, so this is not a failure.
+        const dbg = tab.view.webContents.debugger;
+        if (dbg && !dbg.isAttached()) continue;
         const tabBounds = this.tabBounds(ctx, tab);
         sessionPolicy.applyDeviceMetrics(
           tab.view.webContents, ctx.env, tab.desktopMode, undefined,
@@ -823,6 +827,8 @@ class BrowserManager {
         androidUserAgent: androidUserAgent(),
         viewport: { width: bounds.width, height: bounds.height },
       });
+      // The window may have been resized while this tab was being prepared.
+      ctx.metricsKey = null;
     } catch (error) {
       ctx.tabs.delete(tab.id);
       ctx.tabOrder = ctx.tabOrder.filter((id) => id !== tab.id);
@@ -996,7 +1002,10 @@ class BrowserManager {
       }
       // Site HTTP auth: let Chromium show its native prompt.
     });
-    wc.on('certificate-error', (event, url, error) => {
+    wc.on('certificate-error', (event, url, error, certificate, callback, isMainFrame) => {
+      // A bad certificate on an embedded request is blocked by Chromium's
+      // default; it must not replace the whole page with an error screen.
+      if (isMainFrame === false) return;
       event.preventDefault();
       tab.loading = false;
       tab.error = {

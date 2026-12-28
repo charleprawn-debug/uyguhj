@@ -49,6 +49,8 @@ const PERMISSION_LABELS = {
 // without an explicit prompt each time.
 const ALWAYS_PROMPT = new Set(['media', 'display-capture', 'fileSystem', 'hid', 'serial', 'usb', 'bluetooth']);
 const ALWAYS_DENY = new Set(['openExternal', 'idleDetection', 'window-management', 'keyboardLock']);
+// Harmless permissions that stock Chrome grants without asking. A saved refusal still wins.
+const AUTO_ALLOW = new Set(['screen-wake-lock', 'wakeLock', 'fullscreen', 'clipboard-sanitized-write']);
 
 const configuredSessions = new WeakMap();
 const injectionScripts = new WeakMap(); // webContents -> CDP script identifier
@@ -368,6 +370,7 @@ async function configureSession(options) {
       const origin = originOf(requestingOrigin) || requestingOrigin || '';
       const remembered = state.permissions[origin] && state.permissions[origin][permission];
       if (remembered !== undefined) return Boolean(remembered);
+      if (AUTO_ALLOW.has(permission)) return true;
       // Notification.permission and friends read as "default" until granted.
       return false;
     });
@@ -384,6 +387,7 @@ async function configureSession(options) {
         // in settings to be asked again. A remembered ALLOW for those
         // still prompts every time.
         if (remembered === false) return finish(false);
+        if (AUTO_ALLOW.has(permission)) return finish(true);
         if (remembered !== undefined && !ALWAYS_PROMPT.has(permission)) return finish(remembered);
         const label = PERMISSION_LABELS[permission] || permission;
         const host = hostOf(details && details.requestingUrl) || origin || 'هذا الموقع';
