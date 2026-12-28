@@ -151,7 +151,10 @@ router.post('/wallet/top-up/requests/:id/verify', async (req, res) => {
   if (duplicateError) return res.status(503).json({ error: { code: 'TOPUP_VERIFY_UNAVAILABLE', message: 'تعذر التحقق الآن. حاول بعد قليل.' } });
   if (duplicates?.length) return res.status(409).json({ error: { code: 'DUPLICATE_TRANSACTION_REFERENCE', message: 'رقم العملية مستخدم مسبقًا.' } });
   const { data, error } = await supabaseAdmin.from('wallet_topup_requests').update({ transaction_reference: reference, verification_source: 'pending_review', updated_at: new Date().toISOString() }).eq('id', request.id).eq('user_id', req.user!.id).eq('status', 'pending').select('id,method_code,submitted_amount,submitted_currency,expected_usd,transaction_reference,status,verification_source,created_at,updated_at').single();
-  if (error) return res.status(400).json({ error: { code: 'TOPUP_VERIFY_SUBMISSION_FAILED', message: error.message } });
+  if (error) {
+    if (error.code === '23505') return res.status(409).json({ error: { code: 'DUPLICATE_TRANSACTION_REFERENCE', message: 'رقم العملية مستخدم مسبقًا.' } });
+    return res.status(400).json({ error: { code: 'TOPUP_VERIFY_SUBMISSION_FAILED', message: error.message } });
+  }
   const { data: method } = await supabaseAdmin.from('wallet_topup_methods').select('address').eq('code', request.method_code).single();
   const verification = request.method_code === 'usdt_bep20'
     ? await verifyUsdtBep20(Number(request.submitted_amount), reference, String(method?.address ?? ''), request.created_at)
@@ -159,10 +162,16 @@ router.post('/wallet/top-up/requests/:id/verify', async (req, res) => {
       ? await verifySyriatel(Number(request.submitted_amount), reference, request.created_at)
       : await verifyShamCash(Number(request.submitted_amount), request.submitted_currency, reference, String(method?.address ?? ''), request.created_at);
   if (!verification.ok) {
-    if (verification.reason === 'not_configured') return res.status(503).json({ error: { code: 'SYRIA_PROVIDER_NOT_CONFIGURED', message: 'مزود التحقق أو عنوان BEP20 غير مهيأ حاليًا.' }, data });
-    return res.status(409).json({ error: { code: 'TOPUP_NOT_VERIFIED', message: 'لم يتم العثور على عملية مطابقة. تأكد من الرقم والمبلغ ثم حاول مجددًا.', data } });
+    const reason = verification.reason ?? 'verification_failed';
+    const note = `تعذر التحقق التلقائي عبر API Syria: ${reason}`;
+    await supabaseAdmin.from('wallet_topup_requests').update({ verification_source: 'manual_review', admin_note: note, updated_at: new Date().toISOString() }).eq('id', request.id).eq('status', 'pending');
+    return res.status(202).json({ data: { ...data, verification_source: 'manual_review' }, message: 'تعذر التحقق التلقائي. تم تحويل الطلب إلى لوحة الأدمن للمراجعة اليدوية.' });
   }
-  await supabaseAdmin.from('wallet_topup_requests').update({ provider_reference: verification.externalRef ?? reference, provider_payload: verification.raw ?? {}, verification_source: 'api_syria', updated_at: new Date().toISOString() }).eq('id', request.id).eq('status', 'pending');
+  const { error: providerUpdateError } = await supabaseAdmin.from('wallet_topup_requests').update({ provider_reference: verification.externalRef ?? reference, provider_payload: verification.raw ?? {}, verification_source: 'api_syria', updated_at: new Date().toISOString() }).eq('id', request.id).eq('status', 'pending');
+  if (providerUpdateError) {
+    if (providerUpdateError.code === '23505') return res.status(409).json({ error: { code: 'DUPLICATE_TRANSACTION_REFERENCE', message: 'رقم العملية مستخدم مسبقًا.' } });
+    return res.status(503).json({ error: { code: 'TOPUP_VERIFY_UNAVAILABLE', message: 'تم التحقق من العملية لكن تعذر تثبيت نتيجة التحقق. سيظهر الطلب للمراجعة.' } });
+  }
   const { data: approval, error: approvalError } = await supabaseAdmin.rpc('approve_wallet_topup', { p_request_id: request.id, p_admin_id: null, p_admin_note: 'Automatically verified by API Syria' });
   const result = Array.isArray(approval) ? approval[0] : approval;
   if (approvalError || !result?.success) return res.status(503).json({ error: { code: 'TOPUP_AUTO_APPROVAL_FAILED', message: 'تم التحقق من العملية لكن تعذر تحديث الرصيد. حاول تحديث الصفحة.' } });

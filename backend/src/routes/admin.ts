@@ -342,7 +342,7 @@ router.put('/app-downloads', async (req, res) => {
 
 router.get('/top-up-requests', async (req, res) => {
   const limit = Math.min(Math.max(Number(req.query.limit ?? 100), 1), 250);
-  let query = supabaseAdmin.from('wallet_topup_requests').select('id,user_id,method_code,submitted_amount,submitted_currency,expected_usd,transaction_reference,status,verification_source,admin_note,created_at,updated_at').order('created_at', { ascending: false }).limit(limit);
+  let query = supabaseAdmin.from('wallet_topup_requests').select('id,user_id,method_code,submitted_amount,submitted_currency,expected_usd,transaction_reference,status,verification_source,admin_note,provider_payload,created_at,updated_at').order('created_at', { ascending: false }).limit(limit);
   if (typeof req.query.status === 'string' && ['pending', 'verified', 'rejected', 'expired'].includes(req.query.status)) query = query.eq('status', req.query.status);
   const { data, error } = await query;
   if (error) return res.status(500).json({ error: { code: 'TOPUP_REQUESTS_UNAVAILABLE', message: 'Could not load top-up requests' } });
@@ -358,8 +358,11 @@ router.post('/top-up-requests/:id/review', async (req, res) => {
   if (!['approve', 'reject'].includes(decision)) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Decision must be approve or reject' } });
   const adminNote = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 1000) : null;
   if (decision === 'approve') {
-    const { data: request } = await supabaseAdmin.from('wallet_topup_requests').select('method_code').eq('id', req.params.id).maybeSingle();
-    if (request?.method_code === 'usdt_bep20') return res.status(409).json({ error: { code: 'API_VERIFICATION_REQUIRED', message: 'لا يمكن اعتماد شحن USDT يدويًا؛ يجب التحقق من العملية عبر API Syria.' } });
+    const { data: request } = await supabaseAdmin.from('wallet_topup_requests').select('method_code,verification_source').eq('id', req.params.id).maybeSingle();
+    if (!request) return res.status(404).json({ error: { code: 'TOPUP_NOT_FOUND', message: 'طلب الشحن غير موجود.' } });
+    if (request.method_code === 'usdt_bep20' && !['manual_review', 'api_syria'].includes(request.verification_source ?? '')) {
+      return res.status(409).json({ error: { code: 'API_VERIFICATION_REQUIRED', message: 'يجب أن يمر طلب USDT عبر التحقق الآلي أو مسار المراجعة اليدوية أولًا.' } });
+    }
   }
   if (decision === 'reject') {
     const { data, error } = await supabaseAdmin.from('wallet_topup_requests').update({ status: 'rejected', reviewed_by: req.user!.id, reviewed_at: new Date().toISOString(), admin_note: adminNote, updated_at: new Date().toISOString() }).eq('id', req.params.id).eq('status', 'pending').select('*').single();
