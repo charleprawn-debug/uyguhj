@@ -686,7 +686,11 @@ internal class BrowserController(private var activity: BrowserActivity) {
     }
 
     private fun performLoad(tab: BrowserTab, target: String) {
-        val state = tab.restoreFrom
+        // Gecko reports state with a delay, so a saved one can still end at the blank page.
+        // Restoring that under the newer address leaves the tab empty; load the address instead.
+        val state = tab.restoreFrom?.takeIf { saved ->
+            runCatching { saved[saved.currentIndex].uri == target }.getOrDefault(false)
+        }
         tab.restoreFrom = null
         if (state != null) tab.session.restoreState(state) else tab.session.loadUri(target)
     }
