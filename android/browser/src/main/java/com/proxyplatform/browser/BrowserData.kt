@@ -43,12 +43,22 @@ internal data class SubscriptionPackage(
     val featured: Boolean,
 )
 
+/** A free package the admin switched on that this account and phone have not used. */
+internal data class FreeTrialOffer(
+    val id: String,
+    val name: String,
+    val description: String,
+    val durationHours: Int,
+    val profileLimit: Int,
+)
+
 internal data class SubscriptionOverview(
     val plans: List<SubscriptionPackage>,
     val activePlan: SubscriptionPackage?,
     val expiresAt: String,
     val profileCount: Int,
     val walletBalance: String,
+    val freeTrials: List<FreeTrialOffer> = emptyList(),
 )
 
 internal data class BrowserProfile(
@@ -589,6 +599,32 @@ internal class BrowserApi(context: Context) {
             expiresAt = data.optString("activeSubscriptionExpiresAt"),
             profileCount = data.optInt("profileCount", 0),
             walletBalance = data.optString("walletBalance", "0"),
+            // Optional: a failure here must not hide the paid packages.
+            freeTrials = runCatching { loadFreeTrials() }.getOrDefault(emptyList()),
+        )
+    }
+
+    private fun loadFreeTrials(): List<FreeTrialOffer> {
+        val devices = DeviceIdentity.hashes(appContext)
+        if (devices.isEmpty()) return emptyList()
+        val rows = request("/me/free-trials", headers = mapOf("X-Device-Ids" to devices.joinToString(",")))
+            .optJSONArray("data") ?: JSONArray()
+        return (0 until rows.length()).map { index ->
+            val row = rows.getJSONObject(index)
+            FreeTrialOffer(
+                id = row.getString("id"),
+                name = row.optString("name"),
+                description = row.optString("description"),
+                durationHours = row.optInt("duration_hours"),
+                profileLimit = row.optInt("profile_limit", 1),
+            )
+        }
+    }
+
+    fun claimFreeTrial(offerId: String) {
+        request(
+            "/me/free-trials/${encodeSegment(offerId)}/claim", "POST",
+            JSONObject().put("deviceIds", JSONArray(DeviceIdentity.hashes(appContext))),
         )
     }
 
@@ -676,7 +712,7 @@ internal class BrowserApi(context: Context) {
         return legacy
     }
 
-    private fun request(path: String, method: String = "GET", body: JSONObject? = null, authenticated: Boolean = true, allowRefresh: Boolean = true, quick: Boolean = false, compress: Boolean = false): JSONObject {
+    private fun request(path: String, method: String = "GET", body: JSONObject? = null, authenticated: Boolean = true, allowRefresh: Boolean = true, quick: Boolean = false, compress: Boolean = false, headers: Map<String, String> = emptyMap()): JSONObject {
         if (!AppSecurityGuard.verifyRuntime(appContext)) {
             throw ApiHttpException(403, tr("تعذّر التحقق من سلامة بيئة التشغيل"))
         }
@@ -687,6 +723,7 @@ internal class BrowserApi(context: Context) {
             .header("X-Client-Platform", AppVersionGate.CLIENT_PLATFORM)
             .header("X-App-Version-Code", BuildConfig.VERSION_CODE.toString())
             .header("X-App-Version-Name", BuildConfig.VERSION_NAME)
+        headers.forEach { (name, value) -> builder.header(name, value) }
         if (authenticated) accessToken()?.let { builder.header("Authorization", "Bearer $it") }
         if (body == null) {
             builder.method(method, null)
@@ -710,7 +747,7 @@ internal class BrowserApi(context: Context) {
             )
         }
         if (result.first == 401 && authenticated && allowRefresh && refreshSession()) {
-            return request(path, method, body, authenticated = true, allowRefresh = false, quick = quick, compress = compress)
+            return request(path, method, body, authenticated = true, allowRefresh = false, quick = quick, compress = compress, headers = headers)
         }
         if (!result.second) {
             val serverMessage = result.third.optJSONObject("error")?.optString("message").orEmpty()

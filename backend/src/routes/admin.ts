@@ -19,11 +19,13 @@ import {
 } from '../services/appDownloads';
 import { referralAdminRouter } from './referrals';
 import adminUserRoutes from './adminUsers';
+import { freeTrialAdminRouter } from './freeTrials';
 
 const router = Router();
 router.use(requireAuth, requireRole('admin'));
 router.use(referralAdminRouter);
 router.use(adminUserRoutes);
+router.use(freeTrialAdminRouter);
 const featureKeys = ['advanced', 'sim', 'vpn', 'mock_location'];
 
 router.get('/overview', async (_req, res) => {
@@ -113,7 +115,10 @@ router.get('/plans', async (_req, res) => {
 router.get('/subscription-plans', async (_req, res) => {
   const { data, error } = await supabaseAdmin.from('subscription_plans').select('id,name,description,price,currency,duration_days,profile_limit,is_active,is_featured,sort_order,feature_flags,created_at,updated_at').order('sort_order', { ascending: true }).order('created_at', { ascending: false });
   if (error) return res.status(500).json({ error: { code: 'SUBSCRIPTION_PLANS_UNAVAILABLE', message: 'Could not load subscription plans' } });
-  return res.json({ data: data ?? [] });
+  // Plans behind free offers are managed from the offers tab only.
+  const offers = await supabaseAdmin.from('free_trial_offers').select('plan_id');
+  const hidden = new Set((offers.data ?? []).map((offer) => offer.plan_id));
+  return res.json({ data: (data ?? []).filter((plan) => !hidden.has(plan.id)) });
 });
 
 router.post('/subscription-plans', async (req, res) => {
