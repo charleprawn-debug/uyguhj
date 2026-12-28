@@ -26,6 +26,43 @@ internal data class SyncSummary(
 internal object BrowserCloudSync {
     private const val LOCAL_SYNC_PREFS = "kun_browser_sync_local"
 
+    /** Shared profiles received, and ones that failed to arrive, during the last sync. */
+    @Volatile var lastReceived = 0
+        private set
+    @Volatile var lastReceiveFailures = 0
+        private set
+
+    /** Removes this device's copy of a profile that no longer belongs to the account. */
+    private fun forgetLocalProfile(context: Context, profileId: String) {
+        profileDirectory(context, profileId).deleteRecursively()
+        forgetSyncedPlaintextSha(context, profileId)
+    }
+
+    /**
+     * Saves pending changes, then hands the profile over to [email]. Any failure
+     * before the server confirms leaves the profile where it was.
+     */
+    fun shareProfile(
+        context: Context,
+        api: BrowserApi,
+        store: BrowserProfileStore,
+        profile: BrowserProfile,
+        email: String,
+    ) {
+        val dir = profileDirectory(context, profile.id)
+        var current = profile
+        if (api.fetchBrowserProfiles().profiles.none { it.id == profile.id }) {
+            current = api.upsertBrowserProfile(profile)
+            store.save(current)
+        }
+        if (File(dir, "cookies.sqlite").exists() && !current.needsCloudDownload) {
+            uploadProfileState(context, api, store, current, force = false)
+        }
+        api.sendProfile(profile.id, email)
+        store.delete(profile.id)
+        forgetLocalProfile(context, profile.id)
+    }
+
     fun profileDirectory(context: Context, profileId: String): File =
         File(context.noBackupFilesDir, "browser-profiles/${BrowserPolicy.profileKey(profileId)}")
 
@@ -34,9 +71,31 @@ internal object BrowserCloudSync {
         api: BrowserApi,
         store: BrowserProfileStore,
     ): List<BrowserProfile> {
+        // Lets others share with this account; the server may not support it yet.
+        val transferKey = runCatching { api.ensureTransferKey() }.getOrNull()
+        var cloud = api.fetchBrowserProfiles()
+        var received = 0
+        var failures = 0
+        if (cloud.incoming.isNotEmpty() && cloud.access?.suspended != true) {
+            for (transfer in cloud.incoming) {
+                runCatching { api.claimTransfer(transfer, checkNotNull(transferKey)) }
+                    .onSuccess {
+                        // Anything left from an earlier ownership of this file is stale.
+                        store.delete(transfer.profileId)
+                        forgetLocalProfile(context, transfer.profileId)
+                        received++
+                    }
+                    .onFailure { failures++ }
+            }
+            if (received > 0) cloud = api.fetchBrowserProfiles()
+        }
+        lastReceived = received
+        lastReceiveFailures = failures
+        // Deleted, shared away or erased elsewhere: drop the local data too.
+        store.load().filter { it.id in cloud.deletedIds }.forEach { forgetLocalProfile(context, it.id) }
+        val pendingIds = cloud.incoming.map { it.profileId }.toSet()
         val localList = store.load()
         val localById = localList.associateBy { it.id }
-        val cloud = api.fetchBrowserProfiles()
         val cloudById = cloud.profiles.associateBy { it.id }
 
         val merged = mutableListOf<BrowserProfile>()
@@ -75,7 +134,7 @@ internal object BrowserCloudSync {
 
         // 2. Push any local-only profiles that are not on the cloud and were not remotely deleted.
         for (local in localList) {
-            if (local.id in cloudById || local.id in cloud.deletedIds) continue
+            if (local.id in cloudById || local.id in cloud.deletedIds || local.id in pendingIds) continue
             val dir = profileDirectory(context, local.id)
             val localLib = if (dir.isDirectory) runCatching { BrowserLibraryStore(dir, local.id).load() }.getOrNull() else null
             val pushed = runCatching { api.upsertBrowserProfile(local, localLib) }.getOrElse { local }
@@ -255,6 +314,7 @@ internal object BrowserCloudSync {
         var errors = 0
 
         for (i in reconciled.indices) {
+            if (api.cachedAccess().isLocked()) break
             val profile = reconciled[i]
             runCatching {
                 if (profile.needsCloudDownload) {

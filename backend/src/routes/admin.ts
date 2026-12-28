@@ -18,10 +18,12 @@ import {
   saveAppDownloadsConfig,
 } from '../services/appDownloads';
 import { referralAdminRouter } from './referrals';
+import adminUserRoutes from './adminUsers';
 
 const router = Router();
 router.use(requireAuth, requireRole('admin'));
 router.use(referralAdminRouter);
+router.use(adminUserRoutes);
 const featureKeys = ['advanced', 'sim', 'vpn', 'mock_location'];
 
 router.get('/overview', async (_req, res) => {

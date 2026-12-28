@@ -130,6 +130,11 @@ jest.mock('../utils/supabase', () => {
 
   return {
     supabaseAdmin: {
+      rpc: async (name: string) => {
+        if (name !== 'profile_access') return { data: 0, error: null };
+        const suspended = Boolean((globalThis as any).__suspended);
+        return { data: [{ suspended, delete_at: suspended ? '2027-01-27T00:00:00.000Z' : null, active_until: null }], error: null };
+      },
       auth: {
         getUser: jest.fn(async (token: string) => {
           if (token === 'valid-token') {
@@ -747,5 +752,29 @@ describe('Browser Profiles Cloud Sync API', () => {
     } finally {
       (globalThis as any).__failProfileSelect = false;
     }
+  });
+});
+
+describe('suspended account (package ended)', () => {
+  const app = require('../index').createApp();
+  const auth = { Authorization: 'Bearer valid-token' };
+  afterEach(() => { (globalThis as any).__suspended = false; });
+
+  it('reports the deadline and refuses saving or downloading', async () => {
+    (globalThis as any).__suspended = true;
+    const list = await request(app).get('/api/v1/me/browser-profiles').set(auth);
+    expect(list.status).toBe(200);
+    expect(list.body.data.access).toEqual({ suspended: true, deleteAt: '2027-01-27T00:00:00.000Z', activeUntil: null });
+    const save = await request(app).put('/api/v1/me/browser-profiles/p-suspended').set(auth).send({ name: 'x', proxyId: 'direct' });
+    expect(save.status).toBe(403);
+    expect(save.body.error.code).toBe('PROFILES_SUSPENDED');
+    const state = await request(app).get('/api/v1/me/browser-profiles/p-suspended/state').set(auth);
+    expect(state.status).toBe(403);
+  });
+
+  it('rejects a malformed share request before touching the database', async () => {
+    const res = await request(app).post('/api/v1/me/browser-profiles/p1/transfer').set(auth)
+      .send({ email: 'b@x.io', wrappedKey: 'AAAA', username: 'plaintext', password: '', library: {}, states: [] });
+    expect(res.status).toBe(400);
   });
 });

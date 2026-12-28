@@ -1387,4 +1387,79 @@ private fun translationsReferrals(): Map<String, Translation> = mapOf(
     ),
 )
 
-internal val TRANSLATIONS: Map<String, Translation> by lazy { translations0() + translations1() + translations2() + translationsReferrals() }
+private fun translationsSharing(): Map<String, Translation> = mapOf(
+    "الملف غير موجود في السحابة. زامن ملفاتك ثم أعد المحاولة." to Translation(
+        "The profile is not in the cloud. Sync your profiles and try again.",
+        "प्रोफ़ाइल क्लाउड में नहीं है। प्रोफ़ाइलें सिंक करके फिर कोशिश करें।",
+    ),
+    "تعذّر استلام {0} من الملفات المُشاركة معك الآن؛ ستُعاد المحاولة عند التحديث." to Translation(
+        "Could not receive {0} shared profiles yet; it will retry on refresh.",
+        "{0} साझा प्रोफ़ाइलें अभी प्राप्त नहीं हो सकीं; रीफ़्रेश पर फिर कोशिश होगी।",
+    ),
+    "وصلك {0} ملف مُشارك وأصبح ملكك بالكامل." to Translation(
+        "You received {0} shared profiles; they are now fully yours.",
+        "आपको {0} साझा प्रोफ़ाइलें मिलीं; अब वे पूरी तरह आपकी हैं।",
+    ),
+    "انتظر انتهاء المزامنة ثم أعد المحاولة." to Translation(
+        "Wait for sync to finish, then try again.",
+        "सिंक पूरा होने दें, फिर कोशिश करें।",
+    ),
+    "تم إرسال «{0}» إلى {1}." to Translation(
+        "“{0}” was sent to {1}.",
+        "“{0}” को {1} पर भेज दिया गया।",
+    ),
+    "تعذر إرسال الملف." to Translation(
+        "Could not send the profile.",
+        "प्रोफ़ाइल नहीं भेजी जा सकी।",
+    ),
+    "مشاركة الملف «{0}»" to Translation(
+        "Share profile “{0}”",
+        "प्रोफ़ाइल “{0}” साझा करें",
+    ),
+    "سينتقل الملف بكوكيزه وبصمته وبروكسيه إلى الحساب الآخر، ويُحذف من حسابك. لا يمكنك التراجع." to Translation(
+        "The profile with its cookies, fingerprint and proxy moves to the other account and leaves yours. This cannot be undone.",
+        "प्रोफ़ाइल अपनी कुकीज़, फ़िंगरप्रिंट और प्रॉक्सी सहित दूसरे खाते में चली जाएगी और आपके खाते से हट जाएगी। इसे वापस नहीं किया जा सकता।",
+    ),
+    "البريد الإلكتروني للمستلم" to Translation(
+        "Recipient email",
+        "प्राप्तकर्ता का ईमेल",
+    ),
+    "جارٍ الإرسال…" to Translation(
+        "Sending…",
+        "भेजा जा रहा है…",
+    ),
+    "إرسال" to Translation(
+        "Send",
+        "भेजें",
+    ),
+    "كود الإحالة (اختياري)" to Translation(
+        "Referral code (optional)",
+        "रेफ़रल कोड (वैकल्पिक)",
+    ),
+    "إذا دعاك صديق فأدخل كوده، وإلا اتركه فارغًا." to Translation(
+        "If a friend invited you, enter their code; otherwise leave it empty.",
+        "किसी मित्र ने बुलाया हो तो उनका कोड लिखें, वरना खाली छोड़ें।",
+    ),
+    "انتهت باقتك وملفاتك معلّقة" to Translation(
+        "Your package ended and your profiles are suspended",
+        "आपका पैकेज समाप्त हो गया है और प्रोफ़ाइलें निलंबित हैं",
+    ),
+    "اشحن رصيدك واشترك قبل {0} وإلا ستُحذف ملفاتك نهائيًا." to Translation(
+        "Top up and subscribe before {0}, or your profiles will be permanently deleted.",
+        "{0} से पहले टॉप-अप करके सदस्यता लें, वरना प्रोफ़ाइलें स्थायी रूप से हट जाएँगी।",
+    ),
+    "اشحن رصيدك واشترك خلال 30 يومًا وإلا ستُحذف ملفاتك نهائيًا." to Translation(
+        "Top up and subscribe within 30 days, or your profiles will be permanently deleted.",
+        "30 दिनों में टॉप-अप करके सदस्यता लें, वरना प्रोफ़ाइलें स्थायी रूप से हट जाएँगी।",
+    ),
+    "معلّق · اشترك للتفعيل" to Translation(
+        "Suspended · subscribe to activate",
+        "निलंबित · सक्रिय करने के लिए सदस्यता लें",
+    ),
+    "مشاركة الملف" to Translation(
+        "Share profile",
+        "प्रोफ़ाइल साझा करें",
+    ),
+)
+
+internal val TRANSLATIONS: Map<String, Translation> by lazy { translations0() + translations1() + translations2() + translationsReferrals() + translationsSharing() }

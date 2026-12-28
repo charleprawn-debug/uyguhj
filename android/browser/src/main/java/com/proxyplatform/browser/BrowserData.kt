@@ -5,6 +5,7 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import java.security.PrivateKey
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -110,6 +111,8 @@ internal data class CloudProfilesPayload(
     val profiles: List<BrowserProfile>,
     val libraries: Map<String, BrowserLibrary>,
     val deletedIds: Set<String>,
+    val incoming: List<IncomingTransfer> = emptyList(),
+    val access: AccountAccess? = null,
 )
 
 internal data class CloudStateReceipt(
@@ -245,12 +248,31 @@ internal class BrowserApi(context: Context) {
     }
 
     fun fetchBrowserProfiles(): CloudProfilesPayload {
-        val data = request("/me/browser-profiles").optJSONObject("data") ?: JSONObject()
+        val data = request("/me/browser-profiles?transfers=1").optJSONObject("data") ?: JSONObject()
         val rows = data.optJSONArray("profiles") ?: JSONArray()
         val profiles = mutableListOf<BrowserProfile>()
         val libraries = linkedMapOf<String, BrowserLibrary>()
+        val incoming = mutableListOf<IncomingTransfer>()
         for (i in 0 until rows.length()) {
             val row = rows.getJSONObject(i)
+            // Shared profiles are still sealed with a one-time key; they are claimed before use.
+            val transfer = row.optJSONObject("transfer")
+            if (transfer != null) {
+                val library = row.optJSONObject("library")
+                val sealed = library?.optString("e2e") == "v2"
+                incoming.add(
+                    IncomingTransfer(
+                        id = transfer.optString("id"),
+                        profileId = row.getString("id"),
+                        wrappedKey = transfer.optString("wrappedKey"),
+                        username = row.optString("username"),
+                        password = row.optString("password"),
+                        libraryData = if (sealed) library!!.optString("data") else "",
+                        libraryJson = if (!sealed && library != null && library.length() > 0) library.toString() else "",
+                    ),
+                )
+                continue
+            }
             val profile = decodeCloudProfile(row)
             profiles.add(profile)
             val libObj = row.optJSONObject("library")
@@ -271,7 +293,140 @@ internal class BrowserApi(context: Context) {
         val deletedIds = (0 until deletedArray.length()).mapNotNull {
             deletedArray.optString(it).takeIf(String::isNotBlank)
         }.toSet()
-        return CloudProfilesPayload(profiles, libraries, deletedIds)
+        val access = data.optJSONObject("access")?.let {
+            fun text(key: String) = if (it.isNull(key)) "" else it.optString(key)
+            AccountAccess(it.optBoolean("suspended"), text("deleteAt"), text("activeUntil"))
+        }
+        access?.let(::rememberAccess)
+        return CloudProfilesPayload(profiles, libraries, deletedIds, incoming, access)
+    }
+
+    private fun rememberAccess(access: AccountAccess) {
+        prefs.edit()
+            .putBoolean("access_suspended", access.suspended)
+            .putString("access_delete_at", access.deleteAt)
+            .putString("access_active_until", access.activeUntil)
+            .apply()
+    }
+
+    /** Last known package state; survives going offline. */
+    fun cachedAccess(): AccountAccess = AccountAccess(
+        prefs.getBoolean("access_suspended", false),
+        prefs.getString("access_delete_at", "").orEmpty(),
+        prefs.getString("access_active_until", "").orEmpty(),
+    )
+
+    /**
+     * Publishes this account's public key so others can share profiles with it,
+     * and returns the matching private key. The stored copy of the private key
+     * is encrypted with the sync key.
+     */
+    fun ensureTransferKey(): PrivateKey {
+        val syncKey = requireSyncKey()
+        val aad = "transfer-private-key"
+        val stored = request("/me/browser-profiles/transfer/key").getJSONObject("data")
+            .optString("privateKeyEncrypted")
+        if (stored.isNotBlank()) {
+            runCatching {
+                TransferCrypto.privateKey(Base64.decode(SyncCrypto.decryptString(syncKey, stored, aad), Base64.NO_WRAP))
+            }.getOrNull()?.let { return it }
+        }
+        val pair = TransferCrypto.generateKeyPair()
+        request(
+            "/me/browser-profiles/transfer/key", "PUT",
+            JSONObject()
+                .put("publicKey", Base64.encodeToString(pair.public.encoded, Base64.NO_WRAP))
+                .put(
+                    "privateKeyEncrypted",
+                    SyncCrypto.encryptString(syncKey, Base64.encodeToString(pair.private.encoded, Base64.NO_WRAP), aad),
+                ),
+        )
+        return pair.private
+    }
+
+    /** Re-encrypts every stored platform archive of [profileId] from one key to another. */
+    private fun resealStates(profileId: String, from: ByteArray, to: ByteArray): JSONArray {
+        val states = JSONArray()
+        for (platform in listOf("android", "windows")) {
+            val data = try {
+                request("/me/browser-profiles/${encodeSegment(profileId)}/state?platform=$platform").getJSONObject("data")
+            } catch (error: ApiHttpException) {
+                if (error.statusCode == 404) continue else throw error
+            }
+            val format = data.optString("format")
+            val payload = Base64.decode(data.getString("payloadBase64"), Base64.DEFAULT)
+            val aad = "profile-state:$profileId"
+            // Legacy v1 archives arrive as plaintext and leave end-to-end encrypted.
+            val legacy = format == "gecko-zip-v1"
+            val sealed = if (legacy) SyncCrypto.encryptBytes(to, payload, aad) else TransferCrypto.resealBytes(payload, from, to, aad)
+            states.put(
+                JSONObject()
+                    .put("platform", platform)
+                    .put("revision", data.optLong("revision"))
+                    .put("format", if (legacy) STATE_FORMAT_E2E_V2 else format)
+                    .put("payloadBase64", Base64.encodeToString(sealed, Base64.NO_WRAP))
+                    .put("uncompressedSizeBytes", data.optLong("uncompressedSizeBytes"))
+                    .put("cookieCount", data.optInt("cookieCount")),
+            )
+        }
+        return states
+    }
+
+    private fun resealedSecrets(
+        profileId: String, username: String, password: String, libraryData: String, libraryJson: String,
+        from: ByteArray, to: ByteArray,
+    ): JSONObject {
+        val credentialAad = "proxy-credential:$profileId"
+        val libraryAad = "library:$profileId"
+        val library = JSONObject()
+        val sealed = when {
+            libraryData.isNotBlank() -> TransferCrypto.resealBytes(Base64.decode(libraryData, Base64.DEFAULT), from, to, libraryAad)
+            libraryJson.isNotBlank() -> SyncCrypto.encryptBytes(to, libraryJson.toByteArray(Charsets.UTF_8), libraryAad)
+            else -> null
+        }
+        if (sealed != null) library.put("e2e", "v2").put("data", Base64.encodeToString(sealed, Base64.NO_WRAP))
+        return JSONObject()
+            .put("username", TransferCrypto.resealCredential(username, from, to, credentialAad))
+            .put("password", TransferCrypto.resealCredential(password, from, to, credentialAad))
+            .put("library", library)
+    }
+
+    /** Moves the cloud copy of [profileId] to the account registered with [email]. */
+    fun sendProfile(profileId: String, email: String) {
+        val own = requireSyncKey()
+        val address = email.trim().lowercase()
+        // Asked first so a recipient without a package or free slot fails before any heavy work.
+        val recipientKey = request("/me/browser-profiles/transfer/recipient", "POST", JSONObject().put("email", address))
+            .getJSONObject("data").getString("publicKey")
+        val rows = request("/me/browser-profiles?transfers=1").getJSONObject("data").getJSONArray("profiles")
+        val row = (0 until rows.length()).map(rows::getJSONObject).firstOrNull { it.optString("id") == profileId }
+            ?: throw IllegalStateException(tr("الملف غير موجود في السحابة. زامن ملفاتك ثم أعد المحاولة."))
+        val oneTime = TransferCrypto.newOneTimeKey()
+        val library = row.optJSONObject("library")
+        val sealedLibrary = library?.optString("e2e") == "v2"
+        val body = resealedSecrets(
+            profileId, row.optString("username"), row.optString("password"),
+            if (sealedLibrary) library!!.optString("data") else "",
+            if (!sealedLibrary && library != null && library.length() > 0) library.toString() else "",
+            own, oneTime,
+        )
+            .put("email", address)
+            .put("recipientPublicKey", recipientKey)
+            .put("wrappedKey", TransferCrypto.wrap(recipientKey, oneTime))
+            .put("syncVersion", row.optLong("syncVersion"))
+            .put("states", resealStates(profileId, own, oneTime))
+        request("/me/browser-profiles/${encodeSegment(profileId)}/transfer", "POST", body, compress = true)
+    }
+
+    /** Takes ownership of a shared profile by re-encrypting it with this account's key. */
+    fun claimTransfer(transfer: IncomingTransfer, privateKey: PrivateKey) {
+        val own = requireSyncKey()
+        val oneTime = TransferCrypto.unwrap(privateKey, transfer.wrappedKey)
+        val body = resealedSecrets(
+            transfer.profileId, transfer.username, transfer.password, transfer.libraryData, transfer.libraryJson,
+            oneTime, own,
+        ).put("states", resealStates(transfer.profileId, oneTime, own))
+        request("/me/browser-profiles/transfer/claim/${encodeSegment(transfer.id)}", "POST", body, compress = true)
     }
 
     fun upsertBrowserProfile(profile: BrowserProfile, library: BrowserLibrary? = null): BrowserProfile {
