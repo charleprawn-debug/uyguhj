@@ -1,9 +1,11 @@
 import { Router } from 'express';
+import rateLimit from 'express-rate-limit';
 import crypto from 'crypto';
 import { requireAuth } from '../middleware/auth';
 import { supabaseAdmin } from '../utils/supabase';
 import { encryptionService } from '../utils/encryption';
 import { verifyShamCash, verifySyriatel, verifyUsdtBep20 } from '../services/syriaPayments';
+import { alreadyCredited, claimReference } from '../services/topupClaims';
 import { proxyCheapService } from '../services/proxyCheap';
 import { proxySellerService } from '../services/proxySeller';
 
@@ -116,58 +118,77 @@ router.post('/wallet/top-up/requests', async (req, res) => {
   if (amount < Number(method.min_amount)) return res.status(400).json({ error: { code: 'TOPUP_MINIMUM_NOT_MET', message: `الحد الأدنى للشحن هو ${method.min_amount} ${method.currency}.` } });
   const expectedUsd = method.currency === 'SYP' ? amount / Number(method.exchange_rate) : amount;
   if (!Number.isFinite(expectedUsd) || expectedUsd <= 0) return res.status(400).json({ error: { code: 'INVALID_EXCHANGE_RATE', message: 'سعر الصرف غير صالح.' } });
+  const creditUsd = Math.round(expectedUsd * 100) / 100;
+  if (creditUsd <= 0) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'أدخل مبلغًا صالحًا.' } });
+  // The extra ten-thousandths identify whose transfer this is on the shared address.
+  let payAmount = amount;
+  if (method.currency === 'USDT') {
+    // Reopening the screen returns the same amount, so a transfer already sent still matches.
+    const { data: open } = await supabaseAdmin.from('wallet_topup_requests').select('id,method_code,submitted_amount,submitted_currency,expected_usd,status,created_at,provider_order_id')
+      .eq('user_id', req.user!.id).eq('method_code', method.code).eq('status', 'pending').eq('expected_usd', creditUsd).is('verification_source', null)
+      .gt('created_at', new Date(Date.now() - 6 * 3_600_000).toISOString()).order('created_at', { ascending: false }).limit(1);
+    const existing = open?.[0];
+    if (existing) return res.status(200).json({ data: { ...existing, method, payment: { address: method.address, payAmount: Number(existing.submitted_amount), network: 'BEP20' } } });
+    payAmount = Number((creditUsd + crypto.randomInt(1, 100) / 10_000).toFixed(4));
+  }
   const requestId = crypto.randomUUID();
-  const { data, error } = await supabaseAdmin.from('wallet_topup_requests').insert({ id: requestId, user_id: req.user!.id, method_code: method.code, submitted_amount: amount, submitted_currency: method.currency, expected_usd: Math.round(expectedUsd * 100) / 100, transaction_reference: `pending-${requestId}`, provider_order_id: null, provider_network: method.network || null, status: 'pending' }).select('id,method_code,submitted_amount,submitted_currency,expected_usd,status,created_at,provider_order_id').single();
+  const { data, error } = await supabaseAdmin.from('wallet_topup_requests').insert({ id: requestId, user_id: req.user!.id, method_code: method.code, submitted_amount: payAmount, submitted_currency: method.currency, expected_usd: creditUsd, transaction_reference: `pending-${requestId}`, provider_order_id: null, provider_network: method.network || null, status: 'pending' }).select('id,method_code,submitted_amount,submitted_currency,expected_usd,status,created_at,provider_order_id').single();
   if (error) return res.status(400).json({ error: { code: 'TOPUP_REQUEST_CREATE_FAILED', message: error.code === '23505' ? 'تعذر إنشاء طلب الشحن.' : error.message } });
   if (method.currency === 'USDT') {
     return res.status(201).json({ data: {
       ...data,
       method,
-      payment: { address: method.address, payAmount: amount, network: 'BEP20' },
+      payment: { address: method.address, payAmount, network: 'BEP20' },
     } });
   }
   return res.status(201).json({ data: { ...data, method } });
 });
 
-router.post('/wallet/top-up/requests/:id/verify', async (req, res) => {
+const verifyLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, keyGenerator: (req) => req.user!.id });
+const MAX_OPEN_REVIEWS = 5;
+
+router.post('/wallet/top-up/requests/:id/verify', verifyLimiter, async (req, res) => {
   let reference = String(req.body?.transactionReference ?? '').trim();
   if (!/^[A-Za-z0-9._:/-]{3,255}$/.test(reference)) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'أدخل رقم عملية صالحًا.' } });
   const { data: request, error: requestError } = await supabaseAdmin.from('wallet_topup_requests').select('id,status,method_code,submitted_amount,submitted_currency,expected_usd,created_at,provider_payment_id,provider_order_id,provider_network,provider_payload').eq('id', req.params.id).eq('user_id', req.user!.id).single();
   if (requestError || !request) return res.status(404).json({ error: { code: 'TOPUP_REQUEST_NOT_FOUND', message: 'طلب الشحن غير موجود.' } });
   if (request.status !== 'pending') return res.status(409).json({ error: { code: 'TOPUP_REQUEST_CLOSED', message: 'تمت معالجة طلب الشحن مسبقًا.' } });
-  // One on-chain transfer must map to exactly one stored reference. The payment
-  // provider matches ignoring case/separators, so store a single canonical form
-  // and compare case-insensitively against what was already submitted/credited.
-  let duplicateQuery = supabaseAdmin.from('wallet_topup_requests').select('id').eq('method_code', request.method_code).neq('id', request.id);
+  // One on-chain transfer has one canonical spelling.
   if (request.method_code === 'usdt_bep20') {
     const hash = /^(?:0x)?([0-9a-f]{64})$/i.exec(reference)?.[1];
     if (!hash) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'أدخل TXID صالحًا (0x متبوعًا بـ 64 خانة).' } });
     reference = `0x${hash.toLowerCase()}`;
-    duplicateQuery = duplicateQuery.or(`transaction_reference.ilike.${reference},provider_reference.ilike.${reference}`);
-  } else {
-    duplicateQuery = duplicateQuery.eq('transaction_reference', reference);
   }
-  const { data: duplicates, error: duplicateError } = await duplicateQuery.limit(1);
-  if (duplicateError) return res.status(503).json({ error: { code: 'TOPUP_VERIFY_UNAVAILABLE', message: 'تعذر التحقق الآن. حاول بعد قليل.' } });
-  if (duplicates?.length) return res.status(409).json({ error: { code: 'DUPLICATE_TRANSACTION_REFERENCE', message: 'رقم العملية مستخدم مسبقًا.' } });
-  const { data, error } = await supabaseAdmin.from('wallet_topup_requests').update({ transaction_reference: reference, verification_source: 'pending_review', updated_at: new Date().toISOString() }).eq('id', request.id).eq('user_id', req.user!.id).eq('status', 'pending').select('id,method_code,submitted_amount,submitted_currency,expected_usd,transaction_reference,status,verification_source,created_at,updated_at').single();
-  if (error) return res.status(400).json({ error: { code: 'TOPUP_VERIFY_SUBMISSION_FAILED', message: error.message } });
+  const unavailable = () => res.status(503).json({ error: { code: 'TOPUP_VERIFY_UNAVAILABLE', message: 'تعذر التحقق الآن. حاول بعد قليل.' } });
+  const duplicate = () => res.status(409).json({ error: { code: 'DUPLICATE_TRANSACTION_REFERENCE', message: 'رقم العملية مستخدم مسبقًا.' } });
+  try { if (await alreadyCredited(request.method_code, reference, request.id)) return duplicate(); } catch { return unavailable(); }
   const { data: method } = await supabaseAdmin.from('wallet_topup_methods').select('address').eq('code', request.method_code).single();
   const verification = request.method_code === 'usdt_bep20'
     ? await verifyUsdtBep20(Number(request.submitted_amount), reference, String(method?.address ?? ''), request.created_at)
     : request.method_code === 'syriatel_cash'
       ? await verifySyriatel(Number(request.submitted_amount), reference, request.created_at)
       : await verifyShamCash(Number(request.submitted_amount), request.submitted_currency, reference, String(method?.address ?? ''), request.created_at);
+  const payload = { ...(request.provider_payload ?? {}), claimedTxid: reference, attemptedAt: new Date().toISOString(), chainAmount: verification.chainAmount ?? null, chainTime: verification.chainTime ?? null };
+
   if (!verification.ok) {
-    if (verification.reason === 'not_configured') return res.status(503).json({ error: { code: 'SYRIA_PROVIDER_NOT_CONFIGURED', message: 'مزود التحقق أو عنوان BEP20 غير مهيأ حاليًا.' }, data });
-    return res.status(409).json({ error: { code: 'TOPUP_NOT_VERIFIED', message: 'لم يتم العثور على عملية مطابقة. تأكد من الرقم والمبلغ ثم حاول مجددًا.', data } });
+    // Hand it to the admin. The number is only recorded, not reserved.
+    const { data: open } = await supabaseAdmin.from('wallet_topup_requests').select('id').eq('user_id', req.user!.id).eq('status', 'pending').eq('verification_source', 'manual_review').neq('id', request.id).limit(MAX_OPEN_REVIEWS);
+    if ((open?.length ?? 0) >= MAX_OPEN_REVIEWS) return res.status(429).json({ error: { code: 'TOPUP_REVIEW_LIMIT', message: 'لديك طلبات كثيرة قيد المراجعة. تواصل مع الدعم.' } });
+    const { data, error } = await supabaseAdmin.from('wallet_topup_requests').update({ verification_source: 'manual_review', provider_payload: { ...payload, reviewReason: verification.reason ?? 'not_found', providerError: verification.providerError ?? null }, updated_at: new Date().toISOString() })
+      .eq('id', request.id).eq('user_id', req.user!.id).eq('status', 'pending').select('id,method_code,submitted_amount,submitted_currency,expected_usd,status,verification_source,created_at,updated_at').single();
+    if (error) return unavailable();
+    return res.json({ data: { ...data, transaction_reference: reference }, message: 'لم نتمكن من التأكد تلقائيًا، فأُرسلت العملية إلى الإدارة لمراجعتها. يمكنك أيضًا إعادة المحاولة بعد دقائق.' });
   }
-  await supabaseAdmin.from('wallet_topup_requests').update({ provider_reference: verification.externalRef ?? reference, provider_payload: verification.raw ?? {}, verification_source: 'api_syria', updated_at: new Date().toISOString() }).eq('id', request.id).eq('status', 'pending');
+
+  const claim = await claimReference(request.method_code, reference, request.id);
+  if (claim === 'duplicate') return duplicate();
+  if (claim === 'failed') return unavailable();
+  await supabaseAdmin.from('wallet_topup_requests').update({ provider_reference: verification.externalRef ?? reference, provider_payload: { ...payload, ...(verification.raw ?? {}) }, verification_source: 'api_syria', updated_at: new Date().toISOString() }).eq('id', request.id).eq('status', 'pending');
   const { data: approval, error: approvalError } = await supabaseAdmin.rpc('approve_wallet_topup', { p_request_id: request.id, p_admin_id: null, p_admin_note: 'Automatically verified by API Syria' });
   const result = Array.isArray(approval) ? approval[0] : approval;
-  if (approvalError || !result?.success) return res.status(503).json({ error: { code: 'TOPUP_AUTO_APPROVAL_FAILED', message: 'تم التحقق من العملية لكن تعذر تحديث الرصيد. حاول تحديث الصفحة.' } });
+  if (approvalError || !result?.success) return res.status(503).json({ error: { code: 'TOPUP_AUTO_APPROVAL_FAILED', message: 'تم التحقق من العملية لكن تعذر تحديث الرصيد. حاول مجددًا.' } });
   await supabaseAdmin.from('wallet_topup_requests').update({ verified_at: new Date().toISOString() }).eq('id', request.id);
-  return res.json({ data: { ...data, status: 'verified', verification_source: 'api_syria' }, message: 'تم التحقق وإضافة الرصيد تلقائيًا.' });
+  return res.json({ data: { id: request.id, method_code: request.method_code, expected_usd: request.expected_usd, transaction_reference: reference, status: 'verified', verification_source: 'api_syria' }, message: 'تم التحقق وإضافة الرصيد تلقائيًا.' });
 });
 
 router.get('/access', async (req, res) => {

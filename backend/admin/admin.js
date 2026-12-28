@@ -47,7 +47,7 @@ async function load() {
     ].map(([icon, label, value]) => `<article class="stat"><div class="icon">${icon}</div><b>${value ?? 0}</b><span>${label}</span></article>`).join('');
     renderUsers(); renderSubscriptionPlans(); renderTopupMethods(methods.data || []); renderTopups(topups.data || []); renderVariables(variables.data || {}); renderAndroidVersion(androidVersion.data || {}); renderDesktopVersion(desktopVersion.data || {}); renderAppDownloads(appDownloads.data || {});
     // Loaded on their own so the rest of the dashboard works before migration 18 is applied.
-    await Promise.all([loadWithdrawals(), loadWithdrawalMethods(), loadTrials()]);
+    await Promise.all([loadWithdrawals(), loadWithdrawalMethods(), loadTrials(), loadSupport()]);
   } catch (error) { if ([401, 403].includes(error.status)) { localStorage.removeItem(tokenKey); location.reload(); return; } toast('تعذر تحميل بيانات اللوحة', true); }
 }
 
@@ -214,8 +214,21 @@ function renderAppDownloads(values) {
   };
 }
 
-function renderTopups(rows) { $('#topups').innerHTML = `<div class="toolbar"><div><h2>طلبات الشحن المعلقة</h2><span class="muted">راجع الطلبات قبل إضافة الرصيد</span></div><button class="btn secondary" id="refreshTopups">تحديث</button></div>${rows.length ? `<div class="table-wrap"><table><thead><tr><th>المستخدم</th><th>الطريقة</th><th>المبلغ</th><th>رقم العملية</th><th>القيمة</th><th>إجراء</th></tr></thead><tbody>${rows.map((row) => `<tr><td>${esc(row.users?.email || row.user_id)}</td><td>${esc(row.method_code)}</td><td>${esc(row.submitted_amount)} ${esc(row.submitted_currency)}</td><td>${esc(row.transaction_reference)}</td><td>${esc(row.expected_usd)} USD</td><td><div class="actions"><button class="btn small topup-approve" data-id="${row.id}">موافقة</button><button class="btn small danger topup-reject" data-id="${row.id}">رفض</button></div></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">لا توجد طلبات شحن معلقة.</div>'}`; $('#refreshTopups').onclick = load; $('#topups').querySelectorAll('.topup-approve').forEach((button) => button.onclick = () => reviewTopup(button.dataset.id, 'approve')); $('#topups').querySelectorAll('.topup-reject').forEach((button) => button.onclick = () => reviewTopup(button.dataset.id, 'reject')); }
-async function reviewTopup(id, decision) { const note = prompt(decision === 'approve' ? 'ملاحظة التحقق (اختيارية):' : 'سبب الرفض:', decision === 'approve' ? 'تم التحقق من العملية' : 'لم يتم التحقق من العملية'); if (note === null) return; await action(async () => { await api(`/top-up-requests/${id}/review`, { method: 'POST', body: JSON.stringify({ decision, note }) }); await load(); toast('تم تحديث طلب الشحن'); }); }
+const topupReasons = { not_found: 'لم يُعثر على تحويل لعنوانك بهذا الرقم', amount_mismatch: 'المبلغ الواصل لا يطابق المطلوب', outside_time_window: 'التحويل قبل إنشاء الطلب أو بعده بأكثر من 6 ساعات', provider_error: 'خطأ من API Syria', network_error: 'تعذر الاتصال بـ API Syria', not_configured: 'مفتاح API أو العنوان غير مهيأ' };
+function renderTopups(rows) {
+  const repeated = (txid) => txid && rows.filter((row) => row.claimed_txid === txid).length > 1;
+  const txCell = (row) => /^0x[0-9a-f]{64}$/i.test(row.claimed_txid || '') ? `<a href="https://bscscan.com/tx/${esc(row.claimed_txid)}" target="_blank" rel="noopener noreferrer" dir="ltr" style="word-break:break-all">${esc(row.claimed_txid)}</a>` : esc(row.claimed_txid || '—');
+  $('#topups').innerHTML = `<div class="toolbar"><div><h2>طلبات شحن تحتاج مراجعة</h2><span class="muted">عمليات لم تتأكد تلقائيًا. قبل الموافقة افتح رقم العملية وتأكد أن التحويل وصل إلى عنوانك وأنه يخص هذا المستخدم.</span></div><button class="btn secondary" id="refreshTopups">تحديث</button></div>${rows.length ? `<div class="table-wrap"><table><thead><tr><th>المستخدم</th><th>المطلوب</th><th>الواصل</th><th>رقم العملية</th><th>السبب</th><th>التاريخ</th><th>إجراء</th></tr></thead><tbody>${rows.map((row) => `<tr><td>${esc(row.users?.email || row.user_id)}</td><td>${esc(row.submitted_amount)} ${esc(row.submitted_currency)}</td><td>${row.chain_amount == null ? '—' : `<b>${esc(row.chain_amount)}</b>`}</td><td>${txCell(row)}${repeated(row.claimed_txid) ? '<br><span class="pill warn">نفس الرقم في أكثر من طلب</span>' : ''}</td><td>${esc(topupReasons[row.review_reason] || '—')}${row.provider_error ? `<br><small class="muted" dir="ltr">${esc(row.provider_error)}</small>` : ''}</td><td>${date(row.created_at)}</td><td><div class="actions"><button class="btn small topup-approve" data-id="${row.id}">موافقة</button><button class="btn small danger topup-reject" data-id="${row.id}">رفض</button></div></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">لا توجد طلبات بانتظار المراجعة.</div>'}`;
+  $('#refreshTopups').onclick = load;
+  $('#topups').querySelectorAll('.topup-approve').forEach((button) => button.onclick = () => approveTopup(rows.find((row) => row.id === button.dataset.id)));
+  $('#topups').querySelectorAll('.topup-reject').forEach((button) => button.onclick = () => rejectTopup(button.dataset.id));
+}
+function approveTopup(row) {
+  const suggested = row.chain_amount == null ? Number(row.expected_usd) : Math.floor(Number(row.chain_amount) * 100) / 100;
+  openModal(`اعتماد شحن — ${esc(row.users?.email || row.user_id)}`, `<div class="section-note">أدخل المبلغ الذي وصلك فعلًا. سيُضاف إلى رصيد المستخدم ولا يمكن استخدام رقم العملية مرة أخرى.</div><div class="form-grid"><label class="field">المبلغ المضاف (USD)<input name="amount" type="number" min="0.01" step="0.01" value="${esc(suggested)}" required></label><label class="field">ملاحظة (اختيارية)<input name="note" maxlength="1000"></label></div>`,
+    (form) => api(`/top-up-requests/${row.id}/review`, { method: 'POST', body: JSON.stringify({ decision: 'approve', amount: Number(form.get('amount')), note: form.get('note') }) }), 'إضافة الرصيد');
+}
+async function rejectTopup(id) { const note = prompt('سبب الرفض:', 'لم يتم التحقق من العملية'); if (note === null) return; await action(async () => { await api(`/top-up-requests/${id}/review`, { method: 'POST', body: JSON.stringify({ decision: 'reject', note }) }); await load(); toast('تم رفض الطلب'); }); }
 
 let withdrawalFilter = 'pending';
 const withdrawalStatus = { pending: ['معلق', 'warn'], approved: ['تم التحويل', ''], rejected: ['مرفوض', 'off'] };

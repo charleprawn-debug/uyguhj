@@ -2,7 +2,7 @@ import config from '../config';
 import { getPlatformSetting } from './platformSettings';
 
 type Json = Record<string, unknown>;
-type Verification = { ok: boolean; reason?: string; externalRef?: string; raw?: Json };
+type Verification = { ok: boolean; reason?: string; externalRef?: string; raw?: Json; chainAmount?: number; chainTime?: string; providerError?: string };
 
 const normalize = (value: unknown) => String(value ?? '').trim().replace(/[\s-]/g, '').toUpperCase();
 const decimal = (value: unknown): number | null => {
@@ -42,46 +42,43 @@ export async function verifySyriatel(amount: number, reference: string, createdA
   return { ok: true, externalRef: txRef, raw: { source: 'api_syria', transaction: tx } };
 }
 
+/** Looks a TXID up among the incoming USDT transfers of the platform wallet (GET resource=usdt&action=find_tx). */
 export async function verifyUsdtBep20(amount: number, reference: string, address: string, createdAt: string): Promise<Verification> {
   const apiKey = await getPlatformSetting('syria_api_key') || config.payments.syria.token;
   const baseUrl = await getPlatformSetting('syria_api_base_url') || config.payments.syria.baseUrl || 'https://apisyria.com/api/v1';
-  if (!apiKey || !address.trim()) return { ok: false, reason: 'not_configured' };
-  const result = await requestWithCredentials(
-    baseUrl,
-    apiKey,
-    { resource: 'usdt_bep20', action: 'find_tx', tx: normalize(reference), account_address: address.trim() },
-  );
-  if (!result.ok) return { ok: false, reason: result.reason };
+  const wallet = address.trim().toLowerCase();
+  if (!apiKey || !wallet) return { ok: false, reason: 'not_configured' };
+  const txid = reference.toLowerCase();
+  const result = await requestWithCredentials(baseUrl, apiKey, { resource: 'usdt', action: 'find_tx', network: 'bep20', address: address.trim(), tx: txid });
+  if (!result.ok) return { ok: false, reason: result.reason, providerError: result.error };
   const payload = (result.body?.data ?? {}) as Json;
-  const transaction = (payload.transaction ?? payload.tx) as Json | undefined;
-  if (payload.found !== true || !transaction || typeof transaction !== 'object') return { ok: false, reason: 'not_found' };
-  const tx = transaction;
-  const txRef = normalize(tx.txid ?? tx.tx_hash ?? tx.transaction_hash ?? tx.transaction_no ?? tx.tx ?? tx.id);
-  const txAmount = decimal(tx.amount ?? tx.value ?? tx.received_amount);
-  const txAddress = String(tx.account_address ?? tx.to_address ?? tx.to ?? tx.receiver ?? tx.address ?? '').trim().toLowerCase();
-  const txNetwork = normalize(tx.network ?? tx.chain ?? tx.token_network);
-  const status = normalize(tx.status ?? tx.state);
-  const acceptedStatus = ['CONFIRMED', 'SUCCESS', 'COMPLETED', 'PAID', 'OK'];
-  const acceptedNetwork = ['BEP20', 'BSC', 'BNB SMART CHAIN', 'BNBSMARTCHAIN'];
-  if (txRef !== normalize(reference) || txAmount === null || Math.abs(txAmount - amount) > Math.max(0.000001, amount * 0.000001)) {
-    return { ok: false, reason: 'amount_or_reference_mismatch' };
-  }
-  if (txAddress !== address.trim().toLowerCase() || !acceptedNetwork.includes(txNetwork) || !acceptedStatus.includes(status)) {
-    return { ok: false, reason: 'destination_network_or_status_mismatch' };
-  }
-  if (!hasRecentTimestamp(dateValue(tx), createdAt)) return { ok: false, reason: 'outside_time_window' };
-  return { ok: true, externalRef: txRef, raw: { source: 'api_syria', network: 'BEP20', transaction: tx } };
+  const transfers = (Array.isArray(payload.transactions) ? payload.transactions as Json[] : []).filter((tx) =>
+    String(tx.txid ?? '').toLowerCase() === txid
+    && String(tx.to ?? '').toLowerCase() === wallet
+    && normalize(tx.token) === 'USDT'
+    && normalize(tx.network) === 'BEP20');
+  if (!transfers.length) return { ok: false, reason: 'not_found' };
+  // One transaction can carry several transfers to the wallet.
+  const received = transfers.reduce((sum, tx) => sum + (decimal(tx.amount) ?? 0), 0);
+  const chainAmount = Math.round(received * 1e8) / 1e8;
+  const chainTime = syriaTime(transfers[0].datetime);
+  const found = { chainAmount, chainTime: chainTime === null ? undefined : new Date(chainTime).toISOString() };
+  // Exact match: the last decimals are what ties a transfer to one request.
+  if (Math.abs(chainAmount - amount) > 1e-8) return { ok: false, reason: 'amount_mismatch', ...found };
+  // Only transfers sent after this request was opened (and within 6 hours) are credited automatically.
+  const minutes = chainTime === null ? NaN : (chainTime - Date.parse(createdAt)) / 60000;
+  if (!(minutes >= -10 && minutes <= 360)) return { ok: false, reason: 'outside_time_window', ...found };
+  return { ok: true, externalRef: txid, raw: { source: 'api_syria', network: 'BEP20', transactions: transfers }, ...found };
 }
 
-function hasRecentTimestamp(value: unknown, createdAt: string): boolean {
-  if (!value) return false;
-  const txTime = Date.parse(String(value).replace(' ', 'T'));
-  const createdTime = Date.parse(createdAt);
-  if (!Number.isFinite(txTime) || !Number.isFinite(createdTime)) return false;
-  return Math.abs(txTime - createdTime) / 60000 <= 360;
+/** API SYRIA reports `datetime` as Syria time (UTC+03:00) without a zone. */
+function syriaTime(value: unknown): number | null {
+  const match = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)$/.exec(String(value ?? '').trim());
+  const time = match ? Date.parse(`${match[1]}T${match[2]}+03:00`) : NaN;
+  return Number.isFinite(time) ? time : null;
 }
 
-async function requestWithCredentials(baseUrl: string, apiKey: string, params: Record<string, string>): Promise<{ ok: boolean; body?: Json; reason?: string }> {
+async function requestWithCredentials(baseUrl: string, apiKey: string, params: Record<string, string>): Promise<{ ok: boolean; body?: Json; reason?: string; error?: string }> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), config.payments.syria.timeoutMs);
   try {
@@ -90,7 +87,7 @@ async function requestWithCredentials(baseUrl: string, apiKey: string, params: R
     Object.entries(params).forEach(([key, value]) => url.searchParams.set(key, value));
     const response = await fetch(url, { headers: { 'X-Api-Key': apiKey, Accept: 'application/json', 'User-Agent': 'ProxyPlatform-PaymentVerifier/1.0' }, signal: controller.signal });
     const body = await response.json() as Json;
-    if (!response.ok || body.success !== true) return { ok: false, reason: 'provider_error' };
+    if (!response.ok || body.success !== true) return { ok: false, reason: 'provider_error', error: `${response.status} ${String(body.error ?? '')}`.trim().slice(0, 200) };
     return { ok: true, body };
   } catch {
     return { ok: false, reason: 'network_error' };

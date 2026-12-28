@@ -18,14 +18,17 @@ import {
   saveAppDownloadsConfig,
 } from '../services/appDownloads';
 import { referralAdminRouter } from './referrals';
+import { alreadyCredited, claimReference, submittedTxid } from '../services/topupClaims';
 import adminUserRoutes from './adminUsers';
 import { freeTrialAdminRouter } from './freeTrials';
+import { supportAdminRouter } from './support';
 
 const router = Router();
 router.use(requireAuth, requireRole('admin'));
 router.use(referralAdminRouter);
 router.use(adminUserRoutes);
 router.use(freeTrialAdminRouter);
+router.use(supportAdminRouter);
 const featureKeys = ['advanced', 'sim', 'vpn', 'mock_location'];
 
 router.get('/overview', async (_req, res) => {
@@ -340,7 +343,9 @@ router.put('/app-downloads', async (req, res) => {
 
 router.get('/top-up-requests', async (req, res) => {
   const limit = Math.min(Math.max(Number(req.query.limit ?? 100), 1), 250);
-  let query = supabaseAdmin.from('wallet_topup_requests').select('id,user_id,method_code,submitted_amount,submitted_currency,expected_usd,transaction_reference,status,verification_source,admin_note,created_at,updated_at').order('created_at', { ascending: false }).limit(limit);
+  let query = supabaseAdmin.from('wallet_topup_requests').select('id,user_id,method_code,submitted_amount,submitted_currency,expected_usd,transaction_reference,status,verification_source,admin_note,created_at,updated_at,provider_payload').order('created_at', { ascending: false }).limit(limit);
+  // Pending means waiting for the admin: requests where the user never sent a number are left out.
+  if (req.query.status === 'pending') query = query.in('verification_source', ['manual_review', 'pending_review']);
   if (typeof req.query.status === 'string' && ['pending', 'verified', 'rejected', 'expired'].includes(req.query.status)) query = query.eq('status', req.query.status);
   const { data, error } = await query;
   if (error) return res.status(500).json({ error: { code: 'TOPUP_REQUESTS_UNAVAILABLE', message: 'Could not load top-up requests' } });
@@ -348,23 +353,39 @@ router.get('/top-up-requests', async (req, res) => {
   const userIds = [...new Set(rows.map((row) => row.user_id))];
   const { data: users } = userIds.length ? await supabaseAdmin.from('users').select('id,email,full_name').in('id', userIds) : { data: [] };
   const usersById = new Map((users ?? []).map((user) => [user.id, user]));
-  return res.json({ data: rows.map((row) => ({ ...row, users: usersById.get(row.user_id) ?? null })) });
+  return res.json({ data: rows.map(({ provider_payload: payload, ...row }) => ({
+    ...row,
+    claimed_txid: submittedTxid({ ...row, provider_payload: payload }),
+    review_reason: payload?.reviewReason ?? null,
+    provider_error: payload?.providerError ?? null,
+    chain_amount: payload?.chainAmount ?? null,
+    users: usersById.get(row.user_id) ?? null,
+  })) });
 });
 
 router.post('/top-up-requests/:id/review', async (req, res) => {
   const decision = String(req.body?.decision ?? '').toLowerCase();
   if (!['approve', 'reject'].includes(decision)) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Decision must be approve or reject' } });
   const adminNote = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 1000) : null;
-  if (decision === 'approve') {
-    const { data: request } = await supabaseAdmin.from('wallet_topup_requests').select('method_code').eq('id', req.params.id).maybeSingle();
-    if (request?.method_code === 'usdt_bep20') return res.status(409).json({ error: { code: 'API_VERIFICATION_REQUIRED', message: 'لا يمكن اعتماد شحن USDT يدويًا؛ يجب التحقق من العملية عبر API Syria.' } });
-  }
+  const { data: request } = await supabaseAdmin.from('wallet_topup_requests').select('id,method_code,status,expected_usd,transaction_reference,provider_payload').eq('id', req.params.id).maybeSingle();
+  if (!request || request.status !== 'pending') return res.status(409).json({ error: { code: 'TOPUP_REVIEW_FAILED', message: 'الطلب غير موجود أو تمت معالجته.' } });
+  const txid = submittedTxid(request);
   if (decision === 'reject') {
-    const { data, error } = await supabaseAdmin.from('wallet_topup_requests').update({ status: 'rejected', reviewed_by: req.user!.id, reviewed_at: new Date().toISOString(), admin_note: adminNote, updated_at: new Date().toISOString() }).eq('id', req.params.id).eq('status', 'pending').select('*').single();
+    const { data, error } = await supabaseAdmin.from('wallet_topup_requests').update({ status: 'rejected', transaction_reference: `pending-${request.id}`, provider_payload: { ...(request.provider_payload ?? {}), claimedTxid: txid }, reviewed_by: req.user!.id, reviewed_at: new Date().toISOString(), admin_note: adminNote, updated_at: new Date().toISOString() }).eq('id', request.id).eq('status', 'pending').select('*').single();
     if (error) return res.status(409).json({ error: { code: 'TOPUP_REVIEW_FAILED', message: error.message } });
     return res.json({ data });
   }
-  const { data, error } = await supabaseAdmin.rpc('approve_wallet_topup', { p_request_id: req.params.id, p_admin_id: req.user!.id, p_admin_note: adminNote });
+  const amount = req.body?.amount === undefined ? Number(request.expected_usd) : Math.round(Number(req.body.amount) * 100) / 100;
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 1_000_000) return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'أدخل المبلغ المراد إضافته.' } });
+  if (!txid) return res.status(409).json({ error: { code: 'TXID_MISSING', message: 'المستخدم لم يرسل رقم العملية.' } });
+  const duplicate = () => res.status(409).json({ error: { code: 'DUPLICATE_TRANSACTION_REFERENCE', message: 'رقم العملية شُحن مسبقًا، لا يمكن اعتماده مرة ثانية.' } });
+  try { if (await alreadyCredited(request.method_code, txid, request.id)) return duplicate(); } catch { return res.status(503).json({ error: { code: 'TOPUP_APPROVAL_FAILED', message: 'تعذر التحقق من رقم العملية. حاول مجددًا.' } }); }
+  const claim = await claimReference(request.method_code, txid, request.id);
+  if (claim === 'duplicate') return duplicate();
+  if (claim === 'failed') return res.status(409).json({ error: { code: 'TOPUP_APPROVAL_FAILED', message: 'تعذر اعتماد الطلب. حاول مجددًا.' } });
+  const { error: amountError } = await supabaseAdmin.from('wallet_topup_requests').update({ expected_usd: amount }).eq('id', request.id).eq('status', 'pending');
+  if (amountError) return res.status(409).json({ error: { code: 'TOPUP_APPROVAL_FAILED', message: amountError.message } });
+  const { data, error } = await supabaseAdmin.rpc('approve_wallet_topup', { p_request_id: request.id, p_admin_id: req.user!.id, p_admin_note: adminNote });
   if (error) return res.status(409).json({ error: { code: 'TOPUP_APPROVAL_FAILED', message: error.message } });
   const result = Array.isArray(data) ? data[0] : data;
   if (!result?.success) return res.status(409).json({ error: { code: 'TOPUP_APPROVAL_REJECTED', message: result?.message ?? 'Could not approve top-up' } });

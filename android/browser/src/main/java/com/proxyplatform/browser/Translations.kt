@@ -1489,4 +1489,47 @@ private fun translationsFreeTrials(): Map<String, Translation> = mapOf(
     ),
 )
 
-internal val TRANSLATIONS: Map<String, Translation> by lazy { translations0() + translations1() + translations2() + translationsReferrals() + translationsSharing() + translationsFreeTrials() }
+private fun translationsSupport(): Map<String, Translation> = mapOf(
+    "حوّل المبلغ كما هو تمامًا مع الكسور، وبدون خصم العمولة منه، ليُضاف تلقائيًا." to Translation(
+        "Send exactly this amount, decimals included and with fees not deducted from it, so it is added automatically.",
+        "ठीक यही राशि दशमलव सहित भेजें और शुल्क इसमें से न कटे, ताकि यह अपने-आप जुड़ जाए।",
+    ),
+    "تعذر تحميل حسابات الدعم." to Translation(
+        "Could not load the support accounts.",
+        "सहायता खाते लोड नहीं हो सके।",
+    ),
+    "لا يوجد تطبيق يمكنه فتح هذا الرابط." to Translation(
+        "No app can open this link.",
+        "कोई ऐप यह लिंक नहीं खोल सकता।",
+    ),
+    "التواصل مع الدعم" to Translation(
+        "Contact support",
+        "सहायता से संपर्क करें",
+    ),
+    "اختر الطريقة المناسبة لك" to Translation(
+        "Choose how to reach us",
+        "संपर्क का तरीका चुनें",
+    ),
+    "واتساب" to Translation(
+        "WhatsApp",
+        "WhatsApp",
+    ),
+    "تلغرام" to Translation(
+        "Telegram",
+        "Telegram",
+    ),
+    "لم تتم إضافة حسابات الدعم بعد." to Translation(
+        "Support accounts have not been added yet.",
+        "सहायता खाते अभी नहीं जोड़े गए हैं।",
+    ),
+    "هل تحتاج مساعدة؟" to Translation(
+        "Need help?",
+        "मदद चाहिए?",
+    ),
+    "إذا أردت الشحن بأي طريقة أخرى، يمكنك التواصل مع الدعم." to Translation(
+        "If you want to top up another way, contact support.",
+        "किसी और तरीके से टॉप-अप करने के लिए सहायता से संपर्क करें।",
+    ),
+)
+
+internal val TRANSLATIONS: Map<String, Translation> by lazy { translations0() + translations1() + translations2() + translationsReferrals() + translationsSharing() + translationsFreeTrials() + translationsSupport() }

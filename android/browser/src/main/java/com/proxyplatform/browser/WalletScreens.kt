@@ -48,7 +48,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 @Composable
-internal fun AccountScreen(email: String, onBack: () -> Unit, onWallet: () -> Unit, onReferrals: () -> Unit, onLogout: () -> Unit) {
+internal fun AccountScreen(api: BrowserApi, email: String, onBack: () -> Unit, onWallet: () -> Unit, onReferrals: () -> Unit, onLogout: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         PortalTopBar(tr("حسابي"), onBack) { TextButton(onClick = onLogout) { Text(tr("خروج")) } }
         PortalHero {
@@ -79,6 +79,7 @@ internal fun AccountScreen(email: String, onBack: () -> Unit, onWallet: () -> Un
                 Text("›", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
             }
         }
+        SupportSection(api)
         Text(tr("إدارة جلساتك وبيانات حسابك من مكان واحد."), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }
@@ -144,6 +145,7 @@ internal fun WalletScreen(api: BrowserApi, onBack: () -> Unit) {
                     val method = data?.optJSONObject("method")
                     val address = payment?.optString("address")?.takeIf(String::isNotBlank) ?: method?.optString("address").orEmpty()
                     Text(tr("حوّل {0} USDT على شبكة BEP20 إلى العنوان التالي فقط:", payment?.optString("payAmount")?.takeIf(String::isNotBlank) ?: amount), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(tr("حوّل المبلغ كما هو تمامًا مع الكسور، وبدون خصم العمولة منه، ليُضاف تلقائيًا."), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
                     Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(address.ifBlank { tr("العنوان غير مهيأ. تواصل مع الدعم.") }, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
@@ -172,5 +174,6 @@ internal fun WalletScreen(api: BrowserApi, onBack: () -> Unit) {
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 message?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall) }
         }
+        SupportSection(api, tr("إذا أردت الشحن بأي طريقة أخرى، يمكنك التواصل مع الدعم."))
     }
 }
