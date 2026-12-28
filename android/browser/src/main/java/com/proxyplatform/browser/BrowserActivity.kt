@@ -633,11 +633,22 @@ internal class BrowserController(private var activity: BrowserActivity) {
             }
         } else if (!restoreLazily) {
             tab.uri = initialUri
-            mainHandler.post {
-                if (tab in tabs && session.isOpen) selectTab(tab.id)
-            }
+            selectWhenOpened(tab, openerId = selectedTabId)
         }
         return tab
+    }
+
+    /**
+     * Gecko opens a popup session only after onNewSession has returned, so it is not open yet here.
+     * Wait for it: selecting earlier would open the session ourselves, which Gecko rejects.
+     * A user who has switched tabs in the meantime is left where they are.
+     */
+    private fun selectWhenOpened(tab: BrowserTab, openerId: String?, attemptsLeft: Int = 100) {
+        if (tab !in tabs || selectedTabId != openerId) return
+        if (tab.session.isOpen) selectTab(tab.id)
+        else if (attemptsLeft > 0) {
+            mainHandler.postDelayed({ selectWhenOpened(tab, openerId, attemptsLeft - 1) }, 50L)
+        }
     }
 
     fun selectTab(id: String) {
