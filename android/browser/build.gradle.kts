@@ -42,8 +42,8 @@ android {
         applicationId = "com.proxyplatform.browser"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.4.5"
+        versionCode = 12
+        versionName = "0.4.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField(
             "String",
