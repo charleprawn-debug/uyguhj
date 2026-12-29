@@ -587,9 +587,9 @@ private fun translations1(): Map<String, Translation> = mapOf(
         "Disables WebRTC entirely in the Gecko engine to prevent any possible leak.",
         "किसी भी लीक को रोकने के लिए Gecko इंजन में WebRTC पूरी तरह बंद करता है।",
     ),
-    "يمرر WebRTC بشكل طبيعي مع إخفاء الـ IP المحلي؛ مناسب عند استخدام VPN أو بروكسي يدعم UDP." to Translation(
-        "Passes WebRTC normally while hiding the local IP; suitable with a VPN or a UDP-capable proxy.",
-        "लोकल IP छिपाकर WebRTC सामान्य रूप से चलाता है; VPN या UDP वाली प्रॉक्सी के लिए उपयुक्त।",
+    "يعرض عنوان البروكسي لمواقع الفحص فقط؛ لا يمرر UDP الخاص بـ WebRTC عبر البروكسي." to Translation(
+        "Only shows the proxy address to checker sites; WebRTC UDP does not go through the proxy.",
+        "जाँच साइटों को सिर्फ़ प्रॉक्सी का पता दिखाता है; WebRTC का UDP प्रॉक्सी से नहीं जाता।",
     ),
     "يُبقي WebRTC مفعّلًا مع حصر مرشّحات ICE عبر البروكسي فقط وحجب الـ IP الحقيقي." to Translation(
         "Keeps WebRTC on, restricts ICE candidates to the proxy and hides your real IP.",
@@ -679,9 +679,9 @@ private fun translations1(): Map<String, Translation> = mapOf(
         "Estimated coordinates from IP location: {0}, {1}",
         "IP स्थान से अनुमानित निर्देशांक: {0}, {1}",
     ),
-    "دعم UDP: متاح (SOCKS5 UDP ASSOCIATE) · مناسب لتمرير WebRTC" to Translation(
-        "UDP: available (SOCKS5 UDP ASSOCIATE) · suitable for WebRTC",
-        "UDP: उपलब्ध (SOCKS5 UDP ASSOCIATE) · WebRTC के लिए उपयुक्त",
+    "دعم UDP: البروكسي ينقل UDP (تم الإرسال والاستقبال) · المتصفح لا يمرر WebRTC عبره" to Translation(
+        "UDP: the proxy carries it (sent and received) · the browser does not send WebRTC through it",
+        "UDP: प्रॉक्सी इसे भेजती है (भेजा और मिला) · ब्राउज़र WebRTC इससे नहीं भेजता",
     ),
     "دعم UDP: غير متاح (TCP فقط) · يُنصح بوضع «عبر البروكسي» أو «حظر WebRTC»" to Translation(
         "UDP: unavailable (TCP only) · use “Through proxy” or “Block WebRTC”",

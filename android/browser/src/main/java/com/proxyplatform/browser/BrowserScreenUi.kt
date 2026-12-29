@@ -517,7 +517,7 @@ internal fun BrowserScreen(controller: BrowserController) {
                         Text(when {
                             controller.activeWebrtcMode == "disabled" -> "WebRTC محظور بالكامل من محرك Gecko حسب إعدادات هذا الملف."
                             controller.directConnection -> "WebRTC مباشر مع حجب مرشّحات الشبكة المحلية. قد تكشف اتصالات STUN/TURN عنوانك العام."
-                            controller.activeWebrtcMode == "public" -> "WebRTC مفعّل بوضع التمرير الطبيعي (UDP/VPN) مع إخفاء عنوان الشبكة المحلية."
+                            controller.activeWebrtcMode == "public" -> "WebRTC مفعّل ويعرض عنوان البروكسي لمواقع الفحص فقط؛ لا يمر UDP عبر البروكسي."
                             else -> "WebRTC مفعّل مع حصر مرشّحات ICE عبر البروكسي وحجب عنوان IP المحلي لمنع أي تسريب."
                         }, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                         Text(if (controller.directConnection)

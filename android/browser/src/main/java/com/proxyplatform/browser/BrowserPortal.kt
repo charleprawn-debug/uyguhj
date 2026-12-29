@@ -1371,7 +1371,7 @@ private fun BrowserProfileEditor(
             Text(
                 when (fingerprint.normalizedWebrtcMode) {
                     "disabled" -> tr("يُعطِّل WebRTC بالكامل من محرك Gecko لمنع أي تسريب محتمل.")
-                    "public" -> tr("يمرر WebRTC بشكل طبيعي مع إخفاء الـ IP المحلي؛ مناسب عند استخدام VPN أو بروكسي يدعم UDP.")
+                    "public" -> tr("يعرض عنوان البروكسي لمواقع الفحص فقط؛ لا يمرر UDP الخاص بـ WebRTC عبر البروكسي.")
                     else -> tr("يُبقي WebRTC مفعّلًا مع حصر مرشّحات ICE عبر البروكسي فقط وحجب الـ IP الحقيقي.")
                 },
                 style = MaterialTheme.typography.bodySmall,
@@ -1454,7 +1454,7 @@ private fun BrowserProfileEditor(
                             Text("${geo.country} • ${geo.timeZone} • ${geo.suggestedLanguage}", color = Ink, style = MaterialTheme.typography.bodySmall)
                             Text(tr("إحداثيات تقديرية من موقع IP: {0}, {1}", geo.latitude, geo.longitude), color = Muted, style = MaterialTheme.typography.bodySmall)
                             Text(
-                                if (geo.udpSupported) tr("دعم UDP: متاح (SOCKS5 UDP ASSOCIATE) · مناسب لتمرير WebRTC")
+                                if (geo.udpSupported) tr("دعم UDP: البروكسي ينقل UDP (تم الإرسال والاستقبال) · المتصفح لا يمرر WebRTC عبره")
                                 else tr("دعم UDP: غير متاح (TCP فقط) · يُنصح بوضع «عبر البروكسي» أو «حظر WebRTC»"),
                                 color = if (geo.udpSupported) Secondary else Muted,
                                 style = MaterialTheme.typography.labelSmall,

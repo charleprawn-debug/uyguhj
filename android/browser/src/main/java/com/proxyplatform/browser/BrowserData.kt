@@ -1001,7 +1001,7 @@ internal object ProxyGeoProbe {
         }
     }
 
-    /** Tests whether an upstream SOCKS5 proxy accepts RFC 1928 UDP ASSOCIATE (0x03). */
+    /** Tests whether an upstream SOCKS5 proxy really carries UDP (RFC 1928 UDP ASSOCIATE). */
     private fun probeSocks5Udp(profile: BrowserProfile): Boolean = runCatching {
         java.net.Socket().use { s ->
             s.connect(java.net.InetSocketAddress(profile.host, profile.port), 4_000)
@@ -1029,15 +1029,20 @@ internal object ProxyGeoProbe {
             out.flush()
             val reply = readBytes(input, 4)
             if (reply[0].toInt() != 5 || reply[1].toInt() != 0) return@runCatching false
-            when (reply[3].toInt() and 0xff) {
-                1 -> readBytes(input, 4)
-                3 -> readBytes(input, readBytes(input, 1)[0].toInt() and 0xff)
-                4 -> readBytes(input, 16)
+            val relayHost = when (reply[3].toInt() and 0xff) {
+                1 -> java.net.InetAddress.getByAddress(readBytes(input, 4)).hostAddress
+                3 -> String(readBytes(input, readBytes(input, 1)[0].toInt() and 0xff), Charsets.US_ASCII)
+                4 -> java.net.InetAddress.getByAddress(readBytes(input, 16)).hostAddress
                 else -> return@runCatching false
             }
             val portBytes = readBytes(input, 2)
             val udpPort = ((portBytes[0].toInt() and 0xff) shl 8) or (portBytes[1].toInt() and 0xff)
-            udpPort in 1..65535
+            // Accepting the command proves nothing: send a datagram and wait for the answer
+            // while the TCP control connection (which owns the association) is still open.
+            udpPort in 1..65535 && UdpRelayProbe.relaysDatagrams(
+                // An unspecified bind address means "the proxy host itself".
+                java.net.InetSocketAddress(if (relayHost == "0.0.0.0" || relayHost == "0:0:0:0:0:0:0:0") profile.host else relayHost, udpPort),
+            )
         }
     }.getOrDefault(false)
 
