@@ -43,6 +43,16 @@ class BrowserPolicyTest {
         }
     }
 
+    @Test fun permitsTrackingLinksWithCharactersGeckoAccepts() {
+        val link = "https://r.example.net/o/out?it=5&ua=Mozilla%2F5.0%20(Android)&subid25={subid25}"
+        assertTrue(BrowserPolicy.allowsNavigation(link))
+        assertEquals(link.replace("{", "%7B").replace("}", "%7D"), BrowserPolicy.webAddress(link))
+        assertEquals("https://example.com/a%5B1%5D?q=a%7Cb&p=100%25#x%23y",
+            BrowserPolicy.webAddress("https://example.com/a[1]?q=a|b&p=100%#x#y"))
+        assertTrue(BrowserLibrary.safePage(link))
+        assertFalse(BrowserPolicy.allowsNavigation("https://exa{mple}.com/"))
+    }
+
     @Test fun permitsOnlyWebNavigationAndBlankPopups() {
         assertTrue(BrowserPolicy.allowsNavigation("about:blank"))
         assertTrue(BrowserPolicy.allowsNavigation("https://accounts.google.com"))
