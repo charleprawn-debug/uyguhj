@@ -333,7 +333,13 @@
               if (typeof page.RTCPeerConnectionIceEvent === "function" && typeof pc.dispatchEvent === "function") {
                 const evInit = new page.Object();
                 evInit.candidate = iceCandidate;
-                pc.dispatchEvent(new page.RTCPeerConnectionIceEvent("icecandidate", evInit));
+                const event = new page.RTCPeerConnectionIceEvent("icecandidate", evInit);
+                pc.dispatchEvent(event);
+                // Gecko delivers a synthetic event to addEventListener listeners only, never to
+                // the pc.onicecandidate attribute, which most pages use: call that one directly.
+                const target = pc.wrappedJSObject || pc;
+                const handler = target.onicecandidate;
+                if (typeof handler === "function") Reflect.apply(handler, target, cloneInto([event], page, { wrapReflectors: true }));
               }
             } catch (_) {}
           };
