@@ -1,0 +1,59 @@
+name: GeckoView UDP engine (prototype)
+
+# Builds Firefox 157 with engine/apply_patch.py and runs the relay test against it.
+on:
+  workflow_dispatch:
+  push:
+    branches: [engine/geckoview-udp-relay]
+    paths: ["engine/**", ".github/workflows/geckoview-udp-engine.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: geckoview-udp-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop-proof:
+    name: Patched Firefox relay test (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      GECKO_TAG: FIREFOX_157_0_RELEASE
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Fetch Firefox source
+        run: git clone --depth 1 --branch "$GECKO_TAG" https://github.com/mozilla-firefox/firefox.git "$RUNNER_TEMP/firefox"
+      - name: Apply the UDP relay patch
+        run: |
+          python3 engine/apply_patch.py "$RUNNER_TEMP/firefox"
+          git -C "$RUNNER_TEMP/firefox" diff > udp-relay.patch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: udp-relay-patch
+          path: udp-relay.patch
+      - name: Install build toolchain
+        working-directory: ${{ runner.temp }}/firefox
+        run: |
+          cat > mozconfig <<'CONFIG'
+          ac_add_options --enable-application=browser
+          ac_add_options --enable-optimize
+          ac_add_options --disable-debug
+          ac_add_options --disable-debug-symbols
+          ac_add_options --disable-tests
+          ac_add_options --without-wasm-sandboxed-libraries
+          mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj
+          CONFIG
+          ./mach --no-interactive bootstrap --application-choice browser
+      - name: Build
+        working-directory: ${{ runner.temp }}/firefox
+        run: ./mach build
+      - name: Run the relay test
+        run: |
+          curl -sSfL https://github.com/mozilla/geckodriver/releases/download/v0.36.0/geckodriver-v0.36.0-linux64.tar.gz | sudo tar xz -C /usr/local/bin
+          python3 engine/test/relay_test.py "$RUNNER_TEMP/firefox/obj/dist/bin/firefox"
