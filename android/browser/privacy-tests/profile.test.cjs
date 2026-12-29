@@ -157,8 +157,8 @@ function realm(override = {}) {
       return this._local;
     }
     dispatchEvent(ev) {
+      // Like Gecko: a synthetic event never reaches the onicecandidate attribute.
       this._events.push(ev);
-      if (ev.type === "icecandidate" && typeof this.onicecandidate === "function") this.onicecandidate(ev);
       return true;
     }
   }
@@ -198,6 +198,7 @@ function realm(override = {}) {
       }
       return fn;
     },
+    cloneInto: value => value,
     setTimeout,
   });
   return { page, originals };
