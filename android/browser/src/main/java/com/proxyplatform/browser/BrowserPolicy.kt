@@ -10,6 +10,23 @@ import java.util.Locale
 internal object BrowserPolicy {
     private val scheme = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:")
 
+    // Characters Gecko accepts after the host but java.net.URI rejects: ad and
+    // tracking links often carry them, e.g. "subid25={subid25}" or a lone "%".
+    private val strictUriIllegal = Regex("""%(?![0-9A-Fa-f]{2})|[{}|^`"<>\[\]]""")
+
+    /** Percent-encodes those characters in the path, query and fragment only; the host stays strict. */
+    fun encodeForParsing(address: String): String {
+        val authorityStart = address.indexOf("//").takeIf { it >= 0 }?.plus(2) ?: return address
+        val end = address.indexOfAny(charArrayOf('/', '?', '#'), authorityStart)
+        if (end < 0) return address
+        val rest = strictUriIllegal.replace(address.substring(end)) { "%%%02X".format(Locale.ROOT, it.value[0].code) }
+        // Only one "#" may start the fragment.
+        val fragment = rest.indexOf('#')
+        val safeRest = if (fragment < 0) rest else
+            rest.substring(0, fragment + 1) + rest.substring(fragment + 1).replace("#", "%23")
+        return address.substring(0, end) + safeRest
+    }
+
     fun profileKey(profileId: String): String {
         require(profileId.isNotBlank() && profileId.length <= 256) { "Invalid profile ID" }
         return MessageDigest.getInstance("SHA-256").digest(profileId.toByteArray(Charsets.UTF_8))
@@ -33,7 +50,7 @@ internal object BrowserPolicy {
             else -> return search(value, searchEngine)
         }
         return runCatching {
-            val uri = URI(candidate)
+            val uri = URI(encodeForParsing(candidate))
             val authority = uri.rawAuthority ?: return null
             if ('@' in authority || authority.isBlank()) return null
             // IDN conversion permits international domains without changing query escaping.

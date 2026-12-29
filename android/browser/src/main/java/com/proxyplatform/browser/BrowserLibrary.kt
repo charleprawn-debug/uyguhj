@@ -71,7 +71,7 @@ internal data class BrowserLibrary(
         val engines = setOf("google", "duckduckgo", "brave")
         fun safePage(url: String): Boolean =
             url.length <= 8192 && (url.startsWith("https://") || url.startsWith("http://")) &&
-                BrowserPolicy.webAddress(url) == url
+                BrowserPolicy.webAddress(url) == BrowserPolicy.encodeForParsing(url)
     }
 }
 
