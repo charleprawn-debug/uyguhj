@@ -208,4 +208,33 @@ edit("dom/media/webrtc/transport/nricectx.cpp",
      "  if (proxy_config_->GetForceProxy()) {\n",
      "  if (proxy_config_->GetForceProxy() && !getenv(\"KUN_UDP_RELAY\")) {\n")
 
+# A hidden host candidate (no_host, as proxy profiles use) is never
+# trickle-paired in stock nICEr: pairing is inside the trickle-callback
+# branch that hidden candidates skip, so it depends entirely on whether
+# StartChecks happens after gathering. Pair initialized candidates even
+# when hidden, without telling the page about them. Only the host
+# candidate actually pairs; srflx/prflx pairing is a no-op in nICEr.
+edit("dom/media/webrtc/transport/third_party/nICEr/src/ice/ice_ctx.cpp",
+     """      if (ctx->trickle_cb && cand &&
+          !nr_ice_ctx_hide_candidate(ctx, cand)) {
+        ctx->trickle_cb(ctx->trickle_cb_arg, ctx, cand->stream, cand->component_id, cand);
+
+        if (nr_ice_ctx_pair_new_trickle_candidates(ctx, cand)) {
+          r_log(LOG_ICE,LOG_ERR, "ICE(%s): All could not pair new trickle candidate",ctx->label);
+          /* But continue */
+        }
+      }
+""",
+     """      if (ctx->trickle_cb && cand &&
+          !nr_ice_ctx_hide_candidate(ctx, cand)) {
+        ctx->trickle_cb(ctx->trickle_cb_arg, ctx, cand->stream, cand->component_id, cand);
+      }
+      if (cand && getenv("KUN_UDP_RELAY")) {
+        if (nr_ice_ctx_pair_new_trickle_candidates(ctx, cand)) {
+          r_log(LOG_ICE,LOG_ERR, "ICE(%s): All could not pair new trickle candidate",ctx->label);
+          /* But continue */
+        }
+      }
+""")
+
 print("KUN UDP relay patch applied")

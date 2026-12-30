@@ -233,7 +233,12 @@ def browse(relay_port, proxied, mode="distinct"):
     result.update(leaked=len(leaked), relayed=len(relayed), relaySummary=dict(summary))
     if relay_port and not result.get("received"):
         try:
-            lines = open(log_file.name, errors="replace").read().splitlines()
+            # MOZ_LOG_FILE is a base name: Firefox writes <base>.moz_log and
+            # per-child-process siblings, not the exact path.
+            import glob
+            lines = []
+            for path in sorted(glob.glob(log_file.name + "*")):
+                lines += open(path, errors="replace").read().splitlines()
             interesting = [l for l in lines if any(k in l for k in
                            ("ICE", "CAND", "PAIR", "STUN", "candidate", "pair"))]
             print(f"--- mtransport log tail ({len(interesting)} lines) ---", flush=True)
