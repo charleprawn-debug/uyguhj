@@ -12,7 +12,7 @@ ports) also runs and is printed as a diagnostic: two profiles behind the very
 same proxy exit calling each other is not the product case, so it does not
 gate the result, but its outcome stays visible in the log either way.
 """
-import asyncio, collections, http.server, json, os, socket, struct, subprocess, sys, threading, time, urllib.request
+import asyncio, collections, http.server, json, os, socket, struct, subprocess, sys, tempfile, threading, time, urllib.request
 
 FIREFOX = sys.argv[1] if len(sys.argv) > 1 else ""
 RELAY_PORT, COOKIE = 9999, bytes.fromhex("2112a442")
@@ -128,6 +128,7 @@ for(const who of ["a","b"]){
     out.candidates.push(e.candidate.candidate);addCandidate(other,e.candidate);}};
   pc.oniceconnectionstatechange=()=>{out.states.push(who+" ice="+pc.iceConnectionState);
     if(a.iceConnectionState==="failed"&&b.iceConnectionState==="failed")finish("ice-failed");};
+  pc.onicecandidateerror=e=>out.errors.push(who+" candidateerror "+e.errorCode+" "+e.errorText+" "+(e.url||""));
   pc.onicegatheringstatechange=()=>out.states.push(who+" gathering="+pc.iceGatheringState);
   pc.onconnectionstatechange=()=>out.states.push(who+" connection="+pc.connectionState);
 }
@@ -148,7 +149,9 @@ setInterval(async()=>{
   const rows=[];
   for(const who of ["a","b"]){
     try{const stats=await peers[who].getStats();
-      stats.forEach(s=>{if(s.type==="candidate-pair")rows.push({peer:who,state:s.state,
+      stats.forEach(s=>{if(s.type==="local-candidate"||s.type==="remote-candidate")
+        rows.push({peer:who,type:s.type,candidateType:s.candidateType,address:s.address,port:s.port,protocol:s.protocol});
+        if(s.type==="candidate-pair")rows.push({peer:who,state:s.state,
         nominated:!!s.nominated,requestsSent:s.requestsSent??null,
         requestsReceived:s.requestsReceived??null,responsesSent:s.responsesSent??null,
         responsesReceived:s.responsesReceived??null,bytesSent:s.bytesSent??null,
@@ -190,6 +193,12 @@ def browse(relay_port, proxied, mode="distinct"):
     env.pop("KUN_UDP_RELAY", None)
     if relay_port:
         env["KUN_UDP_RELAY"] = str(relay_port)
+    # ICE internals, printed only when a relay browse fails to connect, so a
+    # failed CI cycle still says where pairing/checking stopped.
+    log_file = tempfile.NamedTemporaryFile(prefix="kun-ice-", suffix=".log", delete=False)
+    log_file.close()
+    env["MOZ_LOG"] = "timestamp,mtransport:4"
+    env["MOZ_LOG_FILE"] = log_file.name
     gecko = subprocess.Popen(["geckodriver", "--port", "4555"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(2)
     prefs = {
@@ -222,6 +231,17 @@ def browse(relay_port, proxied, mode="distinct"):
         gecko.kill(); gecko.wait()
     summary = collections.Counter(f"{ip}:{port} {kind}" for ip, port, kind, _ in relayed)
     result.update(leaked=len(leaked), relayed=len(relayed), relaySummary=dict(summary))
+    if relay_port and not result.get("received"):
+        try:
+            lines = open(log_file.name, errors="replace").read().splitlines()
+            interesting = [l for l in lines if any(k in l for k in
+                           ("ICE", "CAND", "PAIR", "STUN", "candidate", "pair"))]
+            print(f"--- mtransport log tail ({len(interesting)} lines) ---", flush=True)
+            for line in interesting[-120:]:
+                print(line[:300], flush=True)
+            print("--- end mtransport log ---", flush=True)
+        except OSError as e:
+            print("mtransport log unreadable:", e, flush=True)
     return result
 
 def main():

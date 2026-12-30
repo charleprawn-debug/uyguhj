@@ -46,6 +46,21 @@ static NetAddr KunLoopback(uint16_t aPort) {
   prAddr.inet.port = PR_htons(aPort);
   return NetAddr(&prAddr);
 }
+
+// The address ICE believes this socket has. It must never be loopback:
+// nICEr refuses to pair a loopback local candidate with a non-loopback
+// remote one, so reporting the real 127.0.0.1 bind address (which the
+// default-address lookup socket does, poisoning local address selection)
+// silently prevents every ICE check. A documentation-range placeholder
+// keeps pairing working without revealing the real LAN address; the
+// srflx candidate carries the proxy exit address sites should see.
+static nsCString KunVirtualAddr(const nsCString& aRequested) {
+  if (aRequested.IsEmpty() || aRequested.EqualsLiteral("0.0.0.0") ||
+      aRequested.Find("127.") == 0) {
+    return nsCString("192.0.2.1");
+  }
+  return aRequested;
+}
 """)
 
 # Only the WebRTC sockets carry a STUN filter; other UDP users are untouched.
@@ -65,9 +80,29 @@ edit(PARENT, "  if (aHost.IsEmpty()) {\n    rv = sock->Init(",
     rv = sock->Init(""")
 
 # The child insists on the address it asked for; only the port is real.
+# Wildcard/loopback requests get the virtual address instead (see above).
 edit(PARENT, "  uint16_t port;\n  if (NS_FAILED(localAddr->GetPort(&port))) {\n    FireInternalError(__LINE__);\n    return IPC_OK();\n  }\n",
      "  uint16_t port;\n  if (NS_FAILED(localAddr->GetPort(&port))) {\n    FireInternalError(__LINE__);\n    return IPC_OK();\n  }\n\n"
-     "  if (mKunRelayPort && !aAddressInfo.addr().IsEmpty()) {\n    addr = aAddressInfo.addr();\n  }\n")
+     "  if (mKunRelayPort) {\n    addr = KunVirtualAddr(aAddressInfo.addr());\n  }\n")
+
+# connect() is only used to learn the default local address. In relay mode
+# it must not connect the loopback-bound socket to the outside, and the
+# address it reports back must be the virtual one, not 127.0.0.1.
+edit(PARENT, """  UDPSOCKET_LOG(("%s: %s:%u", __FUNCTION__, aAddressInfo.addr().get(),
+                 aAddressInfo.port()));
+  if (NS_FAILED(
+          ConnectInternal(aSocket, aAddressInfo.addr(), aAddressInfo.port()))) {
+""", """  UDPSOCKET_LOG(("%s: %s:%u", __FUNCTION__, aAddressInfo.addr().get(),
+                 aAddressInfo.port()));
+  if (mKunRelayPort) {
+    SendConnectResponse(
+        aReturnThread,
+        UDPAddressInfo(KunVirtualAddr(mAddress.addr()), mAddress.port()));
+    return;
+  }
+  if (NS_FAILED(
+          ConnectInternal(aSocket, aAddressInfo.addr(), aAddressInfo.port()))) {
+""")
 
 edit(PARENT, """    case UDPSocketAddr::TNetAddr: {
       const NetAddr& addr(aAddr.get_NetAddr());
