@@ -48,7 +48,11 @@ class BrowserProfileIsolationTest {
         instrumentation.waitForIdleSync()
     }
 
-    private fun startProfile(id: String, httpProxyPort: Int? = null) {
+    private fun startProfile(
+        id: String,
+        httpProxyPort: Int? = null,
+        trackerBlockingEnabled: Boolean = false,
+    ) {
         val failed = AtomicBoolean(false)
         ActivityScenario.launch<BrowserHomeActivity>(Intent(context, BrowserHomeActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)).use { portal ->
@@ -66,6 +70,7 @@ class BrowserProfileIsolationTest {
                     putExtra(EXTRA_PROFILE_ID, id)
                     putExtra("kun.browser.profile_name", "اختبار عزل محلي")
                     putExtra("kun.browser.location_mode", "off")
+                    putExtra(EXTRA_TRACKER_BLOCKING, trackerBlockingEnabled)
                 }
                 BrowserEngineLauncher.launch(activity, intent, onFailure = { failed.set(true) })
             }
@@ -134,6 +139,22 @@ class BrowserProfileIsolationTest {
         } finally {
             proxy.close()
             origin.close()
+            leaveTestProfile()
+        }
+    }
+
+    @Test fun enabledTrackerBlockingInitializesOnTheRealGeckoRuntime() {
+        val server = ProbeServer("""<!doctype html><meta charset="utf-8">
+            <script>addEventListener('load',()=>fetch('/report?result=KUN_TRACKER_BLOCKING_READY'))</script>""")
+        try {
+            startProfile("tracker-enabled-${UUID.randomUUID()}", trackerBlockingEnabled = true)
+            navigate("http://127.0.0.1:${server.port}/tracker-check")
+            assertTrue(
+                "The profile with local tracker blocking enabled did not become usable on GeckoView",
+                waitForResult(server, "KUN_TRACKER_BLOCKING_READY"),
+            )
+        } finally {
+            server.close()
             leaveTestProfile()
         }
     }

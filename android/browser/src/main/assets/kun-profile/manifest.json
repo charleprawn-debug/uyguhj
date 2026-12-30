@@ -9,13 +9,15 @@
     }
   },
   "background": {
-    "scripts": ["background.js"],
+    "scripts": ["tracker-shield.js", "background.js"],
     "persistent": true
   },
   "permissions": [
     "http://*/*",
     "https://*/*",
     "nativeMessaging",
-    "geckoViewAddons"
+    "geckoViewAddons",
+    "webRequest",
+    "webRequestBlocking"
   ]
 }

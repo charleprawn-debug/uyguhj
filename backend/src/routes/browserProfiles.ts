@@ -217,6 +217,7 @@ function mapProfileRow(row: Record<string, any>) {
     name: row.name,
     groupName: row.group_name ?? '',
     notes: row.notes ?? '',
+    trackerBlockingEnabled: row.tracker_blocking_enabled === true,
     tags: Array.isArray(row.tags) ? row.tags : [],
     proxyId: row.proxy_id ?? 'manual',
     protocol: row.protocol ?? 'socks5',
@@ -299,6 +300,7 @@ router.get('/', async (req, res) => {
     .from('browser_profiles')
     .select(
       'profile_id,name,group_name,notes,tags,proxy_id,protocol,host,port,username_encrypted,password_encrypted,' +
+      'tracker_blocking_enabled,' +
       'language_mode,language,time_zone_mode,time_zone,location_mode,latitude,longitude,' +
       'detected_country,detected_city,detected_ip,detected_country_code,detected_locale,detected_time_zone,detected_latitude,detected_longitude,' +
       'fingerprint,library_json,sync_version,state_revision,state_sha256,state_size_bytes,state_cookie_count,' +
@@ -367,6 +369,9 @@ router.put('/:profileId', async (req, res) => {
 
   const languageMode = VALID_LANGUAGE_MODES.has(body.languageMode) ? body.languageMode : 'auto';
   const locationMode = VALID_LOCATION_MODES.has(body.locationMode) ? body.locationMode : 'auto';
+  if (body.trackerBlockingEnabled !== undefined && typeof body.trackerBlockingEnabled !== 'boolean') {
+    return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'إعداد حظر المتتبّعات غير صالح.' } });
+  }
 
   let fingerprintInput: Record<string, unknown> | undefined;
   let libraryJson: Record<string, unknown> | undefined;
@@ -399,7 +404,7 @@ router.put('/:profileId', async (req, res) => {
 
   const { data: existing, error: existingError } = await supabaseAdmin
     .from('browser_profiles')
-    .select('sync_version,fingerprint,library_json,username_encrypted,password_encrypted,deleted_at,state_revision,state_sha256,state_size_bytes,state_cookie_count,state_synced_at')
+    .select('sync_version,fingerprint,library_json,username_encrypted,password_encrypted,deleted_at,state_revision,state_sha256,state_size_bytes,state_cookie_count,state_synced_at,tracker_blocking_enabled')
     .eq('user_id', req.user!.id)
     .eq('profile_id', profileId)
     .maybeSingle();
@@ -424,6 +429,9 @@ router.put('/:profileId', async (req, res) => {
     name,
     group_name: str(body.groupName, 120),
     notes: rawStr(body.notes, 2000),
+    tracker_blocking_enabled: body.trackerBlockingEnabled === undefined
+      ? Boolean(existing?.tracker_blocking_enabled)
+      : body.trackerBlockingEnabled,
     tags: sanitizeTags(body.tags),
     proxy_id: proxyId,
     protocol,
@@ -461,6 +469,7 @@ router.put('/:profileId', async (req, res) => {
     .upsert(record, { onConflict: 'user_id,profile_id' })
     .select(
       'profile_id,name,group_name,notes,tags,proxy_id,protocol,host,port,username_encrypted,password_encrypted,' +
+      'tracker_blocking_enabled,' +
       'language_mode,language,time_zone_mode,time_zone,location_mode,latitude,longitude,' +
       'detected_country,detected_city,detected_ip,detected_country_code,detected_locale,detected_time_zone,detected_latitude,detected_longitude,' +
       'fingerprint,library_json,sync_version,state_revision,state_sha256,state_size_bytes,state_cookie_count,' +

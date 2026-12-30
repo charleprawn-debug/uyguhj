@@ -235,6 +235,7 @@ class BrowserHomeActivity : ComponentActivity() {
             putExtra("kun.browser.detected_ip", profile.detectedIp)
             putExtra("kun.browser.profile_name", profile.name)
             putExtra("kun.browser.profile_id", profile.id)
+            putExtra(EXTRA_TRACKER_BLOCKING, profile.trackerBlockingEnabled)
             putExtra(EXTRA_FINGERPRINT_JSON, profile.resolvedFingerprint.toJson().toString())
         }
         lastOpenedProfileId = profile.id
@@ -1230,6 +1231,7 @@ private fun BrowserProfileEditor(
     var name by remember(initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
     var groupName by remember(initial?.id) { mutableStateOf(initial?.groupName.orEmpty()) }
     var notes by remember(initial?.id) { mutableStateOf(initial?.notes.orEmpty()) }
+    var trackerBlockingEnabled by remember(initial?.id) { mutableStateOf(initial?.trackerBlockingEnabled ?: false) }
     var proxyId by remember(initial?.id) { mutableStateOf(initial?.proxyId ?: "manual") }
     var protocol by remember(initial?.id) { mutableStateOf(initial?.protocol ?: "socks5") }
     var host by remember(initial?.id) { mutableStateOf(initial?.host.orEmpty()) }
@@ -1261,6 +1263,7 @@ private fun BrowserProfileEditor(
     val dirty = name != initial?.name.orEmpty() ||
         groupName != initial?.groupName.orEmpty() ||
         notes != initial?.notes.orEmpty() ||
+        trackerBlockingEnabled != (initial?.trackerBlockingEnabled ?: false) ||
         host != initial?.host.orEmpty() ||
         port != initial?.port?.takeIf { it > 0 }?.toString().orEmpty() ||
         username != initial?.username.orEmpty() || password != initial?.password.orEmpty() ||
@@ -1287,6 +1290,29 @@ private fun BrowserProfileEditor(
                 groupName = if (groupName == it) "" else it
             }
             OutlinedTextField(value = notes, onValueChange = { notes = it.take(500) }, modifier = Modifier.fillMaxWidth(), label = { Text(tr("ملاحظات (اختياري)")) }, placeholder = { Text(tr("مثال: البريد المرتبط أو ملاحظات الحساب")) }, maxLines = 3, shape = RoundedCornerShape(14.dp))
+
+            SectionRule(tr("حظر المتتبّعات"))
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, Line),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(tr("حظر طلبات المتتبّعات"), color = Ink, fontWeight = FontWeight.Bold)
+                        Text(
+                            tr("يحظر الطلبات المطابقة لملف القواعد المحلي الذي أضفته فقط. لا يزوّر الردود ولا يضيف قوائم أو خوادم أخرى."),
+                            color = Muted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Switch(checked = trackerBlockingEnabled, onCheckedChange = { trackerBlockingEnabled = it })
+                }
+            }
 
             SectionRule(tr("حماية عالية بدون عزل"))
             Card(
@@ -1520,6 +1546,7 @@ private fun BrowserProfileEditor(
                             detectedIp = detected?.ip.orEmpty(),
                             groupName = groupName.trim(),
                             notes = notes.trim(),
+                            trackerBlockingEnabled = trackerBlockingEnabled,
                             tags = initial?.tags ?: emptyList(),
                             fingerprint = fingerprint,
                             syncVersion = initial?.syncVersion ?: 1L,

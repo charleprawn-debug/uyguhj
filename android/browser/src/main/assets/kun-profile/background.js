@@ -4,6 +4,7 @@ let registration;
 let initializing = false;
 let initialized = false;
 let attempts = 0;
+let trackerListener;
 const MAX_ATTEMPTS = 60;
 
 async function initializeProfile() {
@@ -14,6 +15,15 @@ async function initializeProfile() {
   try {
     const config = await browser.runtime.sendNativeMessage("kun.browser", { action: "profile-environment" });
     if (!config || config.version !== 1) throw new Error("Missing profile identity");
+    if (config.trackerBlockingEnabled === true) {
+      stage = "tracker-rules";
+      const response = await fetch(browser.runtime.getURL("tracker-rules.txt"));
+      if (!response.ok) throw new Error("Local tracker rules unavailable");
+      const rules = await response.text();
+      const parsed = KunTrackerShield.parseList(rules);
+      stage = "tracker-api";
+      trackerListener = KunTrackerShield.install(parsed, browser.webRequest);
+    }
     stage = "registration";
     registration = await browser.contentScripts.register({
       matches: ["http://*/*", "https://*/*"],
@@ -40,6 +50,10 @@ async function initializeProfile() {
     if (registration) {
       await registration.unregister().catch(() => {});
       registration = undefined;
+    }
+    if (trackerListener && browser.webRequest && browser.webRequest.onBeforeRequest) {
+      browser.webRequest.onBeforeRequest.removeListener(trackerListener);
+      trackerListener = undefined;
     }
     if (attempts < MAX_ATTEMPTS) setTimeout(initializeProfile, 250);
   } finally {

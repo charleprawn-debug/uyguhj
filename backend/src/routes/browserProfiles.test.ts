@@ -208,6 +208,7 @@ describe('Browser Profiles Cloud Sync API', () => {
     expect(putRes.body.data.password).toBe('super-secret-password');
     expect(putRes.body.data.fingerprint).toEqual(fingerprint);
     expect(putRes.body.data.groupName).toBe('Ads');
+    expect(putRes.body.data.trackerBlockingEnabled).toBe(false);
 
     // Verify credentials are encrypted in storage
     const stored = profileRows.get('user-1::prof-1')!;
@@ -223,6 +224,33 @@ describe('Browser Profiles Cloud Sync API', () => {
     expect(listRes.body.data.profiles).toHaveLength(1);
     expect(listRes.body.data.profiles[0].fingerprint).toEqual(fingerprint);
     expect(listRes.body.data.profiles[0].password).toBe('super-secret-password');
+  });
+
+  it('syncs tracker blocking and preserves it when an older client omits the field', async () => {
+    const create = await request(app)
+      .put('/api/v1/me/browser-profiles/prof-tracker')
+      .set(authHeader)
+      .send({ name: 'Tracker test', proxyId: 'direct', protocol: 'direct', port: 0, trackerBlockingEnabled: true });
+    expect(create.status).toBe(200);
+    expect(create.body.data.trackerBlockingEnabled).toBe(true);
+
+    const legacyUpdate = await request(app)
+      .put('/api/v1/me/browser-profiles/prof-tracker')
+      .set(authHeader)
+      .send({ name: 'Tracker test', proxyId: 'direct', protocol: 'direct', port: 0 });
+    expect(legacyUpdate.status).toBe(200);
+    expect(legacyUpdate.body.data.trackerBlockingEnabled).toBe(true);
+
+    const listed = await request(app).get('/api/v1/me/browser-profiles').set(authHeader);
+    expect(listed.body.data.profiles.find((profile: any) => profile.id === 'prof-tracker').trackerBlockingEnabled).toBe(true);
+  });
+
+  it('rejects a non-boolean tracker blocking option', async () => {
+    const response = await request(app)
+      .put('/api/v1/me/browser-profiles/prof-tracker-invalid')
+      .set(authHeader)
+      .send({ name: 'Invalid option', proxyId: 'direct', protocol: 'direct', port: 0, trackerBlockingEnabled: 'true' });
+    expect(response.status).toBe(400);
   });
 
   it('uploads and downloads encrypted profile state with SHA-256 verification and knownRevision shortcut', async () => {

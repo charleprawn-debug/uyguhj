@@ -92,6 +92,7 @@ private const val EXTRA_PROXY_USERNAME = "kun.browser.proxy_username"
 private const val EXTRA_PROXY_PASSWORD = "kun.browser.proxy_password"
 private const val EXTRA_PROFILE_NAME = "kun.browser.profile_name"
 internal const val EXTRA_PROFILE_ID = "kun.browser.profile_id"
+internal const val EXTRA_TRACKER_BLOCKING = "kun.browser.tracker_blocking"
 internal const val EXTRA_FINGERPRINT_JSON = "kun.browser.fingerprint_json"
 internal const val EXTRA_SYNC_PROFILE_ID = "kun.browser.sync_profile_id"
 private const val EXTRA_LOCATION_MODE = "kun.browser.location_mode"
@@ -120,13 +121,14 @@ internal data class BrowserLaunchConfig(
     val longitude: String,
     val detectedIp: String = "",
     val fingerprintJson: String = "",
+    val trackerBlockingEnabled: Boolean = false,
 ) {
     val connectionReady: Boolean
         get() = mode == "direct" ||
             (mode in setOf("vpn", "advanced") && localPort in 1024..65535) ||
             (mode == "profile" && proxyHost.isNotBlank() && localPort in 1..65535 && proxyProtocol in setOf("http", "socks5"))
 
-    fun signature(): String = "$mode|$localPort|$proxyProtocol|$proxyHost|$proxyUsername|$proxyPassword|$language|$timeZone|$profileId|$locationMode|$latitude|$longitude|$detectedIp|$fingerprintJson"
+    fun signature(): String = "$mode|$localPort|$proxyProtocol|$proxyHost|$proxyUsername|$proxyPassword|$language|$timeZone|$profileId|$locationMode|$latitude|$longitude|$detectedIp|$fingerprintJson|$trackerBlockingEnabled"
 
     fun parsedFingerprint(): ProfileFingerprint? =
         fingerprintJson.takeIf(String::isNotBlank)?.let { raw ->
@@ -152,6 +154,7 @@ internal data class BrowserLaunchConfig(
             longitude = intent?.getStringExtra(EXTRA_LONGITUDE).orEmpty(),
             detectedIp = intent?.getStringExtra(EXTRA_DETECTED_IP).orEmpty(),
             fingerprintJson = intent?.getStringExtra(EXTRA_FINGERPRINT_JSON).orEmpty(),
+            trackerBlockingEnabled = intent?.getBooleanExtra(EXTRA_TRACKER_BLOCKING, false) ?: false,
         )
     }
 }
@@ -1584,6 +1587,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
                             org.json.JSONObject()
                                 // Content-script protocol is independent of persisted identity migrations.
                                 .put("version", 1)
+                                .put("trackerBlockingEnabled", config.trackerBlockingEnabled)
                                 .put("locationEnabled", config.mode in setOf("profile", "direct"))
                                 .put("locationMode", config.locationMode)
                                 .put("latitude", config.latitude.toDoubleOrNull() ?: org.json.JSONObject.NULL)
@@ -1608,7 +1612,7 @@ internal class BrowserController(private var activity: BrowserActivity) {
                     }
                     "privacy-startup-error" -> {
                         val payload = message as org.json.JSONObject
-                        val source = payload.optString("stage").takeIf { it in setOf("registration", "acknowledgment") } ?: "registration"
+                        val source = payload.optString("stage").takeIf { it in setOf("registration", "acknowledgment", "tracker-rules", "tracker-api") } ?: "registration"
                         val reason = payload.optString("reason").takeIf { it in setOf("Error", "TypeError", "ReferenceError", "NotSupportedError") } ?: "Error"
                         stage("$source:$reason")
                         privacyReply(org.json.JSONObject().put("received", true))

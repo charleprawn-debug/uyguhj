@@ -86,6 +86,7 @@ internal data class BrowserProfile(
     val detectedIp: String = "",
     val groupName: String = "",
     val notes: String = "",
+    val trackerBlockingEnabled: Boolean = false,
     val tags: List<String> = emptyList(),
     val fingerprint: ProfileFingerprint? = null,
     val syncVersion: Long = 1L,
@@ -447,6 +448,7 @@ internal class BrowserApi(context: Context) {
             .put("name", profile.name)
             .put("groupName", profile.groupName)
             .put("notes", profile.notes)
+            .put("trackerBlockingEnabled", profile.trackerBlockingEnabled)
             .put("tags", JSONArray(profile.tags))
             .put("proxyId", profile.proxyId)
             .put("protocol", profile.protocol)
@@ -698,6 +700,7 @@ internal class BrowserApi(context: Context) {
             detectedIp = j.optString("detectedIp"),
             groupName = j.optString("groupName"),
             notes = j.optString("notes"),
+            trackerBlockingEnabled = j.optBoolean("trackerBlockingEnabled", false),
             tags = tags,
             fingerprint = ProfileFingerprint.fromJson(j.optJSONObject("fingerprint")),
             syncVersion = j.optLong("syncVersion", 1L),
@@ -853,7 +856,8 @@ internal class BrowserProfileStore(context: Context, accountEmail: String) {
         .put("detectedCountry", p.detectedCountry).put("detectedCountryCode", p.detectedCountryCode).put("detectedLocale", p.detectedLocale)
         .put("detectedTimeZone", p.detectedTimeZone).put("detectedLatitude", p.detectedLatitude).put("detectedLongitude", p.detectedLongitude)
         .put("detectedIp", p.detectedIp)
-        .put("groupName", p.groupName).put("notes", p.notes).put("tags", JSONArray(p.tags))
+        .put("groupName", p.groupName).put("notes", p.notes)
+        .put("trackerBlockingEnabled", p.trackerBlockingEnabled).put("tags", JSONArray(p.tags))
         .put("fingerprint", p.resolvedFingerprint.toJson())
         .put("syncVersion", p.syncVersion)
         .put("stateRevision", p.stateRevision)
@@ -880,6 +884,7 @@ internal class BrowserProfileStore(context: Context, accountEmail: String) {
             detectedIp = j.optString("detectedIp"),
             groupName = j.optString("groupName"),
             notes = j.optString("notes"),
+            trackerBlockingEnabled = j.optBoolean("trackerBlockingEnabled", false),
             tags = tags,
             fingerprint = ProfileFingerprint.fromJson(j.optJSONObject("fingerprint")),
             syncVersion = j.optLong("syncVersion", 1L),
