@@ -46,10 +46,12 @@ export async function verifyUsdtBep20(amount: number, reference: string, address
   const apiKey = await getPlatformSetting('syria_api_key') || config.payments.syria.token;
   const baseUrl = await getPlatformSetting('syria_api_base_url') || config.payments.syria.baseUrl || 'https://apisyria.com/api/v1';
   if (!apiKey || !address.trim()) return { ok: false, reason: 'not_configured' };
+  // API Syria rejects `0X...`; send BEP20 transaction hashes in canonical lowercase form.
+  const apiTx = `0x${normalize(reference).replace(/^0X/, '').toLowerCase()}`;
   const result = await requestWithCredentials(
     baseUrl,
     apiKey,
-    { resource: 'usdt', action: 'find_tx', network: 'bep20', tx: normalize(reference), address: address.trim() },
+    { resource: 'usdt', action: 'find_tx', network: 'bep20', tx: apiTx, address: address.trim() },
   );
   if (!result.ok) return { ok: false, reason: result.reason };
   const payload = (result.body?.data ?? {}) as Json;
