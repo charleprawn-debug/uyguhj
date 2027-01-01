@@ -26,7 +26,7 @@ beforeEach(() => {
     expect(url.searchParams.get('action')).toBe('find_tx');
     expect(url.searchParams.get('network')).toBe('bep20');
     expect(url.searchParams.get('address')).toBe(ADDRESS);
-    expect(url.searchParams.get('tx')).toBe(TX.toUpperCase());
+    expect(url.searchParams.get('tx')).toBe(TX.toLowerCase());
     return new Response(JSON.stringify(providerResponse('2026-12-28 12:00:00')), { status: 200, headers: { 'content-type': 'application/json' } });
   }) as unknown as typeof fetch;
 });
