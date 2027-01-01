@@ -198,15 +198,21 @@ internal class BrowserApi(context: Context) {
         // Derive the E2E sync key from the password on-device; only a
         // Keystore-encrypted copy is stored, and it is never sent to the server.
         val syncKey = SyncCrypto.deriveKey(password, email)
-        val syncKeyEnc = try {
-            SecretCipher.encrypt(Base64.encodeToString(syncKey, Base64.NO_WRAP))
+        val encryptedSession = try {
+            Triple(
+                SecretCipher.encrypt(Base64.encodeToString(syncKey, Base64.NO_WRAP)),
+                SecretCipher.encrypt(data.getString("accessToken")),
+                SecretCipher.encrypt(data.optString("refreshToken")),
+            )
+        } catch (error: Exception) {
+            throw SecureStorageException(error)
         } finally {
             syncKey.fill(0)
         }
         prefs.edit()
-            .putString("access_token_enc", SecretCipher.encrypt(data.getString("accessToken")))
-            .putString("refresh_token_enc", SecretCipher.encrypt(data.optString("refreshToken")))
-            .putString("sync_key_enc", syncKeyEnc)
+            .putString("access_token_enc", encryptedSession.second)
+            .putString("refresh_token_enc", encryptedSession.third)
+            .putString("sync_key_enc", encryptedSession.first)
             .putString("email", email.trim().lowercase())
             .remove("access_token")
             .remove("refresh_token")
@@ -230,7 +236,11 @@ internal class BrowserApi(context: Context) {
         if (referralCode.isNotBlank()) body.put("referralCode", referralCode.trim())
         request("/auth/register", "POST", body, authenticated = false)
         // The KUN API confirms new accounts at creation, then exposes access tokens from /auth/login.
-        signIn(email, password)
+        try {
+            signIn(email, password)
+        } catch (error: SecureStorageException) {
+            throw AccountCreatedSecureStorageException(error)
+        }
     }
 
     fun loadProxies(): List<AccountProxy> {
@@ -765,8 +775,11 @@ internal class BrowserApi(context: Context) {
             return request(path, method, body, authenticated = true, allowRefresh = false, quick = quick, compress = compress, headers = headers)
         }
         if (!result.second) {
-            val serverMessage = result.third.optJSONObject("error")?.optString("message").orEmpty()
+            val serverError = result.third.optJSONObject("error")
+            val serverMessage = serverError?.optString("message").orEmpty()
+            val serverCode = serverError?.optString("code").orEmpty()
             val message = when {
+                result.first == 401 && serverCode == "INVALID_CREDENTIALS" -> tr("البريد الإلكتروني أو كلمة المرور غير صحيحة.")
                 result.first == 401 -> tr("انتهت الجلسة. سجّل الدخول من جديد.")
                 result.first == 409 -> serverMessage.ifBlank { tr("هذا الحساب موجود مسبقًا.") }
                 result.first == 400 && path == "/auth/register" -> tr("تحقق من البريد الإلكتروني وكلمة المرور (8 أحرف على الأقل).")
@@ -794,6 +807,16 @@ internal class BrowserApi(context: Context) {
 }
 
 internal class ApiHttpException(val statusCode: Int, message: String) : IllegalStateException(message)
+
+internal class SecureStorageException(cause: Throwable) : IllegalStateException(
+    tr("تعذّر حفظ جلسة الدخول بأمان على هذا الجهاز. تأكد من تحديث التطبيق والنظام ثم حاول مجددًا."),
+    cause,
+)
+
+internal class AccountCreatedSecureStorageException(cause: Throwable) : IllegalStateException(
+    tr("تم إنشاء الحساب، لكن تعذّر حفظ جلسة الدخول بأمان على هذا الجهاز. الحساب موجود؛ اختر تسجيل الدخول بدل إنشاء حساب جديد."),
+    cause,
+)
 
 /** Per-account profile storage; proxy secrets are encrypted with a device-bound Android Keystore key. */
 internal class BrowserProfileStore(context: Context, accountEmail: String) {

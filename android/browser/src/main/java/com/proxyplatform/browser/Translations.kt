@@ -1006,6 +1006,18 @@ private fun translations2(): Map<String, Translation> = mapOf(
         "Your session ended. Sign in again.",
         "आपका सत्र समाप्त हो गया। फिर साइन इन करें।",
     ),
+    "البريد الإلكتروني أو كلمة المرور غير صحيحة." to Translation(
+        "Email or password is incorrect.",
+        "ईमेल या पासवर्ड गलत है।",
+    ),
+    "تعذّر حفظ جلسة الدخول بأمان على هذا الجهاز. تأكد من تحديث التطبيق والنظام ثم حاول مجددًا." to Translation(
+        "Could not securely save your sign-in on this device. Update the app and system, then try again.",
+        "इस डिवाइस पर साइन-इन सुरक्षित रूप से सहेजा नहीं जा सका। ऐप और सिस्टम अपडेट करके फिर कोशिश करें।",
+    ),
+    "تم إنشاء الحساب، لكن تعذّر حفظ جلسة الدخول بأمان على هذا الجهاز. الحساب موجود؛ اختر تسجيل الدخول بدل إنشاء حساب جديد." to Translation(
+        "Your account was created, but sign-in could not be saved securely on this device. The account exists; choose Sign in instead of creating it again.",
+        "आपका खाता बन गया, लेकिन इस डिवाइस पर साइन-इन सुरक्षित रूप से सहेजा नहीं जा सका। खाता मौजूद है; दोबारा बनाने के बजाय साइन इन चुनें।",
+    ),
     "هذا الحساب موجود مسبقًا." to Translation(
         "This account already exists.",
         "यह खाता पहले से मौजूद है।",
