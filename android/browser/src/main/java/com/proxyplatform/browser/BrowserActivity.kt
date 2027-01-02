@@ -320,7 +320,11 @@ internal class BrowserController(private var activity: BrowserActivity) {
             val identity = BrowserIdentity.load(profileDirectory(config.profileId), config.profileId, config.parsedFingerprint())
             activeIdentity = identity
             activeNoIsolation = config.parsedFingerprint()?.highProtectionNoIsolation == true
-            if (activeNoIsolation) scrubIdentityOverridePrefs(config.profileId)
+            // Always scrub before runtime start: identity overrides only in
+            // no-isolation mode (the function removes them), and stale
+            // blocking prefs from older builds in every mode, so existing
+            // profiles pick up the no-blocking defaults on first launch.
+            scrubIdentityOverridePrefs(config.profileId)
             activeWebrtcMode = config.parsedFingerprint()?.normalizedWebrtcMode ?: "proxy"
             libraryStore = BrowserLibraryStore(profileDirectory(config.profileId), config.profileId)
             tabStateStore = TabStateStore(profileDirectory(config.profileId), config.profileId)
@@ -358,10 +362,16 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 .debugLogging(false)
                 .contentBlocking(
                     ContentBlocking.Settings.Builder()
-                        .antiTracking(ContentBlocking.AntiTracking.DEFAULT)
-                        .safeBrowsing(ContentBlocking.SafeBrowsing.DEFAULT)
-                        .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
-                        .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+                        // No ad/tracker blocking, no Safe Browsing blocking, no cookie
+                        // partitioning: pages load exactly as stock Firefox does with
+                        // ETP off, so ad/tracker DOM probes stay visible and no
+                        // privacy tool is detectable. ETP level NONE also stops
+                        // annotate_channels so no block events are ever recorded.
+                        .antiTracking(ContentBlocking.AntiTracking.NONE)
+                        .safeBrowsing(ContentBlocking.SafeBrowsing.NONE)
+                        .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_ALL)
+                        .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_ALL)
+                        .enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.NONE)
                         .build(),
                 )
                 .build()
@@ -429,7 +439,10 @@ internal class BrowserController(private var activity: BrowserActivity) {
         if (!privacyReady || tabs.size >= 24 || profileId != activeProfileId) return null
         val settingsBuilder = GeckoSessionSettings.Builder()
             .usePrivateMode(privateMode)
-            .useTrackingProtection(true)
+            // Tracking protection stays off for every session (normal and
+            // private): enabling it hides ad/tracker elements and is
+            // fingerprintable. The runtime ContentBlocking above is NONE.
+            .useTrackingProtection(false)
             .userAgentMode(
                 if (library.desktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
                 else GeckoSessionSettings.USER_AGENT_MODE_MOBILE,
@@ -1668,6 +1681,11 @@ internal class BrowserController(private var activity: BrowserActivity) {
      * Remove identity-override prefs persisted in prefs.js by an earlier
      * isolation-mode run of this same profile, so no-isolation mode really
      * shows the phone. Runs before the runtime starts; other prefs untouched.
+     *
+     * Also removes ad/tracker-blocking prefs persisted by older builds
+     * (tracking tables, ETP, Safe Browsing, cookie partitioning) so existing
+     * profiles become unblocked on first launch after this change; the
+     * runtime YAML re-applies the disabled values natively on every start.
      */
     private fun scrubIdentityOverridePrefs(profileId: String) {
         val prefsFile = File(profileDirectory(profileId), "prefs.js")
@@ -1676,6 +1694,42 @@ internal class BrowserController(private var activity: BrowserActivity) {
             "general.useragent.override", "general.appversion.override",
             "general.platform.override", "general.oscpu.override",
             "webgl.vendor-string-override", "webgl.renderer-string-override",
+            "urlclassifier.trackingTable",
+            "urlclassifier.features.cryptomining.blacklistTables",
+            "urlclassifier.features.cryptomining.enabled",
+            "urlclassifier.features.fingerprinting.blacklistTables",
+            "urlclassifier.features.fingerprinting.enabled",
+            "urlclassifier.features.socialtracking.annotate.blacklistTables",
+            "urlclassifier.features.socialtracking.annotate.enabled",
+            "urlclassifier.features.emailtracking.blocklistTables",
+            "privacy.trackingprotection.enabled",
+            "privacy.trackingprotection.pbmode.enabled",
+            "privacy.trackingprotection.annotate_channels",
+            "privacy.annotate_channels.strict_list.enabled",
+            "privacy.trackingprotection.cryptomining.enabled",
+            "privacy.trackingprotection.fingerprinting.enabled",
+            "privacy.trackingprotection.socialtracking.enabled",
+            "privacy.socialtracking.block_cookies.enabled",
+            "privacy.trackingprotection.emailtracking.enabled",
+            "privacy.trackingprotection.emailtracking.pbmode.enabled",
+            "privacy.purge_trackers.enabled",
+            "privacy.bounceTrackingProtection.mode",
+            "privacy.query_stripping.enabled",
+            "privacy.query_stripping.enabled.pbmode",
+            "privacy.query_stripping.allow_list",
+            "privacy.query_stripping.strip_list",
+            "browser.safebrowsing.malware.enabled",
+            "browser.safebrowsing.phishing.enabled",
+            "browser.safebrowsing.blockedURIs.enabled",
+            "browser.safebrowsing.downloads.enabled",
+            "network.cookie.cookieBehavior",
+            "network.cookie.cookieBehavior.pbmode",
+            "cookiebanners.service.mode",
+            "cookiebanners.service.mode.privateBrowsing",
+            "cookiebanners.service.detectOnly",
+            "cookiebanners.service.enableGlobalRules",
+            "cookiebanners.service.enableGlobalRules.subFrames",
+            "browser.contentblocking.category",
         )
         runCatching {
             val kept = prefsFile.readLines().filter { line ->
@@ -1771,6 +1825,41 @@ internal class BrowserController(private var activity: BrowserActivity) {
                 "  dom.netinfo.enabled: true",
                 // Modern cookie partitioning replaces legacy FPI, which breaks SSO.
                 "  privacy.firstparty.isolate: false",
+                // No ad/tracker/Safe-Browsing blocking at all (mirrors the
+                // ContentBlocking.NONE runtime settings above, and overrides
+                // any blocking prefs persisted by older profiles in prefs.js).
+                // Empty tracking tables = nothing is ever blocked; cookie
+                // behavior 0 = ACCEPT_ALL (first-party and third-party).
+                "  urlclassifier.trackingTable: \"\"",
+                "  urlclassifier.features.cryptomining.blacklistTables: \"\"",
+                "  urlclassifier.features.cryptomining.enabled: false",
+                "  urlclassifier.features.fingerprinting.blacklistTables: \"\"",
+                "  urlclassifier.features.fingerprinting.enabled: false",
+                "  urlclassifier.features.socialtracking.annotate.blacklistTables: \"\"",
+                "  urlclassifier.features.socialtracking.annotate.enabled: false",
+                "  urlclassifier.features.emailtracking.blocklistTables: \"\"",
+                "  privacy.trackingprotection.enabled: false",
+                "  privacy.trackingprotection.pbmode.enabled: false",
+                "  privacy.trackingprotection.annotate_channels: false",
+                "  privacy.annotate_channels.strict_list.enabled: false",
+                "  privacy.trackingprotection.cryptomining.enabled: false",
+                "  privacy.trackingprotection.fingerprinting.enabled: false",
+                "  privacy.trackingprotection.socialtracking.enabled: false",
+                "  privacy.socialtracking.block_cookies.enabled: false",
+                "  privacy.trackingprotection.emailtracking.enabled: false",
+                "  privacy.trackingprotection.emailtracking.pbmode.enabled: false",
+                "  privacy.purge_trackers.enabled: false",
+                "  privacy.bounceTrackingProtection.mode: 0",
+                "  privacy.query_stripping.enabled: false",
+                "  privacy.query_stripping.enabled.pbmode: false",
+                "  browser.safebrowsing.malware.enabled: false",
+                "  browser.safebrowsing.phishing.enabled: false",
+                "  browser.safebrowsing.blockedURIs.enabled: false",
+                "  browser.safebrowsing.downloads.enabled: false",
+                "  network.cookie.cookieBehavior: 0",
+                "  network.cookie.cookieBehavior.pbmode: 0",
+                "  cookiebanners.service.mode: 0",
+                "  cookiebanners.service.mode.privateBrowsing: 0",
                 "  browser.cache.disk.parent_directory: ${yamlString(File(directory, "cache").absolutePath)}",
                 "  network.proxy.no_proxies_on: \"\"",
                 "  network.proxy.allow_hijacking_localhost: true",
